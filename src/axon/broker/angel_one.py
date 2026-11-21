@@ -5,7 +5,9 @@ Compliance items handled here (spec: go-live checklist):
 - daily login (session is renewed when the date changes) and logout after close
 - hard order-rate limit of at most 2 orders per second
 - orders carry AXON_ALGO_ID in the order tag
-- live orders are refused if this machine's public IP is not AXON_STATIC_IP
+- live orders are refused if this machine's public IP is not AXON_STATIC_IP (or the
+  registered backup, AXON_BACKUP_STATIC_IP)
+- small caps are bought with limit orders (set by the engine)
 - delivery (CNC) orders for core and swing, intraday (MIS) for intraday
 - no consent flag for surveillance stocks: those are excluded, not traded
 
@@ -69,7 +71,7 @@ def parse_candles(rows: list) -> List[Candle]:
 
 class AngelOneClient:
     def __init__(self, *, api_key: str, client_id: str, pin: str, totp_secret: str, algo_id: str = "",
-                 static_ip: str = "", rate_limiter: Optional[RateLimiter] = None,
+                 static_ip: str = "", backup_static_ip: str = "", rate_limiter: Optional[RateLimiter] = None,
                  connect_factory: Optional[Callable] = None, public_ip_lookup: Optional[Callable[[], str]] = None):
         self.api_key = api_key
         self.client_id = client_id
@@ -77,6 +79,7 @@ class AngelOneClient:
         self.totp_secret = totp_secret
         self.algo_id = algo_id
         self.static_ip = static_ip
+        self.backup_static_ip = backup_static_ip
         self.rate = rate_limiter or RateLimiter()
         self._connect_factory = connect_factory
         self._public_ip_lookup = public_ip_lookup or _lookup_public_ip
@@ -84,14 +87,14 @@ class AngelOneClient:
         self._session_day: Optional[date] = None
 
     @classmethod
-    def from_env(cls, algo_id: str = "", static_ip: str = "") -> "AngelOneClient":
+    def from_env(cls, algo_id: str = "", static_ip: str = "", backup_static_ip: str = "") -> "AngelOneClient":
         missing = [k for k in ("ANGEL_ONE_API_KEY", "ANGEL_ONE_CLIENT_ID", "ANGEL_ONE_PIN", "ANGEL_ONE_TOTP_SECRET")
                    if not os.getenv(k)]
         if missing:
             raise AngelOneError(f"missing environment variables: {', '.join(missing)}")
         return cls(api_key=os.environ["ANGEL_ONE_API_KEY"], client_id=os.environ["ANGEL_ONE_CLIENT_ID"],
                    pin=os.environ["ANGEL_ONE_PIN"], totp_secret=os.environ["ANGEL_ONE_TOTP_SECRET"],
-                   algo_id=algo_id, static_ip=static_ip)
+                   algo_id=algo_id, static_ip=static_ip, backup_static_ip=backup_static_ip)
 
     # ------------------------------------------------------------------ session
     def _login(self) -> None:
@@ -132,8 +135,9 @@ class AngelOneClient:
         if not self.static_ip:
             raise AngelOneError("AXON_STATIC_IP is not set; live orders need the IP registered with Angel One")
         actual = self._public_ip_lookup()
-        if actual != self.static_ip:
-            raise AngelOneError(f"public IP {actual} is not the registered static IP {self.static_ip}")
+        allowed = {ip for ip in (self.static_ip, self.backup_static_ip) if ip}
+        if actual not in allowed:
+            raise AngelOneError(f"public IP {actual} is not a registered static IP ({', '.join(sorted(allowed))})")
 
     # ------------------------------------------------------------------ data
     def get_quote(self, instrument: Instrument) -> Quote:

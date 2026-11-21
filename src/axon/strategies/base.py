@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, List, Protocol, Sequence
 
@@ -11,18 +11,25 @@ from axon.models import Candle, ExitRequest, Instrument, Part, Position, Quote, 
 
 @dataclass
 class MarketView:
-    """What a strategy may see in one cycle: checked quotes and closed candles only."""
+    """What a strategy may see in one cycle: checked quotes and closed candles only.
+
+    intraday  closed 5-minute candles for today
+    daily     closed daily candles before today (today's price is the quote)
+    decision  True on the part's once-a-day decision cycle (swing and core)
+    """
 
     now: datetime
     quotes: Dict[str, Quote]
     intraday: Dict[str, List[Candle]]
+    daily: Dict[str, List[Candle]] = field(default_factory=dict)
+    decision: bool = False
 
 
 class Strategy(Protocol):
     part: Part
 
     def exits(self, positions: Sequence[Position], view: MarketView) -> List[ExitRequest]:
-        """Positions to close this cycle. Called before any new entry."""
+        """Positions to close (or partly sell) this cycle. Called before any new entry."""
         ...
 
     def entries(self, candidates: Sequence[Instrument], view: MarketView) -> List[Signal]:

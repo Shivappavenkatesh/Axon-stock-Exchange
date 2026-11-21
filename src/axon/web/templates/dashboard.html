@@ -31,10 +31,11 @@
   <section>
     <h2>Modes</h2>
     <table id="modes"></table>
-    <p class="muted">Going LIVE asks you to type a confirmation, and only works after the part passes its paper test.</p>
+    <p class="muted">Going LIVE asks you to type a confirmation, and needs the paper run: 60 days for core and swing, the 60-trade test for intraday.</p>
   </section>
   <section>
     <h2>Money and brakes</h2>
+    <p><strong id="savings"></strong></p>
     <table id="books"></table>
     <p>Kill switch: <strong id="kill"></strong> <button id="killbtn">Toggle</button></p>
   </section>
@@ -77,6 +78,7 @@ async function refresh() {
     `<tr><td>${esc(p)}</td><td><select onchange="setMode('${esc(p)}', this.value)">${MODES.map(x => `<option ${x===m?"selected":""}>${x}</option>`).join("")}</select> ${m==="live"?'<span class="live">LIVE</span>':""}</td></tr>`).join("");
   document.getElementById("books").innerHTML = "<tr><th>Book</th><th>Value</th><th>Per unit</th><th>Brakes</th></tr>" + Object.entries(s.books).map(([b, v]) =>
     `<tr><td>${esc(b)}</td><td>${v.value.toLocaleString()}</td><td>${v.value_per_unit}</td><td class="${v.locked?"warn":""}">${esc(v.brakes)}</td></tr>`).join("");
+  document.getElementById("savings").textContent = s.savings || "";
   document.getElementById("kill").textContent = s.kill_switch ? "ON" : "off";
   document.getElementById("kill").className = s.kill_switch ? "warn" : "";
   document.getElementById("tests").innerHTML = "<tr><th>Part</th><th>Trades</th><th>Avg net</th><th>Result</th></tr>" + Object.values(s.pass_tests).map(t =>

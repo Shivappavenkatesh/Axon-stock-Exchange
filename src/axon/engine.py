@@ -4,10 +4,14 @@
 2. Load real prices for the part's mode. Missing or stale prices in PAPER/LIVE: skip the
    cycle and alert. Never substitute random prices.
 3. Mark positions to market and update the portfolio brakes.
-4. Check exits for every open position (stop, target, VWAP trail, forced exit, -15% brake)
-   before any new buy.
+4. Check exits for every open position (stop, target, trail, time stop, forced exit,
+   -15% brake) before any new buy.
 5. Intraday daily loss stop.
 6. New entries: window, market filter, risk-engine approval, sizing, cost test, order.
+
+Swing makes its daily decisions (entries, trail, time stop) once a day at its decision
+time; its stops and targets are checked on every cycle. The core makes one decision a
+day (see strategies/core.py) and is never touched by the brakes.
 Every fill is recorded as a position, with its costs and estimated tax.
 """
 
@@ -16,21 +20,25 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Callable, Dict, List, Optional, Sequence, Set
+from datetime import date, datetime
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from axon.alerts import Alerter
-from axon.clock import TradingCalendar
+from axon.clock import IST, TradingCalendar, parse_hhmm
 from axon.config import Settings
 from axon.costs import CostModel
+from axon.evaluation import pass_test
 from axon.ledger import Ledger
 from axon.market_data import DataGuard, DataUnavailable, MarketData, closed_candles
-from axon.market_filter import FilterState, fetch_intraday_filter
-from axon.models import IMPLEMENTED_PARTS, Instrument, Mode, OrderIntent, Part, Position, Quote, Side
+from axon.market_filter import FilterState, drawdown_from_peak, fetch_intraday_filter, nifty_trend
+from axon.models import (IMPLEMENTED_PARTS, Candle, Instrument, Mode, OrderIntent, Part, Position, Product, Quote,
+                         Side, Signal)
 from axon.risk import SATELLITES, RiskEngine
 from axon.sizing import size_position
 from axon.strategies.base import MarketView
-from axon.universe import eligible, tier_for
+from axon.strategies.core import (CoreAssets, StockCandidate, class_drift, failed_twice, load_core_assets,
+                                  load_fundamentals, passes_screen, plan_core)
+from axon.universe import adtv_from_daily, eligible, tier_for
 
 log = logging.getLogger(__name__)
 
@@ -55,11 +63,19 @@ class CycleResult:
     reason: str = ""
 
 
+@dataclass(frozen=True)
+class PartRules:
+    risk_pct: float
+    capital_cap_pct: float
+    adtv_cap_pct: float
+
+
 class Engine:
     def __init__(self, *, settings: Settings, ledger: Ledger, calendar: TradingCalendar,
                  strategies: Dict[Part, object], data_for_mode: Callable[[Mode], MarketData],
                  broker_for_mode: Callable[[Mode], object], alerter: Alerter, universe: Sequence[Instrument],
-                 surveillance: Optional[Set[str]] = None, filter_override: Optional[Callable] = None):
+                 surveillance: Optional[Set[str]] = None, filter_override: Optional[Callable] = None,
+                 core_assets: Optional[CoreAssets] = None):
         self.s = settings
         self.ledger = ledger
         self.calendar = calendar
@@ -72,6 +88,9 @@ class Engine:
         self.risk = RiskEngine(settings, ledger, self.surveillance)
         self.guard = DataGuard(settings.stale_after_seconds)
         self._filter_override = filter_override
+        self.core_assets = core_assets if core_assets is not None else load_core_assets(settings.core_assets_file)
+        self._sectors = {i.symbol: i.sector for i in self.universe}
+        self._daily_cache: Dict[Tuple[int, str, date, int], List[Candle]] = {}
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -87,7 +106,10 @@ class Engine:
             if mode is Mode.OFF or part not in IMPLEMENTED_PARTS or part not in self.strategies:
                 continue
             try:
-                result.parts.append(self._run_part(part, mode, now))
+                if part is Part.CORE:
+                    result.parts.append(self._run_core(mode, now))
+                else:
+                    result.parts.append(self._run_part(part, mode, now))
             except Exception as exc:  # noqa: BLE001 - one part failing must not stop the others
                 log.exception("part %s failed", part.value)
                 self.alerter.send(f"{part.value} ({mode.value}) cycle error: {exc}", now,
@@ -101,7 +123,18 @@ class Engine:
             self.ledger.log_event(now, kind, message)
             log.info(message)
 
-    # ------------------------------------------------------------------ one part
+    # ------------------------------------------------------------------ daily decisions
+    def _decision_key(self, part: Part, book: str) -> str:
+        return f"decision:{part.value}:{book}"
+
+    def decided_today(self, part: Part, book: str, now: datetime) -> bool:
+        last = self.ledger.last_beat(self._decision_key(part, book))
+        return last is not None and last.astimezone(IST).date() == now.astimezone(IST).date()
+
+    def _mark_decided(self, part: Part, book: str, now: datetime) -> None:
+        self.ledger.beat(self._decision_key(part, book), now)
+
+    # ------------------------------------------------------------------ swing and intraday
     def _run_part(self, part: Part, mode: Mode, now: datetime) -> PartResult:
         res = PartResult(part.value, mode.value)
         book = mode.book
@@ -113,9 +146,14 @@ class Engine:
             res.status = "no capital"
             return res
 
+        uses_daily = part is Part.SWING
+        decision = uses_daily and strategy.entry_window_open(now) and not self.decided_today(part, book, now)
         source = self.data_for_mode(mode)
         positions = self.ledger.open_positions(book, part)
-        entry_possible = strategy.entry_window_open(now) and not self.ledger.is_halted(book, part, now.date())
+        if uses_daily:
+            entry_possible = decision
+        else:
+            entry_possible = strategy.entry_window_open(now) and not self.ledger.is_halted(book, part, now.date())
         candidates = self.candidates(part) if entry_possible else []
 
         # 2. real prices, checked. The Nifty 50 quote doubles as the exchange-status check:
@@ -123,8 +161,9 @@ class Engine:
         try:
             self._probe_exchange(source, now)
             held = [self._instrument_for(p) for p in positions]
-            quotes, candles = self._load(source, held, now, required=True, book=book)
-            c_quotes, c_candles = self._load(source, candidates, now, required=False, book=book)
+            quotes, candles = self._load(source, held, now, required=True, book=book, intraday=not uses_daily)
+            c_quotes, c_candles = self._load(source, candidates, now, required=False, book=book,
+                                             intraday=not uses_daily)
         except DataUnavailable as exc:
             res.status = "skipped: no fresh data"
             self.ledger.record_data_check(now, book, "*", "fetch", False, str(exc))
@@ -133,7 +172,11 @@ class Engine:
             return res
         quotes.update(c_quotes)
         candles.update(c_candles)
-        view = MarketView(now=now, quotes=quotes, intraday=candles)
+        daily: Dict[str, List[Candle]] = {}
+        if decision:
+            daily = self._load_daily(source, held + [i for i in candidates if i.symbol in c_quotes], now, book,
+                                     strategy.history_needed())
+        view = MarketView(now=now, quotes=quotes, intraday=candles, daily=daily, decision=decision)
 
         # 3. marks and brakes
         self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book)
@@ -144,13 +187,18 @@ class Engine:
 
         # 4. exits first
         positions = self.ledger.open_positions(book, part)
-        requests = {r.position_id: r.reason for r in strategy.exits(positions, view)}
+        requests = {r.position_id: r for r in strategy.exits(positions, view)}
         if brakes.close_satellites and part in SATELLITES:
+            from axon.models import ExitRequest
+
             for p in positions:
-                requests.setdefault(p.id, "-15% portfolio brake: closing satellites")
+                if p.id not in requests or requests[p.id].quantity is not None:
+                    requests[p.id] = ExitRequest(p.id, "-15% portfolio brake: closing satellites")
         for p in positions:
             if p.id in requests:
-                res.exits.append(self._exit(p, requests[p.id], quotes.get(p.symbol), mode, now))
+                r = requests[p.id]
+                res.exits.append(self._exit(p, r.reason, quotes.get(p.symbol), mode, now, quantity=r.quantity,
+                                            meta=r.meta))
 
         # 5. intraday daily stop
         capital = self.ledger.nav(book)
@@ -159,6 +207,15 @@ class Engine:
                               f"{self.s.intraday.daily_loss_stop_pct}% reached", now,
                               key=f"halt:{book}:{now.date()}")
             res.skipped.append("intraday halted for the day")
+            return res
+
+        if decision:
+            self._mark_decided(part, book, now)
+
+        # pass and deletion tests: a part that failed stops entering and steps down when flat
+        verdict = self._evidence_verdict(part, mode, now)
+        if verdict:
+            res.skipped.append(verdict)
             return res
 
         # 6. entries
@@ -175,11 +232,281 @@ class Engine:
         if not mfilter.allowed:
             res.skipped.append(f"market filter: {mfilter.reason}")
             return res
-        ok_candidates = [i for i in candidates if i.symbol in c_candles]
+        if uses_daily:
+            ok_candidates = [i for i in candidates if i.symbol in daily]
+        else:
+            ok_candidates = [i for i in candidates if i.symbol in c_candles]
         for signal in strategy.entries(ok_candidates, view):
             outcome = self._enter(signal, mode, now, brakes, quotes)
             (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
         return res
+
+    def _evidence_verdict(self, part: Part, mode: Mode, now: datetime) -> str:
+        """Spec pass tests. Swing live: after 30 trades with no positive average after costs,
+        back to paper. Intraday paper: after 60 trades without an edge, deleted (OFF), and its
+        10% moves to the core. Returns why entries are blocked, or ''."""
+        if part is Part.SWING and mode is Mode.LIVE:
+            result, step_down = pass_test(self.ledger, part, mode.book), Mode.PAPER
+        elif part is Part.INTRADAY and mode is Mode.PAPER:
+            result, step_down = pass_test(self.ledger, part, mode.book), Mode.OFF
+        else:
+            return ""
+        if result.passed or result.trades < result.required:
+            return ""
+        open_now = self.ledger.open_positions(mode.book, part)
+        what = "back to PAPER for redesign" if step_down is Mode.PAPER else "deleted; its money moves to the core"
+        if not open_now:
+            self.ledger.set_mode(part, step_down, now, "axon:pass-test", note=result.reason)
+            self.alerter.send(f"{part.value} failed its {result.required}-trade test ({result.reason}): {what}. "
+                              f"Mode {mode.value.upper()} -> {step_down.value.upper()}", now,
+                              key=f"evidence:{part.value}:{mode.value}")
+            return f"failed its pass test: {what}"
+        self.alerter.send(f"{part.value} failed its {result.required}-trade test ({result.reason}). No new entries; "
+                          f"it steps down when its {len(open_now)} open position(s) close.", now,
+                          key=f"evidence-wait:{part.value}:{mode.value}")
+        return "failed its pass test: no new entries"
+
+    # ------------------------------------------------------------------ core
+    def _run_core(self, mode: Mode, now: datetime) -> PartResult:
+        part = Part.CORE
+        res = PartResult(part.value, mode.value)
+        book = mode.book
+        rules = self.s.core
+        if now.astimezone(IST).time() < parse_hhmm(rules.decision_time) or self.decided_today(part, book, now):
+            res.status = "waiting for the daily decision"
+            return res
+        capital = self.ledger.nav(book)
+        if capital <= 0:
+            self.alerter.send(f"{mode.value} book has no money. Record a deposit before the core can invest.",
+                              now, key=f"nomoney:{book}:{now.date()}")
+            res.status = "no capital"
+            return res
+        if self.ledger.kill_switch().get("active"):
+            res.status = "kill switch on"
+            self._mark_decided(part, book, now)
+            return res
+        source = self.data_for_mode(mode)
+        real = getattr(source, "is_real", True)
+        missing = self.core_assets.missing() if real else [
+            r for r in ("nifty50", "gold", "debt") if getattr(self.core_assets, r) is None]
+        if missing:
+            res.status = f"core ETFs not configured: {', '.join(missing)}"
+            self.alerter.send(f"Core ({mode.value}) cannot invest: set the symbol and Angel One token for "
+                              f"{', '.join(missing)} in {self.s.core_assets_file.name}.", now,
+                              key=f"coreassets:{book}:{now.date()}")
+            return res
+
+        # inputs: holdings, fundamentals, candidates
+        positions = {p.symbol: p for p in self.ledger.open_positions(book, part)}
+        funds = load_fundamentals(self.s.fundamentals_file)
+        latest = max((f.as_of for f in funds.values()), default=None)
+        stale = latest is None or (now.date() - latest).days > rules.fundamentals_max_age_days
+        if stale:
+            self.alerter.send(f"Core: fundamentals in {self.s.fundamentals_file.name} are missing or older than "
+                              f"{rules.fundamentals_max_age_days} days. The core holds ETFs and keeps its stocks "
+                              f"without adding until they are updated.", now, key=f"funds:{now.date()}")
+        assets = self.core_assets.by_role()
+        asset_symbols = {i.symbol for i in assets.values()}
+        others = {s for s, holders in self.ledger.all_open_symbols().items()
+                  if any(h.startswith(f"{book}:") and not h.endswith(":core") for h in holders)}
+        stock_universe = []
+        for inst in self.universe:
+            if inst.symbol in asset_symbols or inst.symbol in others:
+                continue
+            if inst.symbol in positions or (not stale and inst.symbol in funds):
+                stock_universe.append(inst)
+        try:
+            self._probe_exchange(source, now)
+            held_insts = [self._instrument_for(p) for p in positions.values()]
+            quotes, _ = self._load(source, held_insts + list(assets.values()), now, required=True, book=book,
+                                   intraday=False)
+            c_quotes, _ = self._load(source, [i for i in stock_universe if i.symbol not in positions], now,
+                                     required=False, book=book, intraday=False)
+        except DataUnavailable as exc:
+            res.status = "skipped: no fresh data"
+            self.ledger.record_data_check(now, book, "*", "fetch", False, str(exc))
+            self.alerter.send(f"core ({mode.value}) skipped its daily decision: prices unavailable or stale ({exc}). "
+                              f"No orders placed; it retries next cycle.", now, key=f"data:{book}:core:{now.date()}")
+            return res
+        quotes.update(c_quotes)
+        self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book)
+        self.risk.evaluate_brakes(book, now)  # snapshot only: brakes never act on the core
+
+        # quarterly screen: record, then sell only after two failed quarters in a row
+        hold_only: Dict[str, StockCandidate] = {}
+        to_sell: Set[str] = set()
+        candidates: List[StockCandidate] = []
+        for sym, p in positions.items():
+            if sym in asset_symbols:
+                continue
+            f = funds.get(sym)
+            if f is None:
+                if sym in quotes:
+                    hold_only[sym] = self._stock_candidate(self._instrument_for(p), quotes[sym].price, f, sym)
+                continue
+            passed = passes_screen(f, rules)
+            if not any(h["quarter"] == f.quarter for h in self.ledger.screen_history(sym)):
+                self.ledger.record_screen(sym, f.quarter, passed, now)
+            if failed_twice(self.ledger.screen_history(sym)):
+                to_sell.add(sym)
+            elif stale or not passed or sym in self.s.restricted_symbols or sym in self.surveillance:
+                hold_only[sym] = self._stock_candidate(self._instrument_for(p), quotes[sym].price, f, sym)
+        if not stale:
+            for inst in stock_universe:
+                f = funds.get(inst.symbol)
+                if inst.symbol in to_sell or inst.symbol in hold_only or f is None or not passes_screen(f, rules):
+                    continue
+                if inst.symbol not in quotes or not self.risk.approve_core_buy(inst.symbol, book).ok:
+                    continue
+                tier = tier_for(self.ledger.latest_adtv(inst.symbol), self.s.tiers, inst.symbol in self.surveillance)
+                if not eligible(Part.CORE, tier):
+                    continue
+                candidates.append(self._stock_candidate(inst, quotes[inst.symbol].price, f, inst.symbol, tier))
+            candidates.sort(key=lambda c: (-(c.fundamentals.roe_pct or 0.0), c.instrument.symbol))
+
+        # crash buying from Nifty's fall below its peak
+        stage, stage_rose = self._crash_stage(source, book, now, res)
+        state = self.ledger.core_state(book)
+
+        # the core's share of the book: 60%, plus parts not running in this book
+        modes = self.ledger.modes()
+        parked_pct = sum(self.s.capital_split[p] for p in SATELLITES if modes[p].book != book)
+        sleeve = capital * self.s.capital_split[Part.CORE] / 100.0
+        parked = capital * parked_pct / 100.0
+        held_values = {s: p.market_value for s, p in positions.items()}
+        plan = plan_core(sleeve=sleeve, parked=parked, rules=rules, assets=self.core_assets,
+                         candidates=candidates, held_values=held_values, hold_only=hold_only, to_sell=to_sell,
+                         crash_stage=stage, costs=self._cost_model(book))
+        for note in plan.notes:
+            self._log_once_per_day(now, f"core_note:{note[:40]}", note)
+        for sym in list(positions):
+            if sym not in plan.targets:
+                plan.targets[sym] = 0.0  # no longer wanted (e.g. an ETF removed from the config)
+
+        last = state["last_rebalance"]
+        invested = sum(held_values.values())
+        drift = class_drift(plan, held_values) if invested >= 0.9 * (sleeve + parked) else 0.0
+        reasons = []
+        if last is None and invested >= 0.9 * (sleeve + parked):
+            reasons.append("first full rebalance")
+        elif last is not None and (now.date() - date.fromisoformat(last)).days >= rules.rebalance_days:
+            reasons.append("yearly rebalance")
+        if drift > rules.drift_points:
+            reasons.append(f"asset mix drifted {drift:.1f} points")
+        if stage_rose:
+            reasons.append(f"crash buying stage {stage}")
+        rebalance = bool(reasons)
+
+        # sells first: failed screen, then (when rebalancing) whatever is over target
+        for sym in sorted(to_sell):
+            p = positions[sym]
+            res.exits.append(self._exit(p, "core: failed the screen two quarters in a row", quotes.get(sym), mode,
+                                        now))
+        if rebalance:
+            band = sleeve * 0.01
+            for sym, p in positions.items():
+                if sym in to_sell:
+                    continue
+                excess = held_values[sym] - plan.targets.get(sym, 0.0)
+                price = quotes[sym].price if sym in quotes else 0.0
+                if excess <= band or price <= 0:
+                    continue
+                qty = min(p.quantity, math.floor(excess / price))
+                if qty >= 1:
+                    res.exits.append(self._exit(p, f"core rebalance ({'; '.join(reasons)})", quotes[sym], mode, now,
+                                                quantity=qty))
+            self.ledger.set_core_state(book, now, last_rebalance=now.date().isoformat())
+
+        # buys with the money that is waiting
+        capital = self.ledger.nav(book)
+        cash = self.ledger.book_state(book)["cash"]
+        reserved = 0.0
+        for p in SATELLITES:
+            if modes[p].book == book:
+                alloc = capital * self.s.capital_split[p] / 100.0
+                reserved += max(0.0, alloc - sum(x.market_value for x in self.ledger.open_positions(book, p)))
+        positions = {p.symbol: p for p in self.ledger.open_positions(book, part)}
+        held_values = {s: p.market_value for s, p in positions.items()}
+        budget = max(0.0, min(cash - reserved, sleeve + parked - sum(held_values.values())))
+        gaps = sorted(((plan.targets[s] - held_values.get(s, 0.0), s) for s in plan.targets
+                       if s not in plan.no_add and s not in to_sell), reverse=True)
+        costs = self._cost_model(book)
+        for gap, sym in gaps:
+            if budget <= 0 or gap <= 0 or sym not in quotes:
+                continue
+            inst = plan.instruments.get(sym) or self._instrument_for(positions[sym])
+            price = quotes[sym].price
+            value = min(gap, budget)
+            tier = tier_for(self.ledger.latest_adtv(sym), self.s.tiers, sym in self.surveillance)
+            if plan.roles.get(sym) == "stock" and tier == "C":
+                value = min(value, plan.targets[sym] / rules.tier_c_tranches)
+            # leave room for slippage and charges so the order never spends more than the budget
+            qty = math.floor(value / (price * (1 + costs.slippage_pct / 100.0) * 1.002)) if price > 0 else 0
+            if qty < 1:
+                continue
+            one_side = costs.one_side(Side.BUY, Product.DELIVERY, price, qty, inst.exchange).total
+            if one_side > rules.order_cost_max_pct / 100.0 * qty * price:
+                res.skipped.append(f"wait {sym}: order of {qty * price:,.0f} too small for its costs")
+                continue
+            if plan.roles.get(sym) == "stock" and not self.risk.approve_core_buy(sym, book).ok:
+                continue
+            small = funds.get(sym) is not None and funds[sym].cap_class == "small"
+            cash_before = self.ledger.book_state(book)["cash"]
+            outcome = self._place_buy(part, mode, inst, qty, price, quotes[sym], now, stop=None, target=None,
+                                      reason=f"core: {plan.roles.get(sym, 'stock')} toward target",
+                                      limit_pct=rules.small_cap_limit_pct if small else None,
+                                      add_to=positions.get(sym))
+            (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
+            budget -= cash_before - self.ledger.book_state(book)["cash"]
+        self._mark_decided(part, book, now)
+        return res
+
+    def _stock_candidate(self, inst: Instrument, price: float, f, sym: str, tier: str = "") -> StockCandidate:
+        from axon.strategies.core import Fundamentals
+
+        if f is None:
+            f = Fundamentals(sym, date.min, None, None, None, None, None, None, "large", inst.sector)
+        return StockCandidate(inst, price, self.ledger.latest_adtv(sym), tier, f)
+
+    def _crash_stage(self, source, book: str, now: datetime, res: PartResult) -> Tuple[int, bool]:
+        """Nifty 20% below its peak: stage 1 (a third of the debt into equity); 30%: stage 2.
+        The stage resets when Nifty makes a new peak."""
+        state = self.ledger.core_state(book)
+        stage = int(state["crash_stage"])
+        if not getattr(source, "is_real", True):
+            res.market_filter = "TEST mode: crash buying off (random prices)"
+            return stage, False
+        nifty = Instrument("NIFTY 50", self.s.nifty_token, "NSE")
+        daily = self._daily(source, nifty, now, self.s.core.nifty_history_days)
+        if not daily:
+            res.market_filter = "Nifty history unavailable: crash buying not checked"
+            return stage, False
+        price = daily[-1].close
+        try:
+            price = source.quote(nifty, now).price
+        except DataUnavailable:
+            pass
+        peak = max(float(state["nifty_peak"] or 0.0), max(c.high for c in daily))
+        dd = (peak - price) / peak * 100.0 if peak > 0 else 0.0
+        target = 2 if dd >= self.s.core.crash_second_pct else 1 if dd >= self.s.core.crash_first_pct else 0
+        changes = {"nifty_peak": peak}
+        rose = False
+        if target > stage:
+            rose = True
+            changes["crash_stage"] = target
+            res.market_filter = f"crash buying: Nifty {dd:.1f}% below its peak, stage {target}"
+            self.alerter.send(f"Core crash buying ({book}): Nifty {dd:.1f}% below its peak. Stage {target}: "
+                              f"{target} third(s) of the core's debt move into equity.", now,
+                              key=f"crash:{book}:{target}:{peak:.0f}")
+            stage = target
+        elif stage > 0 and price >= peak:
+            changes["crash_stage"] = 0
+            res.market_filter = "Nifty at a new peak: crash stage reset"
+            stage = 0
+        else:
+            res.market_filter = f"Nifty {dd:.1f}% below its peak (crash stage {stage})"
+        self.ledger.set_core_state(book, now, **changes)
+        return stage, rose
 
     # ------------------------------------------------------------------ helpers
     def candidates(self, part: Part) -> List[Instrument]:
@@ -191,20 +518,22 @@ class Engine:
         return out
 
     def _instrument_for(self, p: Position) -> Instrument:
-        return Instrument(p.symbol, p.token, p.exchange)
+        return Instrument(p.symbol, p.token, p.exchange, self._sectors.get(p.symbol, p.meta.get("sector", "")))
 
     def _load(self, source: MarketData, instruments: Sequence[Instrument], now: datetime, *, required: bool,
-              book: str):
-        """Quotes and closed candles. For held positions any problem skips the cycle;
-        for candidates the stock is just left out (and logged)."""
+              book: str, intraday: bool = True):
+        """Quotes (and closed 5-minute candles when `intraday`). For held positions any
+        problem skips the cycle; for candidates the stock is just left out (and logged)."""
         quotes: Dict[str, Quote] = {}
         candles: Dict[str, list] = {}
         real = getattr(source, "is_real", True)
         for inst in instruments:
+            problem = None
+            closed: list = []
             try:
-                raw = source.intraday_candles(inst, now)
-                closed = closed_candles(raw, now)
-                problem = self.guard.check_candles(closed, now) if real else None
+                if intraday:
+                    closed = closed_candles(source.intraday_candles(inst, now), now)
+                    problem = self.guard.check_candles(closed, now) if real else None
                 quote = source.quote(inst, now)
                 if real and quote.ts and (now - quote.ts).total_seconds() > self.s.stale_after_seconds:
                     problem = problem or "stale quote"
@@ -214,13 +543,42 @@ class Engine:
                 self.ledger.record_data_check(now, book, inst.symbol, "fetch", False, "unavailable")
                 continue
             if problem:
-                self.ledger.record_data_check(now, book, inst.symbol, "candles", False, problem)
+                self.ledger.record_data_check(now, book, inst.symbol, "candles" if intraday else "quote", False,
+                                              problem)
                 if required:
                     raise DataUnavailable(f"{inst.symbol}: {problem}")
                 continue
             quotes[inst.symbol] = quote
-            candles[inst.symbol] = closed
+            if intraday:
+                candles[inst.symbol] = closed
         return quotes, candles
+
+    def _daily(self, source: MarketData, inst: Instrument, now: datetime, days: int) -> List[Candle]:
+        """Closed daily candles before today, cached for the day. [] if unavailable."""
+        today = now.astimezone(IST).date()
+        key = (id(source), inst.symbol, today, days)
+        if key not in self._daily_cache:
+            if len(self._daily_cache) > 5000:
+                self._daily_cache.clear()
+            try:
+                raw = source.daily_candles(inst, now, days + 5)
+            except DataUnavailable:
+                return []
+            self._daily_cache[key] = [c for c in raw if c.start.astimezone(IST).date() < today][-days:]
+        return self._daily_cache[key]
+
+    def _load_daily(self, source: MarketData, instruments: Sequence[Instrument], now: datetime, book: str,
+                    days: int) -> Dict[str, List[Candle]]:
+        out: Dict[str, List[Candle]] = {}
+        real = getattr(source, "is_real", True)
+        for inst in instruments:
+            daily = self._daily(source, inst, now, days)
+            problem = self.guard.check_daily(daily, now, days) if real else (None if daily else "no daily candles")
+            if problem:
+                self.ledger.record_data_check(now, book, inst.symbol, "daily", False, problem)
+                continue
+            out[inst.symbol] = daily
+        return out
 
     def _probe_exchange(self, source: MarketData, now: datetime) -> None:
         if not getattr(source, "is_real", True):
@@ -234,20 +592,52 @@ class Engine:
             return self._filter_override(part, now)
         if part is Part.INTRADAY:
             return fetch_intraday_filter(source, self.s.vix_token, self.s.intraday.max_vix, now)
+        if part is Part.SWING:
+            return self.swing_filter(source, now)
         return FilterState(False, f"no market filter defined for {part.value}")
+
+    def swing_filter(self, source: MarketData, now: datetime) -> FilterState:
+        """New swing buys only when the Nifty 50 is above its 200-day average."""
+        if not getattr(source, "is_real", True):
+            return FilterState(True, "TEST mode: Nifty filter bypassed (random prices)")
+        nifty = Instrument("NIFTY 50", self.s.nifty_token, "NSE")
+        daily = self._daily(source, nifty, now, self.s.swing.daily_history_days)
+        return nifty_trend(daily, self.s.swing.sma_slow)
+
+    def nifty_status(self, mode: Mode, now: datetime) -> str:
+        """For the morning brief: the swing filter and the Nifty's distance from its peak."""
+        try:
+            source = self.data_for_mode(mode)
+            trend = self.swing_filter(source, now)
+            if not getattr(source, "is_real", True):
+                return trend.reason
+            daily = self._daily(source, Instrument("NIFTY 50", self.s.nifty_token, "NSE"), now,
+                                self.s.core.nifty_history_days)
+            dd = drawdown_from_peak(daily)
+            fall = f"; {dd:.1f}% below its peak" if dd is not None else ""
+            return f"{trend.reason}{fall}"
+        except Exception as exc:  # noqa: BLE001 - the brief must still go out
+            return f"market filter unavailable: {exc}"
 
     def _cost_model(self, book: str) -> CostModel:
         measured = self.ledger.measured_slippage_pct(book, self.s.costs.measured_after_orders)
         return CostModel(self.s.costs, measured)
 
-    def _enter(self, signal, mode: Mode, now: datetime, brakes, quotes: Dict[str, Quote]) -> str:
+    def rules_for(self, part: Part) -> PartRules:
+        if part is Part.SWING:
+            r = self.s.swing
+            return PartRules(r.risk_pct, r.capital_cap_pct, r.adtv_cap_pct)
+        r = self.s.intraday
+        return PartRules(r.risk_pct, r.capital_cap_pct, r.adtv_cap_pct)
+
+    def _enter(self, signal: Signal, mode: Mode, now: datetime, brakes, quotes: Dict[str, Quote]) -> str:
         book = mode.book
         sym = signal.instrument.symbol
         capital = self.ledger.nav(book)
         approval = self.risk.approve_entry(signal, book, now, brakes, capital)
         if not approval.ok:
             return f"skip {sym}: {approval.reason}"
-        rules = self.s.intraday
+        rules = self.rules_for(signal.part)
         size = size_position(capital=capital, price=signal.price, stop=signal.stop, risk_pct=rules.risk_pct,
                              capital_cap_pct=rules.capital_cap_pct, adtv=self.ledger.latest_adtv(sym),
                              adtv_cap_pct=rules.adtv_cap_pct, risk_multiplier=approval.risk_multiplier)
@@ -258,62 +648,92 @@ class Engine:
             return f"skip {sym}: size rounds to zero ({size.limited_by})"
         planned_risk = qty * (signal.price - signal.stop)
         costs = self._cost_model(book)
-        intent = OrderIntent(signal.part, mode, signal.instrument, Side.BUY, qty, signal.price,
-                             stop=signal.stop, target=signal.target, reason=signal.reason)
-        passes, rt_cost = costs.passes_cost_test(intent.product, signal.price, qty, planned_risk,
-                                                 signal.instrument.exchange)
+        product = OrderIntent(signal.part, mode, signal.instrument, Side.BUY, qty, signal.price).product
+        passes, rt_cost = costs.passes_cost_test(product, signal.price, qty, planned_risk, signal.instrument.exchange)
         if not passes:
             self.ledger.log_event(now, "cost_test", f"{sym}: round trip {rt_cost:.2f} > "
                                   f"{self.s.costs.max_cost_to_risk:.0%} of risk {planned_risk:.2f}")
             return f"skip {sym}: cost test failed ({rt_cost:.0f} vs risk {planned_risk:.0f})"
+        strategy = self.strategies.get(signal.part)
+        if signal.target is None and hasattr(strategy, "target_for"):
+            signal.target = strategy.target_for(signal, rt_cost / planned_risk)
         quote = quotes.get(sym) or Quote(sym, signal.price, now)
-        expected = costs.one_side(Side.BUY, intent.product, signal.price, qty, signal.instrument.exchange).total
+        return self._place_buy(signal.part, mode, signal.instrument, qty, signal.price, quote, now,
+                               stop=signal.stop, target=signal.target, reason=signal.reason)
+
+    def _place_buy(self, part: Part, mode: Mode, inst: Instrument, qty: int, ref_price: float, quote: Quote,
+                   now: datetime, *, stop: Optional[float], target: Optional[float], reason: str,
+                   limit_pct: Optional[float] = None, add_to: Optional[Position] = None) -> str:
+        """Place a buy, record the order and the position (new, or added to). Returns a message."""
+        book = mode.book
+        sym = inst.symbol
+        order_type, limit = "MARKET", None
+        if limit_pct is not None:
+            order_type, limit = "LIMIT", round(ref_price * (1 + limit_pct / 100.0), 2)
+        intent = OrderIntent(part, mode, inst, Side.BUY, qty, ref_price, order_type=order_type, limit_price=limit,
+                             stop=stop, target=target, reason=reason)
+        costs = self._cost_model(book)
+        expected = costs.one_side(Side.BUY, intent.product, ref_price, qty, inst.exchange).total
         result = self.broker_for_mode(mode).place(intent, quote)
-        order_kw = dict(ts=now, book=book, part=signal.part, symbol=sym, side="BUY", quantity=qty,
-                        order_type=intent.order_type, reference_price=signal.price, status=result.status,
+        order_kw = dict(ts=now, book=book, part=part, symbol=sym, side="BUY", quantity=qty,
+                        order_type=intent.order_type, reference_price=ref_price, status=result.status,
                         broker_order_id=result.broker_order_id, fill_price=result.fill_price,
-                        filled_quantity=result.filled_quantity, expected_cost=expected, reason=signal.reason,
+                        filled_quantity=result.filled_quantity, expected_cost=expected, reason=reason,
                         message=result.message)
         if result.status != "FILLED":
             self.ledger.record_order(**order_kw)
             self.alerter.send(f"BUY {qty} {sym} ({mode.value}) not filled: {result.status} {result.message}", now)
             return f"skip {sym}: order {result.status} {result.message}"
         fill_qty = result.filled_quantity or qty
-        actual = result.charges + (result.fill_price - signal.price) * fill_qty
-        pid = self.ledger.open_position(ts=now, book=book, part=signal.part, symbol=sym,
-                                        token=signal.instrument.token, exchange=signal.instrument.exchange,
-                                        quantity=fill_qty, price=result.fill_price, costs=result.charges,
-                                        stop=signal.stop, target=signal.target, meta={"reason": signal.reason})
+        actual = result.charges + (result.fill_price - ref_price) * fill_qty
+        if add_to is not None:
+            self.ledger.add_to_position(add_to.id, fill_qty, ts=now, price=result.fill_price, costs=result.charges)
+            pid = add_to.id
+        else:
+            pid = self.ledger.open_position(ts=now, book=book, part=part, symbol=sym, token=inst.token,
+                                            exchange=inst.exchange, quantity=fill_qty, price=result.fill_price,
+                                            costs=result.charges, stop=stop, target=target,
+                                            meta={"reason": reason, "sector": inst.sector,
+                                                  "original_quantity": fill_qty})
         self.ledger.record_order(**{**order_kw, "actual_cost": actual, "position_id": pid,
                                     "filled_quantity": fill_qty})
-        msg = (f"BUY {fill_qty} {sym} @ {result.fill_price:.2f} ({signal.part.value}, {mode.value}); "
-               f"stop {signal.stop:.2f}, target {signal.target:.2f}")
+        msg = f"BUY {fill_qty} {sym} @ {result.fill_price:.2f} ({part.value}, {mode.value})"
+        if stop is not None:
+            msg += f"; stop {stop:.2f}"
+        if target is not None:
+            msg += f", target {target:.2f}"
         self.alerter.send(msg, now)
         return msg
 
-    def _exit(self, p: Position, reason: str, quote: Optional[Quote], mode: Mode, now: datetime) -> str:
+    def _exit(self, p: Position, reason: str, quote: Optional[Quote], mode: Mode, now: datetime,
+              quantity: Optional[int] = None, meta: Optional[dict] = None) -> str:
         if quote is None:
             return f"cannot exit {p.symbol}: no price"
+        qty = p.quantity if quantity is None else max(1, min(quantity, p.quantity))
         inst = self._instrument_for(p)
-        intent = OrderIntent(p.part, mode, inst, Side.SELL, p.quantity, quote.price, reason=reason, position_id=p.id)
+        intent = OrderIntent(p.part, mode, inst, Side.SELL, qty, quote.price, reason=reason, position_id=p.id)
         costs = self._cost_model(mode.book)
-        expected = costs.one_side(Side.SELL, intent.product, quote.price, p.quantity, p.exchange).total
+        expected = costs.one_side(Side.SELL, intent.product, quote.price, qty, p.exchange).total
         result = self.broker_for_mode(mode).place(intent, quote)
-        order_kw = dict(ts=now, book=mode.book, part=p.part, symbol=p.symbol, side="SELL", quantity=p.quantity,
+        order_kw = dict(ts=now, book=mode.book, part=p.part, symbol=p.symbol, side="SELL", quantity=qty,
                         order_type=intent.order_type, reference_price=quote.price, status=result.status,
                         broker_order_id=result.broker_order_id, fill_price=result.fill_price,
                         filled_quantity=result.filled_quantity, expected_cost=expected, reason=reason,
                         position_id=p.id, message=result.message)
         if result.status != "FILLED":
             self.ledger.record_order(**order_kw)
-            self.alerter.send(f"SELL {p.quantity} {p.symbol} ({mode.value}) not filled: {result.status} "
+            self.alerter.send(f"SELL {qty} {p.symbol} ({mode.value}) not filled: {result.status} "
                               f"{result.message}. Position still open.", now)
             return f"exit failed {p.symbol}: {result.status}"
-        actual = result.charges + (quote.price - result.fill_price) * p.quantity
-        pnl = self.ledger.close_position(p.id, ts=now, price=result.fill_price, costs=result.charges, reason=reason)
+        actual = result.charges + (quote.price - result.fill_price) * qty
+        partial = qty < p.quantity
+        pnl = self.ledger.reduce_position(p.id, qty, ts=now, price=result.fill_price, costs=result.charges,
+                                          reason=reason)
+        if partial and meta:
+            self.ledger.update_position_meta(p.id, **meta)
         self.ledger.record_order(**{**order_kw, "actual_cost": actual})
         self._record_tax(p, pnl, now, mode.book)
-        msg = f"SELL {p.quantity} {p.symbol} @ {result.fill_price:.2f} ({reason}); P&L {pnl:+.2f}"
+        msg = f"SELL {qty} {p.symbol} @ {result.fill_price:.2f} ({reason}); P&L {pnl:+.2f}"
         self.alerter.send(msg, now)
         return msg
 
@@ -330,17 +750,23 @@ class Engine:
 
     # ------------------------------------------------------------------ pre-market
     def refresh_liquidity(self, mode: Mode, now: datetime) -> int:
-        """Compute each stock's 20-day ADTV from daily candles (run before the open)."""
-        from axon.universe import adtv_from_daily
-
+        """Compute each stock's and core ETF's 20-day ADTV from daily candles (before the open).
+        When swing runs in this mode, the full daily history it needs is loaded here too, so
+        the 15:15 decision reads it from the day's cache."""
         source = self.data_for_mode(mode)
+        swing_on = self.ledger.get_mode(Part.SWING) is mode and Part.SWING in self.strategies
+        days = self.s.swing.daily_history_days if swing_on else 25
         done = 0
-        for inst in self.universe:
-            try:
-                value = adtv_from_daily(source.daily_candles(inst, now, 25))
-            except DataUnavailable as exc:
-                self.ledger.record_data_check(now, mode.book, inst.symbol, "adtv", False, str(exc))
+        seen = set()
+        for inst in self.universe + list(self.core_assets.by_role().values()):
+            if inst.symbol in seen or (getattr(source, "is_real", True) and not inst.token):
                 continue
+            seen.add(inst.symbol)
+            daily = self._daily(source, inst, now, days)
+            if not daily:
+                self.ledger.record_data_check(now, mode.book, inst.symbol, "adtv", False, "daily candles unavailable")
+                continue
+            value = adtv_from_daily(daily)
             if value is not None:
                 self.ledger.save_adtv(inst.symbol, now.date(), value)
                 done += 1

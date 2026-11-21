@@ -17,7 +17,9 @@ from axon.engine import Engine
 from axon.ledger import Ledger
 from axon.market_data import BrokerMarketData, RandomMarketData
 from axon.models import Mode, Part
+from axon.strategies.core import load_core_assets
 from axon.strategies.intraday_vwap import IntradayVwapStrategy
+from axon.strategies.swing_trend import SwingTrendStrategy
 from axon.universe import load_symbol_set, load_universe
 
 
@@ -35,7 +37,8 @@ class Axon:
         if self._angel is None:
             from axon.broker.angel_one import AngelOneClient
 
-            self._angel = AngelOneClient.from_env(algo_id=self.settings.algo_id, static_ip=self.settings.static_ip)
+            self._angel = AngelOneClient.from_env(algo_id=self.settings.algo_id, static_ip=self.settings.static_ip,
+                                                  backup_static_ip=self.settings.backup_static_ip)
             self._angel.rate = RateLimiter(self.settings.max_orders_per_second)
         return self._angel
 
@@ -68,10 +71,13 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
 
     engine = Engine(
         settings=settings, ledger=ledger, calendar=calendar,
-        strategies={Part.INTRADAY: IntradayVwapStrategy(settings.intraday)},
+        strategies={Part.INTRADAY: IntradayVwapStrategy(settings.intraday),
+                    Part.SWING: SwingTrendStrategy(settings.swing, calendar),
+                    Part.CORE: "core"},  # the core is planned by Engine._run_core (strategies/core.py)
         data_for_mode=data_for_mode, broker_for_mode=broker_for_mode, alerter=alerter,
         universe=load_universe(settings.universe_file),
         surveillance=load_symbol_set(settings.surveillance_file),
+        core_assets=load_core_assets(settings.core_assets_file),
     )
     axon = Axon(settings, ledger, calendar, alerter, engine)
     holder["axon"] = axon

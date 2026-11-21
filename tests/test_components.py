@@ -176,7 +176,7 @@ def test_test_mode_runs_a_full_day_without_real_data(tmp_settings):
     ax = build(tmp_settings, alert_sender=lambda m: None)
     ax.ledger.set_mode(Part.INTRADAY, Mode.TEST, at(8, 0), "test")
     ax.ledger.record_cash_flow("test", "deposit", 1_000_000, at(8, 0))
-    assert ax.engine.refresh_liquidity(Mode.TEST, at(8, 45)) == 4
+    assert ax.engine.refresh_liquidity(Mode.TEST, at(8, 45)) == 4 + 3  # stocks + core ETFs
     t = at(9, 15)
     while t < at(15, 30):
         ax.engine.run_cycle(t)

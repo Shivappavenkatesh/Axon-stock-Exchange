@@ -1,0 +1,13 @@
+# Core fundamental screen (spec Part 1). Update every quarter, after results.
+# One row per stock; the symbol must also be in universe.csv. A missing number fails the screen.
+#   as_of                 date the figures are from (YYYY-MM-DD); the quarter is taken from it
+#   roe_pct               return on equity, % (screen: above 15)
+#   debt_to_equity        (screen: below 0.5)
+#   revenue_growth_3y_pct 3-year revenue growth, % a year (screen: above 10)
+#   free_cash_flow        latest year, any unit (screen: positive)
+#   pe, pe_10y_p90        P/E now, and the 90th percentile of its own 10-year P/E range
+#                         (valuation guard: no new buy when pe >= pe_10y_p90)
+#   cap_class             large, mid or small (core limits: 30% mid, 20% small)
+#   sector                optional; overrides universe.csv
+# Until this file has rows less than 135 days old, the core holds index, gold and debt ETFs only.
+symbol,as_of,roe_pct,debt_to_equity,revenue_growth_3y_pct,free_cash_flow,pe,pe_10y_p90,cap_class,sector

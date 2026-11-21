@@ -11,6 +11,7 @@
   python -m axon kill-switch on|off
   python -m axon report [YYYY-MM-DD]
   python -m axon income BOOK YYYY-MM [--record]
+  python -m axon review BOOK YYYY-MM     monthly review: savings, costs, order-to-trade ratio, pass tests
   python -m axon hash-password           make AXON_WEB_PASSWORD_HASH
 """
 
@@ -52,6 +53,9 @@ def main(argv=None) -> int:
     sp.add_argument("book", choices=["test", "paper", "live"])
     sp.add_argument("month")
     sp.add_argument("--record", action="store_true")
+    sp = sub.add_parser("review")
+    sp.add_argument("book", choices=["test", "paper", "live"])
+    sp.add_argument("month")
     args = p.parse_args(argv)
 
     if args.cmd == "hash-password":
@@ -121,7 +125,12 @@ def main(argv=None) -> int:
         from axon.report import write_daily_report
 
         day = date.fromisoformat(args.day) if args.day else now.date()
-        print(write_daily_report(axon.ledger, day, axon.settings.reports_dir))
+        print(write_daily_report(axon.ledger, day, axon.settings.reports_dir, axon.settings.monthly_income))
+        return 0
+    if args.cmd == "review":
+        from axon.report import monthly_review
+
+        print(monthly_review(axon.ledger, args.book, args.month, axon.settings.monthly_income))
         return 0
     if args.cmd == "income":
         from axon.income import month_end_income

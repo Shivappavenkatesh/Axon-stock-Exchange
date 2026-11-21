@@ -147,12 +147,34 @@ class RiskEngine:
         if part is Part.INTRADAY:
             if self.ledger.entries_today(book, part, now.date()) >= self.s.intraday.max_trades_per_day:
                 return Approval(False, f"intraday limit of {self.s.intraday.max_trades_per_day} trades a day reached")
+        if part is Part.SWING:
+            open_swing = self.ledger.open_positions(book, part)
+            if len(open_swing) >= self.s.swing.max_open:
+                return Approval(False, f"swing already has {self.s.swing.max_open} open positions")
+            sector = signal.instrument.sector or "unknown"
+            same = [p for p in open_swing if (p.meta.get("sector") or "unknown") == sector]
+            if signal.instrument.sector and len(same) >= self.s.swing.max_per_sector:
+                return Approval(False, f"swing already has {self.s.swing.max_per_sector} positions in {sector}")
         sleeve = capital * self.s.capital_split[part] / 100.0
         exposure = sum(p.market_value for p in self.ledger.open_positions(book, part))
         if exposure >= sleeve:
             return Approval(False, f"{part.value} already uses its {self.s.capital_split[part]:.0f}% allocation")
         multiplier = brakes.risk_multiplier if part in SATELLITES else 1.0
         return Approval(True, "approved", multiplier)
+
+    def approve_core_buy(self, symbol: str, book: str) -> Approval:
+        """The core is never stopped by the brakes, but the kill switch, the restricted and
+        surveillance lists and netting across parts still apply."""
+        if self.ledger.kill_switch().get("active"):
+            return Approval(False, "manual kill switch is on")
+        if symbol in self.s.restricted_symbols:
+            return Approval(False, f"{symbol} is on the restricted list")
+        if symbol in self.surveillance:
+            return Approval(False, f"{symbol} is under exchange surveillance")
+        holders = [h for h in self.ledger.all_open_symbols().get(symbol, []) if h.startswith(f"{book}:")]
+        if any(not h.endswith(":core") for h in holders):
+            return Approval(False, f"{symbol} already held by {', '.join(holders)}")
+        return Approval(True, "approved")
 
     def sleeve_room(self, book: str, part: Part, capital: float) -> float:
         sleeve = capital * self.s.capital_split[part] / 100.0

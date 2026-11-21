@@ -14,8 +14,8 @@ class Part(str, Enum):
     INTRADAY = "intraday"
 
 
-# Parts that are built and allowed to trade. Core and swing come in the next phase.
-IMPLEMENTED_PARTS = {Part.INTRADAY}
+# Parts that are built and allowed to trade.
+IMPLEMENTED_PARTS = {Part.CORE, Part.SWING, Part.INTRADAY}
 
 
 class Mode(str, Enum):
@@ -100,6 +100,8 @@ class Signal:
 class ExitRequest:
     position_id: int
     reason: str
+    quantity: Optional[int] = None  # None = the whole position; otherwise a partial sale
+    meta: dict = field(default_factory=dict)  # position meta to set after a partial sale
 
 
 @dataclass

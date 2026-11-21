@@ -306,9 +306,9 @@ def test_f11_live_refused_before_paper_test_and_from_test_mode(system):
     with pytest.raises(ModeChangeRefused, match="never go straight to LIVE"):
         change_mode(ledger=system.ledger, alerter=system.alerter, settings=system.settings, part=Part.INTRADAY,
                     new_mode=Mode.LIVE, actor="shiva", now=at(9, 1), confirm="LIVE intraday")
-    with pytest.raises(ModeChangeRefused, match="not built yet"):
+    with pytest.raises(ModeChangeRefused, match="paper run of 60 days"):
         change_mode(ledger=system.ledger, alerter=system.alerter, settings=system.settings, part=Part.SWING,
-                    new_mode=Mode.PAPER, actor="shiva", now=at(9, 2))
+                    new_mode=Mode.LIVE, actor="shiva", now=at(9, 2), confirm="LIVE swing")
 
 
 # 12 ------------------------------------------------------------------ holidays
@@ -328,8 +328,10 @@ def test_f13_one_web_server_one_trading_module_one_risk_engine():
     py = [p.relative_to(src).as_posix() for p in src.rglob("*.py")]
     assert [p for p in py if p.endswith("app.py") or "web_server" in p] == ["axon/web/app.py"]
     assert [p for p in py if p.endswith("risk.py") or "risk_engine" in p or "kill_switch" in p] == ["axon/risk.py"]
-    assert [p for p in py if p.startswith("axon/strategies/") and p.endswith(".py")
-            and not p.endswith(("__init__.py", "base.py"))] == ["axon/strategies/intraday_vwap.py"]
+    # one strategy module per part
+    assert sorted(p for p in py if p.startswith("axon/strategies/") and p.endswith(".py")
+                  and not p.endswith(("__init__.py", "base.py"))) == [
+        "axon/strategies/core.py", "axon/strategies/intraday_vwap.py", "axon/strategies/swing_trend.py"]
 
 
 # 14 ------------------------------------------------------------------ health check

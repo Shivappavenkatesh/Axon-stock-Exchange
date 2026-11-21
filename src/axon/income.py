@@ -26,6 +26,23 @@ class IncomeDecision:
     reason: str
 
 
+def savings_book(ledger: Ledger) -> str:
+    """Savings are real money: the live book once anything is live, the paper book before."""
+    from axon.models import Mode
+
+    return "live" if any(m is Mode.LIVE for m in ledger.modes().values()) else "paper"
+
+
+def savings_line(ledger: Ledger, monthly_income: float, month: str) -> str:
+    """The first number in every report (spec ground rules)."""
+    book = savings_book(ledger)
+    saved = ledger.deposits(book, month)
+    if monthly_income > 0:
+        return (f"Savings rate {month}: {saved / monthly_income * 100:.0f}% "
+                f"({saved:,.0f} of {monthly_income:,.0f} income, {book} book)")
+    return f"Savings {month}: {saved:,.0f} new money ({book} book). Set AXON_MONTHLY_INCOME to see the savings rate."
+
+
 def month_end_income(ledger: Ledger, book: str, month: str) -> IncomeDecision:
     """month as 'YYYY-MM'. Net profit is after costs and estimated tax."""
     net = 0.0

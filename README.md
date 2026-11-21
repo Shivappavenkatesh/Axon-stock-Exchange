@@ -2,20 +2,24 @@
 
 Axon is a core-and-satellite trading system for Angel One, built to the **Axon Strategy Spec** (60% core, 30% swing, 10% intraday, hard 15% maximum drawdown).
 
-This version builds the **foundation and the intraday part**. Core and swing come next; until then they are fixed in OFF mode. See [docs/AXON_SPEC_STATUS.md](docs/AXON_SPEC_STATUS.md) for which spec items are built, where the code differs from the spec text, and what is left.
+All three parts are built: the **core compounder** (index, gold and debt ETFs plus screened stocks), **swing trend** and **intraday**. The same rules run ₹10,000 or ₹10 crore; only what passes the cost and liquidity tests changes. See [docs/AXON_SPEC_STATUS.md](docs/AXON_SPEC_STATUS.md) for which spec items are built, where the code differs from the spec text, and what is left.
 
-> This is software to test a trading design, not financial advice. Keep intraday in PAPER mode until it passes its 60-trade test.
+> This is software to test a trading design, not financial advice. Keep intraday in PAPER mode until it passes its 60-trade test, and core and swing in PAPER for at least 60 days.
 
 ## How it works
 
-Every 5 minutes during market hours, for each part that is switched on:
+Every 5 minutes during market hours, for swing and intraday when they are switched on:
 
 1. Skip weekends and NSE holidays.
 2. Check that real prices are fresh. If not, skip the cycle and alert on Telegram. Random prices are never used outside TEST mode.
 3. Update positions and the portfolio brakes (−8% halve risk, −12% no new entries, −15% close swing and intraday and lock until reviewed). Drawdown is measured on value per unit, so deposits and payouts don't distort it.
 4. Check exits for every open position before any new buy.
 5. Stop intraday for the day after a 1% loss.
-6. New entries: time window, India VIX filter, risk-engine approval, sizing (risk, liquidity and capital caps), cost test (round-trip cost at most 20% of planned risk), order.
+6. New entries: time window, market filter (India VIX for intraday, Nifty above its 200-day average for swing), risk-engine approval, sizing (risk, liquidity and capital caps), cost test (round-trip cost at most 20% of planned risk), order.
+
+Swing makes its daily decisions (entries, the trail under the 20-day average, the 15-day time stop) once a day at 15:15. Its stop and its half-at-target sale are checked on every cycle.
+
+The core decides once a day at 10:00. It works out a target for each holding (70% equity, 15% gold, 15% debt; screened stocks once they pass the 0.5% cost test, otherwise the Nifty 50 ETF) and invests the money waiting for it. It rebalances yearly, on a 5-point drift or when crash buying starts, and sells a stock only after two failed quarterly screens. The brakes never sell the core.
 
 Every fill goes into one SQLite ledger with its costs and estimated tax, so state survives restarts.
 
@@ -23,7 +27,7 @@ Every fill goes into one SQLite ledger with its costs and estimated tax, so stat
 
 | Mode | Prices | Orders | Use |
 |---|---|---|---|
-| OFF | none | none | default for core and swing |
+| OFF | none | none | default for core and swing (switch them on with `mode core paper`) |
 | TEST | random | simulated | development only; can never go LIVE |
 | PAPER | real (Angel One) | simulated, full costs | default for intraday; probation runs here |
 | LIVE | real | real | only after the paper test passes, with login plus typed confirmation |
@@ -42,11 +46,11 @@ src/axon/
   universe.py        liquidity tiers from 20-day ADTV
   market_data.py     real vs test data, freshness/gap/jump checks
   market_filter.py   Nifty 200-day trend, India VIX
-  strategies/        one strategy interface; intraday_vwap.py
+  strategies/        one strategy interface; core.py, swing_trend.py, intraday_vwap.py
   broker/            paper broker and the Angel One adapter (CNC/MIS, algo tag, static IP, rate limit, logout)
   scheduler.py       daily routine; health.py; report.py; income.py; modes.py
   web/               the one dashboard (login required)
-  data/              universe, NSE holidays, surveillance list
+  data/              universe (with sectors), core ETFs, fundamentals, NSE holidays, surveillance list
 research/            due-diligence scorecard and fundamentals screener (not in the trading path)
 tests/               one test per spec engineering requirement, plus components
 docs/archive/        previous docs, kept for reference
@@ -62,6 +66,8 @@ export PYTHONPATH=src
 
 python -m axon hash-password    # paste the result into AXON_WEB_PASSWORD_HASH
 python -m axon deposit paper 1000000
+python -m axon mode core paper  # after filling ETF tokens in src/axon/data/core_assets.csv
+python -m axon mode swing paper
 python -m axon status
 python -m axon run              # the trading loop
 python -m axon web              # dashboard on http://127.0.0.1:8080
@@ -69,7 +75,7 @@ python -m axon web              # dashboard on http://127.0.0.1:8080
 
 Without Angel One keys, use TEST mode: `python -m axon mode intraday test`, `python -m axon deposit test 1000000`.
 
-Other commands: `cycle`, `health`, `report [YYYY-MM-DD]`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
+Other commands: `cycle`, `health`, `report [YYYY-MM-DD]`, `review BOOK YYYY-MM`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
 
 ## Running locally
 

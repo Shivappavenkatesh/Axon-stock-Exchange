@@ -63,13 +63,70 @@ class IntradayRules:
     target_atr: float = 2.0
     atr_period: int = 14
     risk_pct: float = 0.25          # % of total capital per trade
-    adtv_cap_pct: float = 0.25      # % of the stock's ADTV
+    adtv_cap_pct: float = 0.25      # capacity: at most 0.25% of the stock's ADTV
     capital_cap_pct: float = 5.0    # % of total capital per position
     max_trades_per_day: int = 3
     daily_loss_stop_pct: float = 1.0  # % of total capital
     max_vix: float = 20.0           # review fix: the spec names India VIX but no level
     pass_test_trades: int = 60
     lucky_days_excluded: int = 3    # result must survive removing the best 3 days
+
+
+@dataclass(frozen=True)
+class SwingRules:
+    """Part 2: swing trend (spec rules)."""
+
+    decision_time: str = "15:15"     # daily decisions on the near-close price (review fix)
+    sma_fast: int = 20
+    sma_mid: int = 50
+    sma_slow: int = 200
+    pullback_lookback: int = 5       # sessions in which the pullback to the 20-day average must happen
+    pullback_tolerance_pct: float = 1.0  # a low within 1% above the 20-day average counts as a touch
+    atr_period: int = 14
+    stop_atr: float = 2.0
+    risk_pct: float = 0.75           # % of total capital per trade
+    adtv_cap_pct: float = 1.0        # capacity: at most 1% of the stock's ADTV
+    capital_cap_pct: float = 10.0    # % of total capital per position
+    target_r_low: float = 2.0        # 2R when costs are under 0.1R ...
+    target_r_high: float = 3.0       # ... rising to 3R when costs approach 0.2R
+    cost_r_low: float = 0.1
+    cost_r_high: float = 0.2
+    time_stop_days: int = 15         # trading days
+    max_open: int = 10
+    max_per_sector: int = 3
+    pass_test_trades: int = 30
+    daily_history_days: int = 260
+
+
+@dataclass(frozen=True)
+class CoreRules:
+    """Part 1: core compounder (spec rules)."""
+
+    decision_time: str = "10:00"     # one core decision a day
+    equity_pct: float = 70.0         # asset mix within the core
+    gold_pct: float = 15.0
+    debt_pct: float = 15.0
+    drift_points: float = 5.0        # rebalance when any asset drifts 5 points ...
+    rebalance_days: int = 365        # ... or once a year
+    next50_share_pct: float = 0.0    # share of the ETF equity in the Nifty Next 50 ETF (optional)
+    min_roe_pct: float = 15.0        # fundamental screen
+    max_debt_to_equity: float = 0.5
+    min_revenue_growth_3y_pct: float = 10.0
+    stock_cost_max_pct: float = 0.5  # a stock is bought only if round-trip costs <= 0.5% of the position
+    order_cost_max_pct: float = 0.5  # any core order waits until its costs are <= 0.5% of its value
+    min_stocks: int = 15             # 15-30 stocks at full scale
+    max_stocks: int = 30
+    max_stock_pct: float = 10.0      # % of the core per stock
+    max_sector_pct: float = 25.0
+    max_mid_pct: float = 30.0
+    max_small_pct: float = 20.0
+    adtv_cap_pct: float = 2.0        # capacity: one position at most 2% of ADTV
+    tier_c_tranches: int = 3         # tier C stocks are bought over at least 3 days
+    small_cap_limit_pct: float = 0.5  # small caps use limit orders this far from the quote
+    crash_first_pct: float = 20.0    # Nifty 20% below peak: a third of the debt into equity
+    crash_second_pct: float = 30.0   # 30% below: another third
+    fundamentals_max_age_days: int = 135
+    nifty_history_days: int = 750
 
 
 @dataclass(frozen=True)
@@ -119,6 +176,11 @@ class Settings:
     brakes: Brakes
     costs: CostSchedule
     tax: TaxRates
+    swing: SwingRules
+    core: CoreRules
+    monthly_income: float            # take-home pay per month, for the savings rate (0 = unknown)
+    payday: int                      # day of the month new savings arrive (0 = no reminder)
+    paper_run_days: int              # core and swing need this long on paper before LIVE
     cycle_minutes: int
     stale_after_seconds: int
     max_orders_per_second: float
@@ -128,12 +190,15 @@ class Settings:
     vix_token: str
     algo_id: str
     static_ip: str
+    backup_static_ip: str
     telegram_token: str
     telegram_chat_id: str
     reports_dir: Path
     universe_file: Path
     holidays_file: Path
     surveillance_file: Path
+    core_assets_file: Path
+    fundamentals_file: Path
     extra: dict = field(default_factory=dict)
 
 
@@ -163,6 +228,17 @@ def load_settings() -> Settings:
         brakes=brakes,
         costs=CostSchedule(slippage_pct=_f("AXON_SLIPPAGE_PCT", 0.05)),
         tax=TaxRates(intraday_pct=_f("AXON_TAX_INTRADAY_PCT", 30.0)),
+        swing=SwingRules(
+            decision_time=_s("AXON_SWING_DECISION_TIME", "15:15"),
+            risk_pct=_f("AXON_SWING_RISK_PCT", 0.75),
+        ),
+        core=CoreRules(
+            decision_time=_s("AXON_CORE_DECISION_TIME", "10:00"),
+            next50_share_pct=_f("AXON_CORE_NEXT50_SHARE_PCT", 0.0),
+        ),
+        monthly_income=_f("AXON_MONTHLY_INCOME", 0.0),
+        payday=_i("AXON_PAYDAY", 0),
+        paper_run_days=_i("AXON_PAPER_RUN_DAYS", 60),
         cycle_minutes=_i("AXON_CYCLE_MINUTES", 5),
         stale_after_seconds=_i("AXON_STALE_AFTER_SECONDS", 600),
         max_orders_per_second=rate,
@@ -172,10 +248,13 @@ def load_settings() -> Settings:
         vix_token=_s("AXON_VIX_TOKEN", "99926017"),
         algo_id=_s("AXON_ALGO_ID", ""),
         static_ip=_s("AXON_STATIC_IP", ""),
+        backup_static_ip=_s("AXON_BACKUP_STATIC_IP", ""),
         telegram_token=_s("TELEGRAM_BOT_TOKEN", ""),
         telegram_chat_id=_s("TELEGRAM_CHAT_ID", ""),
         reports_dir=Path(_s("AXON_REPORTS_DIR", "reports")),
         universe_file=Path(_s("AXON_UNIVERSE_FILE", str(DATA_DIR / "universe.csv"))),
         holidays_file=Path(_s("AXON_HOLIDAYS_FILE", str(DATA_DIR / "nse_holidays.csv"))),
         surveillance_file=Path(_s("AXON_SURVEILLANCE_FILE", str(DATA_DIR / "surveillance.txt"))),
+        core_assets_file=Path(_s("AXON_CORE_ASSETS_FILE", str(DATA_DIR / "core_assets.csv"))),
+        fundamentals_file=Path(_s("AXON_FUNDAMENTALS_FILE", str(DATA_DIR / "fundamentals.csv"))),
     )

@@ -16,9 +16,9 @@ from typing import Callable, Optional
 
 from axon.clock import MARKET_CLOSE, MARKET_OPEN, now_ist
 from axon.context import Axon
-from axon.income import month_end_income
-from axon.models import Mode
-from axon.report import write_daily_report
+from axon.income import month_end_income, savings_book, savings_line
+from axon.models import Mode, Part
+from axon.report import monthly_review, write_daily_report
 from axon.risk import RiskEngine
 
 log = logging.getLogger(__name__)
@@ -64,6 +64,7 @@ class Scheduler:
                     a.alerter.send(f"Liquidity refresh failed ({mode.value}): {exc}", now, key=f"adtv:{day}:{mode}")
         if t >= BRIEF_AT and self._once(f"brief:{day}"):
             a.alerter.send(self.morning_brief(now), now, key=f"brief:{day}")
+            self.payday_reminder(now)
         if MARKET_OPEN <= t < MARKET_CLOSE:
             slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
             if slot != self._last_cycle_slot:
@@ -75,19 +76,38 @@ class Scheduler:
     def morning_brief(self, now: datetime) -> str:
         a = self.axon
         risk = RiskEngine(a.settings, a.ledger)
-        lines = [f"Axon morning brief {now:%d %b %Y}"]
-        for part, mode in a.ledger.modes().items():
+        lines = [f"Axon morning brief {now:%d %b %Y}",
+                 savings_line(a.ledger, a.settings.monthly_income, now.strftime("%Y-%m"))]
+        modes = a.ledger.modes()
+        for part, mode in modes.items():
             lines.append(f"- {part.value}: {mode.value.upper()}")
-        for book in sorted({m.book for m in a.ledger.modes().values() if m is not Mode.OFF}):
+        if modes[Part.SWING] is not Mode.OFF:
+            lines.append(f"- market filter: {a.engine.nifty_status(modes[Part.SWING], now)}")
+        for book in sorted({m.book for m in modes.values() if m is not Mode.OFF}):
             lines.append(f"- {book} book: value {a.ledger.nav(book):,.0f}; {risk.current_brakes(book).describe()}")
             lines.append(f"  open positions: {len(a.ledger.open_positions(book))}")
+            for p in a.ledger.open_positions(book, Part.SWING):
+                lines.append(f"  swing {p.symbol}: {p.quantity} @ {p.entry_price:.2f}, last {p.last_price:.2f}, "
+                             f"stop {p.stop or 0:.2f}, target {p.target or 0:.2f}")
         if a.ledger.kill_switch().get("active"):
             lines.append("- KILL SWITCH IS ON")
         return "\n".join(lines)
 
+    def payday_reminder(self, now: datetime) -> None:
+        """New savings go in on every payday; Axon reminds you and the core invests them."""
+        a = self.axon
+        payday = a.settings.payday
+        if payday <= 0 or now.day < payday:
+            return
+        month = now.strftime("%Y-%m")
+        book = savings_book(a.ledger)
+        if a.ledger.deposits(book, month) <= 0:
+            a.alerter.send(f"Payday: move this month's savings in and record them (python -m axon deposit {book} "
+                           f"AMOUNT). The core invests new money first.", now, key=f"payday:{month}")
+
     def post_close(self, now: datetime) -> None:
         a = self.axon
-        path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir)
+        path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir, a.settings.monthly_income)
         a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
         try:
             a.logout()
@@ -102,6 +122,8 @@ class Scheduler:
                 d = month_end_income(a.ledger, book, month)
                 a.alerter.send(f"Income {month} ({book}): net {d.net_profit:+.2f}, payout {d.payout:.2f} — {d.reason}",
                                now, key=f"income:{book}:{month}")
+                a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
+                               key=f"review:{book}:{month}")
 
     def run_forever(self, poll_seconds: float = 20.0) -> None:
         log.info("Axon scheduler started")

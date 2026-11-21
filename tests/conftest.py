@@ -27,6 +27,9 @@ from axon.models import Candle, Instrument, Mode, OrderResult, Part, Quote  # no
 MONDAY = datetime(2026, 11, 23, 10, 20, tzinfo=IST)   # a normal trading day
 HOLIDAY = datetime(2026, 11, 24, 10, 20, tzinfo=IST)  # Guru Nanak Jayanti
 SYMBOLS = ["AAA-EQ", "BBB-EQ", "CCC-EQ", "DDD-EQ"]
+CORE_ETFS = [("nifty50", "NIFTYETF-EQ", "101"), ("gold", "GOLDETF-EQ", "102"), ("debt", "LIQUIDETF-EQ", "103")]
+FUNDAMENTALS_HEADER = ("symbol,as_of,roe_pct,debt_to_equity,revenue_growth_3y_pct,free_cash_flow,pe,pe_10y_p90,"
+                       "cap_class,sector\n")
 
 
 def at(hh: int, mm: int, day: datetime = MONDAY) -> datetime:
@@ -106,9 +109,15 @@ def tmp_settings(tmp_path, monkeypatch):
     universe.write_text("symbol,token,exchange,sector\n" + "".join(f"{s},{i + 1},NSE,\n" for i, s in enumerate(SYMBOLS)))
     surveillance = tmp_path / "surveillance.txt"
     surveillance.write_text("")
+    assets = tmp_path / "core_assets.csv"
+    assets.write_text("role,symbol,token,exchange\n" + "".join(f"{r},{s},{t},NSE\n" for r, s, t in CORE_ETFS))
+    fundamentals = tmp_path / "fundamentals.csv"
+    fundamentals.write_text(FUNDAMENTALS_HEADER)
     s = load_settings()
     return dataclasses.replace(s, db_path=tmp_path / "axon.sqlite3", reports_dir=tmp_path / "reports",
-                               universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10")
+                               universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",
+                               core_assets_file=assets, fundamentals_file=fundamentals, monthly_income=0.0,
+                               payday=0)
 
 
 @pytest.fixture
@@ -135,4 +144,4 @@ def reopen(ledger: Ledger) -> Ledger:
     return Ledger(path)
 
 
-__all__ = ["MONDAY", "HOLIDAY", "SYMBOLS", "at", "climb", "FakeData", "RecordingBroker", "reopen", "Mode", "Part"]
+__all__ = ["MONDAY", "HOLIDAY", "SYMBOLS", "CORE_ETFS", "FUNDAMENTALS_HEADER", "at", "climb", "FakeData", "RecordingBroker", "reopen", "Mode", "Part"]

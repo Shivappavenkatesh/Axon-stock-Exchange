@@ -39,17 +39,30 @@ class RandomMarketData:
 
     is_real = False
 
+    EPOCH = date(2020, 1, 1)
+
     def __init__(self, seed: int = 7, drift: float = 0.0):
         self.seed = seed
         self.drift = drift
+        self._opens: Dict[str, List[float]] = {}
 
     def _rng(self, key: str) -> random.Random:
         digest = hashlib.sha256(f"{self.seed}:{key}".encode()).hexdigest()
         return random.Random(int(digest[:16], 16))
 
+    def _open_price(self, symbol: str, day: date) -> float:
+        """Each day opens where a slow random walk since 2020 has got to, so daily candles
+        join up (swing and core see trends, not unrelated days)."""
+        n = max(0, (day - self.EPOCH).days)
+        path = self._opens.setdefault(symbol, [200 + self._rng(symbol).random() * 2800])
+        while len(path) <= n:
+            step = self._rng(f"{symbol}:walk:{len(path)}").gauss(0.0003, 0.012)
+            path.append(max(1.0, path[-1] * (1 + step)))
+        return path[n]
+
     def _day_path(self, instrument: Instrument, day: date) -> List[Candle]:
         rng = self._rng(f"{instrument.symbol}:{day.isoformat()}")
-        price = 200 + rng.random() * 2800
+        price = self._open_price(instrument.symbol, day)
         start = datetime.combine(day, MARKET_OPEN, IST)
         candles = []
         for i in range(75):
@@ -131,6 +144,23 @@ class DataGuard:
                 return f"gap before {cur.start.time()}"
             if prev.close > 0 and abs(cur.close - prev.close) / prev.close * 100 > self.max_jump_pct:
                 return f"jump of more than {self.max_jump_pct:.0f}% at {cur.start.time()}"
+        return None
+
+    def check_daily(self, candles: Sequence[Candle], now: datetime, needed: int,
+                    max_jump_pct: float = 20.0) -> Optional[str]:
+        """Daily history check: enough days, recent, no long gaps, no unexplained jumps.
+        A jump over 20% is usually an unadjusted split or bonus, so the stock is left out
+        until the history is adjusted (spec: data-quality ledger)."""
+        if len(candles) < needed:
+            return f"only {len(candles)} of {needed} daily candles"
+        today = now.astimezone(IST).date()
+        if (today - candles[-1].start.astimezone(IST).date()).days > 7:
+            return f"stale: last daily candle {candles[-1].start.date()}"
+        for prev, cur in zip(candles[:-1], candles[1:]):
+            if (cur.start - prev.start).days > 10:
+                return f"gap before {cur.start.date()}"
+            if prev.close > 0 and abs(cur.close - prev.close) / prev.close * 100 > max_jump_pct:
+                return f"jump of more than {max_jump_pct:.0f}% on {cur.start.date()} (unadjusted split or bonus?)"
         return None
 
 

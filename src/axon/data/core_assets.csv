@@ -1,0 +1,9 @@
+# Core ETFs (spec Part 1). role: nifty50 (required), next50 (optional), gold (required),
+# debt (required: a liquid or short-duration fund ETF; idle cash and parked money wait here).
+# Fill in the Angel One token for each from the SmartAPI scrip master before PAPER or LIVE:
+# a wrong token means wrong prices. The core will not invest while a required token is empty.
+role,symbol,token,exchange
+nifty50,NIFTYBEES-EQ,,NSE
+next50,JUNIORBEES-EQ,,NSE
+gold,GOLDBEES-EQ,,NSE
+debt,LIQUIDBEES-EQ,,NSE

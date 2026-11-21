@@ -23,6 +23,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from axon.clock import now_ist
 from axon.context import Axon
 from axon.evaluation import pass_test
+from axon.income import savings_line
 from axon.models import Mode, Part
 from axon.modes import ModeChangeRefused, change_mode, live_confirmation_text
 from axon.risk import RiskEngine
@@ -125,7 +126,8 @@ def create_app(axon: Axon, *, username: str | None = None, password_hash: str | 
                 for b in books
             },
             "pass_tests": {p.value: pass_test(ledger, p).__dict__ | {"part": p.value}
-                           for p in (Part.INTRADAY, Part.SWING)},
+                           for p in (Part.SWING, Part.INTRADAY)},
+            "savings": savings_line(ledger, axon.settings.monthly_income, clock().strftime("%Y-%m")),
             "last_cycle": str(ledger.last_beat("cycle") or ""),
         }
 
