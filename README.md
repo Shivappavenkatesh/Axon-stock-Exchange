@@ -49,7 +49,7 @@ src/axon/
   data/              universe, NSE holidays, surveillance list
 research/            due-diligence scorecard and fundamentals screener (not in the trading path)
 tests/               one test per spec engineering requirement, plus components
-deploy/archive/, docs/archive/   previous deploy scripts and docs, kept for reference
+docs/archive/        previous docs, kept for reference
 ```
 
 ## Quick start (paper)
@@ -71,20 +71,22 @@ Without Angel One keys, use TEST mode: `python -m axon mode intraday test`, `pyt
 
 Other commands: `cycle`, `health`, `report [YYYY-MM-DD]`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
 
-## Deploying
+## Running locally
 
-Run it on **one VM whose public IP is registered with Angel One** (AWS Elastic IP or Azure static IP). Live orders are refused from any other IP.
+Axon runs **only on your own machine**, in PAPER or TEST mode: real Angel One prices (PAPER) or random prices (TEST), with simulated orders. There is no cloud deployment.
+
+LIVE stays off. Angel One accepts API orders only from a registered static IP, and Axon refuses LIVE while `AXON_STATIC_IP` is empty, so leave it empty.
+
+Run it with the Quick start commands above, or with Docker:
 
 ```bash
-docker compose up -d --build
-ssh -L 8080:127.0.0.1:8080 user@your-server   # then open http://localhost:8080
+docker compose up -d --build   # then open http://localhost:8080
 ```
 
-- Open only SSH (port 22) in the firewall; the dashboard is published to localhost on the server.
-- The trader container is restarted automatically if its health check fails (no finished cycle in 10 minutes during market hours).
+- The dashboard listens on 127.0.0.1 only, so it is not reachable from other machines.
+- With Docker, the trader container is restarted automatically if its health check fails (no finished cycle in 10 minutes during market hours). Without Docker, restart `python -m axon run` yourself.
+- Keep the machine awake during market hours (9:15 AM to 3:30 PM IST), or cycles are missed.
 - Before market open each day, update `src/axon/data/surveillance.txt` with NSE's ASM/GSM lists, and add each new year's holiday list to `nse_holidays.csv`.
-
-The old Azure Container Instances and Kubernetes setups are in `deploy/archive/`. They can't keep a fixed outgoing IP as configured, so they don't meet the static-IP rule.
 
 ## Tests
 

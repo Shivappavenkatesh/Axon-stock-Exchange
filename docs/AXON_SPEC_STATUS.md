@@ -64,5 +64,5 @@ Large tier A stocks usually move less than that in 5 minutes, so **intraday will
 
 ## Deployment notes
 
-- Static IP: run on one VM with a fixed public IP. Azure Container Instances and Kubernetes (in `deploy/archive/`) don't keep a fixed outgoing IP as configured.
+- Local only: Axon runs on your own machine in PAPER/TEST. The AWS, Azure and Kubernetes deploy files were removed. LIVE stays blocked because `AXON_STATIC_IP` is empty; going live later needs a static IP registered with Angel One.
 - The Prometheus `/metrics` endpoint and the Streamlit dashboard from the old code were removed; the health check and the new dashboard replace them.
