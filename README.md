@@ -75,7 +75,7 @@ python -m axon web              # dashboard on http://127.0.0.1:8080
 
 Without Angel One keys, use TEST mode: `python -m axon mode intraday test`, `python -m axon deposit test 1000000`.
 
-Other commands: `preflight [--offline]`, `cycle`, `health`, `report [YYYY-MM-DD]`, `review BOOK YYYY-MM`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
+Other commands: `preflight [--offline]`, `history download|check`, `backtest`, `cycle`, `health`, `report [YYYY-MM-DD]`, `review BOOK YYYY-MM`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
 
 ## Dashboard
 
@@ -90,6 +90,31 @@ Other commands: `preflight [--offline]`, `cycle`, `health`, `report [YYYY-MM-DD]
 | Controls | Modes, kill switch, pass tests, alerts |
 
 Tabs can be bookmarked (for example `/#performance`). There are no buy or sell buttons: orders only come from Axon's rules.
+
+## Logs
+
+Every command logs to the console and to a file in `logs\`, rotated at midnight and kept for 90 days:
+
+| File | What |
+|---|---|
+| `axon-run.log` | The trading scheduler: one line per part per cycle (status, entries, exits, market filter), every order, alerts and errors |
+| `axon-web.log` | The dashboard |
+| `axon-backtest.log` | History downloads and backtests |
+| `axon-cli.log` | Everything else: deposits, mode changes, preflight |
+| `axon-crash.log` | Written by `start_axon.ps1` if Python itself crashes, with each restart |
+
+Older days are kept as `axon-run.log.2026-11-23` and so on. `AXON_LOG_LEVEL=DEBUG` adds detail. The ledger separately keeps every order, fill, brake, mode change and alert for good.
+
+## Research: price history and backtests
+
+```
+python -m axon history download --years 10   # daily prices from Angel One into data\history.sqlite3 (about 5 minutes)
+python -m axon history check                 # gaps, big moves, likely missed adjustments
+python -m axon backtest --start 2018-01-01 --parts core,swing
+python -m axon backtest --set swing.stop_atr=2.5   # try a rule change on the same history
+```
+
+A backtest builds a full Axon system and replays each day through the real engine, strategies, risk engine, brakes, sizing, cost model and paper broker, so it tests the code that trades. Reports (Markdown plus JSON) go to `reportsacktests\`. Each report compares Axon with the Nifty 50, splits the period in halves as an out-of-sample check, breaks results down by part and exit reason, and lists its own limits: survivorship bias (today's universe only), no fundamentals history (core holds ETFs), no interest on LIQUIDBEES, no dividends, and daily bars only (stops filled at the day's low, targets at the high).
 
 ## Telegram commands
 

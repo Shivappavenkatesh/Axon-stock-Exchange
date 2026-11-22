@@ -147,10 +147,12 @@ class DataGuard:
         return None
 
     def check_daily(self, candles: Sequence[Candle], now: datetime, needed: int,
-                    max_jump_pct: float = 20.0) -> Optional[str]:
+                    max_jump_pct: float = 45.0) -> Optional[str]:
         """Daily history check: enough days, recent, no long gaps, no unexplained jumps.
-        A jump over 20% is usually an unadjusted split or bonus, so the stock is left out
-        until the history is adjusted (spec: data-quality ledger)."""
+        Angel One's daily prices are already adjusted for splits and bonuses, so a 20-40%
+        day is a real move (March 2020, Adani in 2023) and the stock stays tradeable. A move
+        over 45% looks like a missed adjustment (a 1:2 split halves the price), so the stock
+        is left out until the history is fixed (spec: data-quality ledger)."""
         if len(candles) < needed:
             return f"only {len(candles)} of {needed} daily candles"
         today = now.astimezone(IST).date()
@@ -160,7 +162,7 @@ class DataGuard:
             if (cur.start - prev.start).days > 10:
                 return f"gap before {cur.start.date()}"
             if prev.close > 0 and abs(cur.close - prev.close) / prev.close * 100 > max_jump_pct:
-                return f"jump of more than {max_jump_pct:.0f}% on {cur.start.date()} (unadjusted split or bonus?)"
+                return f"move of more than {max_jump_pct:.0f}% on {cur.start.date()} (missed split or bonus adjustment?)"
         return None
 
 

@@ -5,6 +5,8 @@
   python -m axon setup-dashboard         set the dashboard login (written to .env)
   python -m axon setup-telegram          connect a Telegram bot (written to .env)
   python -m axon setup-angel             Angel One API key, PIN and TOTP secret, login-tested (written to .env)
+  python -m axon history download|check  owned daily price history (data/history.sqlite3)
+  python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
   python -m axon health                  exit 1 if the trading loop has stopped
   python -m axon status                  modes, money, brakes
@@ -55,7 +57,11 @@ def load_env_file(path: Path | None = None) -> int:
 
 
 def main(argv=None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for stream in (sys.stdout, sys.stderr):  # the Windows console cannot print the rupee sign otherwise
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     load_env_file()
     p = argparse.ArgumentParser(prog="axon")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -63,6 +69,16 @@ def main(argv=None) -> int:
     sub.add_parser("setup-dashboard")
     sub.add_parser("setup-telegram")
     sub.add_parser("setup-angel")
+    sp = sub.add_parser("history", help="owned daily price history for research")
+    sp.add_argument("action", choices=["download", "check"])
+    sp.add_argument("--years", type=float, default=10.0)
+    sp = sub.add_parser("backtest", help="replay history through the trading engine")
+    sp.add_argument("--start", default="")
+    sp.add_argument("--end", default="")
+    sp.add_argument("--capital", type=float, default=10_000_000.0)
+    sp.add_argument("--parts", default="core,swing")
+    sp.add_argument("--set", action="append", default=[], metavar="SECTION.NAME=VALUE",
+                    help="change a rule for this run, e.g. swing.stop_atr=2.5")
     sp = sub.add_parser("preflight")
     sp.add_argument("--offline", action="store_true", help="skip the Angel One connection checks")
     sub.add_parser("web")
@@ -90,6 +106,10 @@ def main(argv=None) -> int:
     sp.add_argument("book", choices=["test", "paper", "live"])
     sp.add_argument("month")
     args = p.parse_args(argv)
+    from axon.logs import setup_logging
+
+    log_file = setup_logging(args.cmd)
+    logging.getLogger("axon").info("command: %s (log: %s)", args.cmd, log_file)
 
     if args.cmd in {"setup-dashboard", "setup-telegram", "setup-angel"}:
         from axon.setup_cmds import setup_angel, setup_dashboard, setup_telegram
@@ -116,6 +136,10 @@ def main(argv=None) -> int:
 
         Scheduler(axon).run_forever()
         return 0
+    if args.cmd == "history":
+        return _history(axon, args)
+    if args.cmd == "backtest":
+        return _backtest(axon, args)
     if args.cmd == "preflight":
         from axon.preflight import run as preflight
 
@@ -184,6 +208,59 @@ def main(argv=None) -> int:
             print(f"payout of {d.payout:,.2f} recorded")
         return 0
     return 1
+
+
+def _history(axon, args) -> int:
+    from datetime import timedelta
+
+    from axon.history import NIFTY, HistoryStore, check_quality, default_path, download
+
+    store = HistoryStore(default_path())
+    instruments = list(axon.engine.universe) + list(axon.engine.core_assets.by_role().values()) + [NIFTY]
+    if args.action == "download":
+        end = now_ist().date()
+        start = end - timedelta(days=int(args.years * 365.25))
+        log = logging.getLogger("axon.history")
+        log.info("downloading %d instruments from %s", len(instruments), start)
+        result = download(store, axon.angel(), instruments, start, end,
+                          progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
+        failed = {k: v for k, v in result.items() if v.startswith("failed")}
+        print(f"history: {len(result) - len(failed)} of {len(result)} instruments stored in {store.path}")
+        for k, v in failed.items():
+            print(f"  {k}: {v}")
+        axon.logout()
+        return 1 if failed else 0
+    days = [c.start.date() for c in store.candles(NIFTY.symbol)]
+    rows = store.summary()
+    print(f"{len(rows)} instruments; Nifty days {days[0] if days else '-'} to {days[-1] if days else '-'}")
+    issues = check_quality(store, days)
+    for i in issues[:60]:
+        print(f"  {i.kind:<8} {i.symbol:<16} {i.day}  {i.detail}")
+    print(f"{len(issues)} issue(s)")
+    return 0
+
+
+def _backtest(axon, args) -> int:
+    from datetime import date as _date
+
+    from axon.backtest import run_backtest, save_report
+    from axon.history import HistoryStore, default_path
+    from axon.models import Part
+
+    store = HistoryStore(default_path())
+    end = _date.fromisoformat(args.end) if args.end else now_ist().date()
+    start = _date.fromisoformat(args.start) if args.start else end.replace(year=end.year - 8)
+    overrides = dict(item.split("=", 1) for item in args.set)
+    parts = [Part(p.strip()) for p in args.parts.split(",") if p.strip()]
+    log = logging.getLogger("axon.backtest")
+    log.info("backtest %s to %s, parts %s, capital %.0f, overrides %s", start, end, args.parts, args.capital,
+             overrides or "none")
+    result = run_backtest(store, start=start, end=end, capital=args.capital, parts=parts, overrides=overrides,
+                          progress=lambda i, n, day, value: log.info("%d/%d %s value %.0f", i, n, day, value))
+    path = save_report(result, axon.settings.reports_dir / "backtests")
+    print(path.read_text(encoding="utf-8"))
+    print(f"Report: {path}")
+    return 0
 
 
 if __name__ == "__main__":

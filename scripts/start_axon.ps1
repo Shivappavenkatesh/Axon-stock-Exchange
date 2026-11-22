@@ -23,17 +23,20 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if ($Web) {
-    $webLog = Join-Path $repo "logs\web.log"
-    Start-Process -WindowStyle Minimized -FilePath "python" -ArgumentList "-m", "axon", "web" `
-        -RedirectStandardError $webLog -WorkingDirectory $repo
+    # the dashboard writes its own log: logs\axon-web.log
+    Start-Process -WindowStyle Minimized -FilePath "python" -ArgumentList "-m", "axon", "web" -WorkingDirectory $repo
     Write-Host "Dashboard: http://127.0.0.1:8080"
 }
 
 # The scheduler keeps itself alive across errors; this loop restarts it if the process exits.
+# Axon writes logs\axon-run.log itself (rotated daily, kept 90 days). Anything Python prints
+# to stderr before logging starts (a crash) goes to logs\axon-crash.log.
+$crash = Join-Path $repo "logs\axon-crash.log"
 while ($true) {
-    $log = Join-Path $repo ("logs\axon-{0:yyyy-MM-dd}.log" -f (Get-Date))
-    Write-Host "$(Get-Date -Format s) starting the Axon scheduler (log: $log)"
-    python -m axon run 2>> $log
-    Write-Host "$(Get-Date -Format s) scheduler stopped (exit $LASTEXITCODE); restarting in 30 seconds" -ForegroundColor Yellow
+    Write-Host "$(Get-Date -Format s) starting the Axon scheduler (log: logs\axon-run.log)"
+    python -m axon run 2>> $crash
+    $msg = "$(Get-Date -Format s) scheduler stopped (exit $LASTEXITCODE); restarting in 30 seconds"
+    Add-Content -Path $crash -Value $msg
+    Write-Host $msg -ForegroundColor Yellow
     Start-Sleep -Seconds 30
 }

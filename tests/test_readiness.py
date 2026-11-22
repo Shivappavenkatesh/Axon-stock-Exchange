@@ -181,3 +181,31 @@ def test_setup_angel_keeps_values_already_saved(tmp_path, monkeypatch):
     seen = {}
     assert setup_angel(ask_secret=lambda p: next(answers), path=env, login=lambda v: seen.update(v)) == 0
     assert seen["ANGEL_ONE_API_KEY"] == "saved-key" and "ANGEL_ONE_PIN=1234" in env.read_text()
+
+
+def test_every_command_writes_a_log_file(tmp_path, monkeypatch, capsys):
+    import logging
+
+    from axon.logs import setup_logging
+
+    monkeypatch.setenv("AXON_LOG_DIR", str(tmp_path / "lg"))
+    path = setup_logging("run")
+    logging.getLogger("axon.engine").info("cycle 10:20 swing/paper: ok")
+    for h in logging.getLogger().handlers:
+        h.flush()
+    assert path.name == "axon-run.log" and "cycle 10:20 swing/paper: ok" in path.read_text(encoding="utf-8")
+    assert setup_logging("mode").name == "axon-cli.log"
+    assert len([h for h in logging.getLogger().handlers if getattr(h, "_axon", False)]) == 2, "no duplicate handlers"
+    for h in [h for h in logging.getLogger().handlers if getattr(h, "_axon", False)]:
+        logging.getLogger().removeHandler(h)
+        h.close()
+
+
+def test_cycles_are_logged(system, caplog):
+    import logging
+
+    system.data.set_climb("AAA-EQ")
+    with caplog.at_level(logging.INFO, logger="axon.engine"):
+        system.engine.run_cycle(at(10, 20))
+    text = caplog.text
+    assert "cycle 10:20 intraday/paper: ok; entries 1" in text and "BUY" in text

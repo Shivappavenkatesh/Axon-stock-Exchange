@@ -116,6 +116,11 @@ class Engine:
                                   key=f"error:{part.value}:{now:%Y-%m-%d %H}")
                 result.parts.append(PartResult(part.value, mode.value, status=f"error: {exc}"))
         self.ledger.beat("cycle", now, ", ".join(f"{p.part}:{p.status}" for p in result.parts))
+        for p in result.parts:
+            log.info("cycle %s %s/%s: %s; entries %d, exits %d%s", now.strftime("%H:%M"), p.part, p.mode, p.status,
+                     len(p.entries), len(p.exits), f"; {p.market_filter}" if p.market_filter else "")
+            for line in p.entries + p.exits:
+                log.info("  %s", line)
         return result
 
     def _log_once_per_day(self, now: datetime, kind: str, message: str) -> None:
