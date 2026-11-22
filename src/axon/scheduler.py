@@ -110,8 +110,24 @@ class Scheduler:
             a.alerter.send(f"Payday: move this month's savings in and record them (python -m axon deposit {book} "
                            f"AMOUNT). The core invests new money first.", now, key=f"payday:{month}")
 
+    def record_benchmark(self, now: datetime) -> None:
+        """Save the Nifty 50 close, so performance can be compared with the index."""
+        a = self.axon
+        modes = [m for m in a.ledger.modes().values() if m is not Mode.OFF]
+        if not modes:
+            return
+        mode = Mode.PAPER if Mode.PAPER in modes else modes[0]
+        try:
+            from axon.models import Instrument
+
+            q = a.engine.data_for_mode(mode).quote(Instrument("NIFTY 50", a.settings.nifty_token, "NSE"), now)
+            a.ledger.save_benchmark(now.date(), q.price)
+        except Exception as exc:  # noqa: BLE001 - the report must still go out
+            log.warning("Nifty close not recorded: %s", exc)
+
     def post_close(self, now: datetime) -> None:
         a = self.axon
+        self.record_benchmark(now)
         path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir, a.settings.monthly_income)
         a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
         try:

@@ -5,98 +5,315 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Axon</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
-  header { background: #1f4e79; color: #fff; padding: .8rem 1.5rem; display: flex; justify-content: space-between; align-items: center; }
-  main { padding: 1.5rem; display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
-  section { background: #fff; border-radius: 8px; padding: 1rem 1.2rem; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-  h2 { font-size: 1rem; margin: 0 0 .7rem; }
-  table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-  td, th { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid #eee; }
-  .live { color: #b00020; font-weight: 700; }
-  .warn { color: #b00020; font-weight: 700; }
-  button { padding: .35rem .7rem; border-radius: 4px; border: 1px solid #1f4e79; background: #fff; color: #1f4e79; cursor: pointer; }
-  select { padding: .3rem; }
-  .muted { color: #666; font-size: .8rem; }
-  form.inline { display: inline; }
-  header button { border-color: #fff; color: #fff; background: transparent; }
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1b1f24; --muted: #667085; --line: #e6e8ec;
+    --brand: #1f4e79; --brand-ink: #ffffff; --up: #0a7d3c; --down: #c0262d; --warn-bg: #fff4e5; --warn: #9a5b00;
+    --chip: #eef2f7; --axon: #1f4e79; --nifty: #9aa4b2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --card: #171b21; --ink: #e8eaed; --muted: #9aa4b2; --line: #262c35;
+      --brand: #16324f; --brand-ink: #e8eaed; --up: #3ccf7d; --down: #ff6b6b; --warn-bg: #33270f; --warn: #f2b84b;
+      --chip: #222a35; --axon: #6fa8dc; --nifty: #5f6b7a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { background: var(--brand); color: var(--brand-ink); padding: .7rem 1rem; display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+  header strong { font-size: 1.1rem; letter-spacing: .02em; }
+  header .grow { flex: 1; }
+  header .chip { background: rgba(255,255,255,.15); padding: .15rem .55rem; border-radius: 999px; font-size: .78rem; }
+  header button { border: 1px solid rgba(255,255,255,.6); color: var(--brand-ink); background: transparent; }
+  .banner { background: var(--warn-bg); color: var(--warn); padding: .5rem 1rem; font-weight: 600; display: none; }
+  main { max-width: 1200px; margin: 0 auto; padding: 1rem; }
+  .cards { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  @media (max-width: 640px) { .cards { grid-template-columns: 1fr 1fr; gap: .5rem; } .card { padding: .6rem .7rem; min-width: 0; } }
+  html, body { overflow-x: hidden; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .8rem 1rem; }
+  .card .label { color: var(--muted); font-size: .78rem; }
+  .card .big { font-size: 1.35rem; font-weight: 650; margin-top: .2rem; font-variant-numeric: tabular-nums; }
+  .card .sub { font-size: .8rem; color: var(--muted); margin-top: .15rem; }
+  nav.tabs { display: flex; gap: .25rem; margin: 1rem 0 .75rem; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  nav.tabs button { border: none; background: none; padding: .6rem .9rem; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
+  nav.tabs button.on { color: var(--ink); border-bottom-color: var(--axon); }
+  section.panel { display: none; }
+  section.panel.on { display: block; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; margin-bottom: .9rem; overflow-x: auto; }
+  h2 { font-size: .95rem; margin: 0 0 .6rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .86rem; font-variant-numeric: tabular-nums; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: .76rem; padding: .35rem .45rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: .45rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  tr.row { cursor: pointer; }
+  tr.detail td { background: var(--chip); font-size: .8rem; color: var(--muted); }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .sym { font-weight: 650; }
+  .badge { display: inline-block; font-size: .68rem; padding: .05rem .45rem; border-radius: 999px; background: var(--chip); color: var(--muted); margin-left: .35rem; text-transform: uppercase; letter-spacing: .03em; }
+  .seg { display: inline-flex; background: var(--chip); border-radius: 8px; padding: 2px; margin-bottom: .6rem; }
+  .seg button { border: none; background: none; padding: .3rem .7rem; border-radius: 6px; color: var(--muted); cursor: pointer; font-weight: 600; }
+  .seg button.on { background: var(--card); color: var(--ink); }
+  .muted { color: var(--muted); font-size: .8rem; }
+  .bar { height: 8px; background: var(--chip); border-radius: 4px; position: relative; overflow: hidden; }
+  .bar span { position: absolute; left: 0; top: 0; bottom: 0; background: var(--axon); border-radius: 4px; }
+  .bar i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: .6; }
+  button { padding: .35rem .7rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  select { padding: .3rem; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  .live { color: var(--down); font-weight: 700; }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .legend { display: flex; gap: 1rem; font-size: .8rem; color: var(--muted); margin-bottom: .3rem; }
+  .legend b { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: .3rem; }
+  .empty { color: var(--muted); padding: 1.2rem 0; text-align: center; }
+  @media (max-width: 640px) { .hide-sm { display: none; } main { padding: .7rem; } .card .big { font-size: 1.15rem; } }
 </style>
 </head>
 <body>
 <header>
   <strong>Axon</strong>
-  <span id="clock" class="muted" style="color:#dde"></span>
-  <form class="inline" method="post" action="/logout"><button>Sign out</button></form>
+  <span class="chip" id="bookchip">paper</span>
+  <span class="grow"></span>
+  <span id="clock" class="chip"></span>
+  <form method="post" action="/logout" style="display:inline"><button>Sign out</button></form>
 </header>
+<div class="banner" id="banner"></div>
 <main>
-  <section>
-    <h2>Modes</h2>
-    <table id="modes"></table>
-    <p class="muted">Going LIVE asks you to type a confirmation, and needs the paper run: 60 days for core and swing, the 60-trade test for intraday.</p>
+  <div class="cards" id="cards"></div>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="portfolio" class="on">Portfolio</button>
+    <button data-tab="trades">Orders &amp; trades</button>
+    <button data-tab="performance">Performance</button>
+    <button data-tab="controls">Controls</button>
+  </nav>
+
+  <section class="panel on" id="portfolio">
+    <div class="box">
+      <div class="seg" id="partfilter">
+        <button data-part="" class="on">All</button><button data-part="core">Core</button><button data-part="swing">Swing</button><button data-part="intraday">Intraday</button>
+      </div>
+      <table id="holdings"></table>
+      <p class="muted">P&amp;L is current value minus invested value; charges are shown in the summary. Tap a row for stop, target and why Axon bought it.</p>
+    </div>
+    <div class="box"><h2>By part</h2><table id="parts"></table></div>
+    <div class="box"><h2>Core mix (target 70 / 15 / 15)</h2><div id="mix"></div></div>
   </section>
-  <section>
-    <h2>Money and brakes</h2>
-    <p><strong id="savings"></strong></p>
-    <table id="books"></table>
-    <p>Kill switch: <strong id="kill"></strong> <button id="killbtn">Toggle</button></p>
+
+  <section class="panel" id="trades">
+    <div class="box"><h2>Closed trades</h2><table id="closed"></table></div>
+    <div class="box"><h2>Order book</h2><table id="orderbook"></table></div>
   </section>
-  <section>
-    <h2>Pass tests</h2>
-    <table id="tests"></table>
+
+  <section class="panel" id="performance">
+    <div class="box">
+      <h2>Axon against the Nifty 50 (both start at 100)</h2>
+      <div class="legend"><span><b style="background:var(--axon)"></b>Axon (value per unit)</span><span><b style="background:var(--nifty)"></b>Nifty 50</span></div>
+      <div id="chart"></div>
+      <p class="muted" id="perfnote"></p>
+    </div>
+    <div class="box">
+      <h2>Drawdown from peak</h2>
+      <div id="ddchart"></div>
+      <p class="muted">Brakes: −8% halves swing and intraday risk, −12% stops their new entries, −15% closes them. The core is never sold by the brakes.</p>
+    </div>
   </section>
-  <section style="grid-column: 1 / -1">
-    <h2>Open positions</h2>
-    <table id="positions"></table>
-  </section>
-  <section style="grid-column: 1 / -1">
-    <h2>Recent alerts</h2>
-    <table id="alerts"></table>
+
+  <section class="panel" id="controls">
+    <div class="box"><h2>Modes</h2><table id="modes"></table>
+      <p class="muted">LIVE needs the paper run: 60 days for core and swing, the 60-trade test for intraday.</p></div>
+    <div class="box"><h2>Kill switch</h2>
+      <p>Now: <strong id="kill"></strong> <button id="killbtn">Toggle</button></p>
+      <p class="muted">Also from Telegram: /kill, /resume, /status, /pnl.</p></div>
+    <div class="box"><h2>Pass tests</h2><table id="tests"></table></div>
+    <div class="box"><h2>Recent alerts</h2><table id="alerts"></table></div>
   </section>
 </main>
 <script>
 const MODES = ["off", "test", "paper", "live"];
+let state = {part: "", portfolio: null, open: new Set()};
+
 async function api(path, body) {
   const opts = body ? {method: "POST", headers: {"Content-Type": "application/json", "X-Axon-Request": "1"}, body: JSON.stringify(body)} : {};
   const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = "/login"; return; }
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
 function esc(v) { return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
+const inr = (v, d = 0) => v == null ? "—" : Number(v).toLocaleString("en-IN", {minimumFractionDigits: d, maximumFractionDigits: d});
+const sign = v => v > 0 ? "+" : v < 0 ? "−" : "";
+const cls = v => v > 0 ? "up" : v < 0 ? "down" : "";
+const money = v => v == null ? "—" : `<span class="${cls(v)}">${sign(v)}₹${inr(Math.abs(v))}</span>`;
+const pct = v => v == null ? "—" : `<span class="${cls(v)}">${sign(v)}${Math.abs(Number(v)).toFixed(2)}%</span>`;
+const signed = (v, d = 2) => `${sign(v)}${Math.abs(Number(v)).toFixed(d)}`;
+
+// ------------------------------------------------------------------ tabs
+function showTab(name) {
+  const b = document.querySelector(`#tabs button[data-tab="${name}"]`) || document.querySelector("#tabs button");
+  b.click();
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  history.replaceState(null, "", "#" + b.dataset.tab);
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section.panel").forEach(p => p.classList.toggle("on", p.id === b.dataset.tab));
+  if (b.dataset.tab === "trades") loadTrades();
+  if (b.dataset.tab === "performance") loadPerformance();
+  if (b.dataset.tab === "controls") loadControls();
+});
+document.querySelectorAll("#partfilter button").forEach(b => b.onclick = () => {
+  state.part = b.dataset.part;
+  document.querySelectorAll("#partfilter button").forEach(x => x.classList.toggle("on", x === b));
+  renderHoldings();
+});
+
+// ------------------------------------------------------------------ portfolio
+function renderCards(s, perf) {
+  const total = s.unrealised + s.realised;
+  const vs = perf && perf.nifty_return_pct != null ? `Nifty 50 ${signed(perf.nifty_return_pct)}%` : "Nifty comparison after the first close";
+  document.getElementById("cards").innerHTML = [
+    ["Current value", `₹${inr(s.value)}`, `Cash ₹${inr(s.cash)} · ${s.positions} holdings`],
+    ["Today's P&L", money(s.today_pnl), pct(s.today_pct)],
+    ["Overall P&L", money(total), `Open ${sign(s.unrealised)}₹${inr(Math.abs(s.unrealised))} · realised ${sign(s.realised)}₹${inr(Math.abs(s.realised))}`],
+    ["Return since start", pct(s.return_pct), esc(vs)],
+    ["Costs and tax", `₹${inr(s.costs + s.est_tax)}`, `Charges ₹${inr(s.costs)} · est. tax ₹${inr(s.est_tax)}`],
+    ["Drawdown", `<span class="${s.drawdown_pct >= 8 ? "down" : ""}">${s.drawdown_pct.toFixed(2)}%</span>`, esc(s.brakes.replace(/\s*\(drawdown[^)]*\)/, "")) + " · limit 15%"],
+  ].map(([l, b, sub]) => `<div class="card"><div class="label">${l}</div><div class="big">${b}</div><div class="sub">${sub}</div></div>`).join("");
+  document.getElementById("bookchip").textContent = `${s.book} book`;
+  const banner = document.getElementById("banner");
+  banner.style.display = s.kill_switch ? "block" : "none";
+  banner.textContent = s.kill_switch ? "Kill switch is ON: no new entries. Stops and exits still run." : "";
+}
+
+function renderHoldings() {
+  const p = state.portfolio; if (!p) return;
+  const rows = p.holdings.filter(h => !state.part || h.part === state.part);
+  if (!rows.length) { document.getElementById("holdings").innerHTML = `<tr><td class="empty">No holdings${state.part ? " in " + state.part : ""} yet.</td></tr>`; return; }
+  let html = `<tr><th>Stock</th><th class="n">Qty</th><th class="n hide-sm">Avg</th><th class="n">LTP</th><th class="n hide-sm">Invested</th><th class="n hide-sm">Current</th><th class="n">P&amp;L</th></tr>`;
+  for (const h of rows) {
+    html += `<tr class="row" data-id="${h.id}"><td><span class="sym">${esc(h.symbol)}</span><span class="badge">${esc(h.part)}</span>${h.half_sold ? '<span class="badge">half sold</span>' : ""}</td>
+      <td class="n">${h.quantity}</td><td class="n hide-sm">${inr(h.avg_price, 2)}</td><td class="n">${inr(h.ltp, 2)}</td>
+      <td class="n hide-sm">${inr(h.invested)}</td><td class="n hide-sm">${inr(h.value)}</td>
+      <td class="n">${money(h.pnl)}<br>${pct(h.pnl_pct)}</td></tr>`;
+    if (state.open.has(h.id)) {
+      const stop = h.stop ? `Stop ₹${inr(h.stop, 2)} (${signed(h.to_stop_pct, 1)}%)` : "No stop (core)";
+      const value = `Current ₹${inr(h.value)} on ₹${inr(h.invested)} invested`;
+      const tgt = h.target ? ` · target ₹${inr(h.target, 2)} (${signed(h.to_target_pct, 1)}%)` : "";
+      html += `<tr class="detail"><td colspan="7">${value}<br>${stop}${tgt} · held ${h.days_held} day(s) · ${esc(h.sector || "")}<br>Why: ${esc(h.reason)}</td></tr>`;
+    }
+  }
+  const t = document.getElementById("holdings");
+  t.innerHTML = html;
+  t.querySelectorAll("tr.row").forEach(r => r.onclick = () => {
+    const id = Number(r.dataset.id);
+    state.open.has(id) ? state.open.delete(id) : state.open.add(id);
+    renderHoldings();
+  });
+}
+
+function renderParts(parts, mix) {
+  document.getElementById("parts").innerHTML = `<tr><th>Part</th><th class="n">Target</th><th class="n">Now</th><th class="n hide-sm">Invested</th><th class="n">Open P&amp;L</th><th class="n">Realised</th><th class="n hide-sm">Charges</th><th class="n">Trades</th><th class="n hide-sm">Win rate</th></tr>` +
+    parts.map(p => `<tr><td>${esc(p.part)}</td><td class="n">${p.target_pct}%</td><td class="n">${p.actual_pct.toFixed(1)}%</td>
+      <td class="n hide-sm">${inr(p.invested)}</td><td class="n">${money(p.unrealised)}</td><td class="n">${money(p.realised)}</td>
+      <td class="n hide-sm">${inr(p.costs)}</td><td class="n">${p.trades}</td><td class="n hide-sm">${p.win_rate == null ? "—" : p.win_rate.toFixed(0) + "%"}</td></tr>`).join("");
+  document.getElementById("mix").innerHTML = ["equity", "gold", "debt"].filter(k => mix[k]).map(k => [k, mix[k]]).map(([k, m]) =>
+    `<div style="margin:.45rem 0"><div style="display:flex;justify-content:space-between;font-size:.82rem"><span>${esc(k)}</span><span>${m.actual_pct.toFixed(1)}% <span class="muted">(target ${m.target_pct}%) · ₹${inr(m.value)}</span></span></div>
+     <div class="bar"><span style="width:${Math.min(100, m.actual_pct)}%"></span><i style="left:${m.target_pct}%"></i></div></div>`).join("");
+}
+
+async function loadPortfolio() {
+  const [p, perf] = await Promise.all([api("/api/portfolio"), api("/api/performance")]);
+  state.portfolio = p;
+  renderCards(p.summary, perf);
+  renderHoldings();
+  renderParts(p.parts, p.core_mix);
+}
+
+// ------------------------------------------------------------------ trades
+async function loadTrades() {
+  const d = await api("/api/trades");
+  document.getElementById("closed").innerHTML = d.trades.length ? `<tr><th>Stock</th><th class="n">Qty</th><th class="n hide-sm">Buy</th><th class="n hide-sm">Sell</th><th class="n hide-sm">Days</th><th class="n">P&amp;L after charges</th><th class="hide-sm">Exit reason</th><th class="n hide-sm">Closed</th></tr>` +
+    d.trades.map(t => `<tr><td><span class="sym">${esc(t.symbol)}</span><span class="badge">${esc(t.part)}</span></td><td class="n">${t.quantity}</td>
+      <td class="n hide-sm">${inr(t.entry_price, 2)}</td><td class="n hide-sm">${inr(t.exit_price, 2)}</td><td class="n hide-sm">${t.days}</td>
+      <td class="n">${money(t.pnl)}<br>${pct(t.pnl_pct)}</td><td class="hide-sm">${esc(t.reason)}</td><td class="n hide-sm muted">${esc(t.exit.slice(0, 16).replace("T", " "))}</td></tr>`).join("")
+    : `<tr><td class="empty">No closed trades yet.</td></tr>`;
+  document.getElementById("orderbook").innerHTML = d.orders.length ? `<tr><th>Time</th><th>Stock</th><th>Side</th><th class="n">Qty</th><th class="n">Price</th><th class="n hide-sm">Charges</th><th>Status</th><th class="hide-sm">Reason</th></tr>` +
+    d.orders.map(o => `<tr><td class="muted">${esc(o.ts.slice(5, 16).replace("T", " "))}</td><td><span class="sym">${esc(o.symbol)}</span><span class="badge">${esc(o.part)}</span></td>
+      <td class="${o.side === "BUY" ? "up" : "down"}">${o.side}</td><td class="n">${o.quantity}</td><td class="n">${inr(o.price, 2)}</td>
+      <td class="n hide-sm">${inr(o.costs, 2)}</td><td>${esc(o.status)}</td><td class="hide-sm muted">${esc(o.reason || o.message)}</td></tr>`).join("")
+    : `<tr><td class="empty">No orders yet.</td></tr>`;
+}
+
+// ------------------------------------------------------------------ performance (inline SVG, no libraries)
+function lineChart(el, days, series, opts = {}) {
+  const W = el.clientWidth || 600, H = opts.height || 240, L = 44, R = 10, T = 10, B = 24;
+  const vals = series.flatMap(s => s.values.filter(v => v != null)).concat(opts.extra || []);
+  if (days.length < 2 || !vals.length) { el.innerHTML = `<div class="empty">${opts.empty || "Not enough history yet: the chart starts after two trading days."}</div>`; return; }
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const x = i => L + (W - L - R) * i / (days.length - 1);
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  let svg = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.label || "chart")}">`;
+  for (let k = 0; k <= 4; k++) {
+    const v = lo + (hi - lo) * k / 4;
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v.toFixed(opts.decimals ?? 1)}</text>`;
+  }
+  (opts.refs || []).forEach(r => { if (r.v >= lo && r.v <= hi) svg += `<line x1="${L}" x2="${W - R}" y1="${y(r.v)}" y2="${y(r.v)}" stroke="var(--down)" stroke-dasharray="4 4" opacity=".6"/><text x="${W - R}" y="${y(r.v) - 3}" text-anchor="end">${esc(r.label)}</text>`; });
+  const ticks = Math.min(6, days.length);
+  for (let k = 0; k < ticks; k++) { const i = Math.round((days.length - 1) * k / Math.max(1, ticks - 1)); const anchor = i === 0 ? "start" : i === days.length - 1 ? "end" : "middle"; svg += `<text x="${x(i)}" y="${H - 6}" text-anchor="${anchor}">${esc(days[i].slice(5))}</text>`; }
+  for (const s of series) {
+    let d = "", pen = false;
+    s.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`; pen = true; });
+    svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}"/>`;
+  }
+  el.innerHTML = svg + "</svg>";
+}
+
+async function loadPerformance() {
+  const p = await api("/api/performance");
+  lineChart(document.getElementById("chart"), p.days, [
+    {values: p.nifty, color: "var(--nifty)", width: 1.6}, {values: p.axon, color: "var(--axon)", width: 2.4}], {label: "Axon vs Nifty 50", extra: [100]});
+  lineChart(document.getElementById("ddchart"), p.days, [{values: p.drawdown, color: "var(--down)", width: 1.8}],
+    {height: 160, label: "drawdown", extra: [0, -2], decimals: 1, refs: [{v: -8, label: "−8%"}, {v: -12, label: "−12%"}, {v: -15, label: "−15%"}]});
+  document.getElementById("perfnote").textContent = p.days.length
+    ? `Since ${p.days[0]}: Axon ${signed(p.axon_return_pct)}%` + (p.nifty_return_pct != null ? `, Nifty 50 ${signed(p.nifty_return_pct)}%.` : ". The Nifty line starts after its first recorded close.")
+    : "";
+}
+
+// ------------------------------------------------------------------ controls
 async function setMode(part, mode) {
   let confirm = "";
-  if (mode === "live") {
-    confirm = prompt(`Real money. Type: LIVE ${part}`) || "";
-    if (!confirm) return refresh();
-  }
+  if (mode === "live") { confirm = prompt(`Real money. Type: LIVE ${part}`) || ""; if (!confirm) return loadControls(); }
   try { await api("/api/mode", {part, mode, confirm}); } catch (e) { alert(e.message); }
-  refresh();
+  loadControls();
 }
-async function refresh() {
+async function loadControls() {
   const s = await api("/api/status");
-  document.getElementById("clock").textContent = new Date(s.now).toLocaleString();
   document.getElementById("modes").innerHTML = "<tr><th>Part</th><th>Mode</th></tr>" + Object.entries(s.modes).map(([p, m]) =>
-    `<tr><td>${esc(p)}</td><td><select onchange="setMode('${esc(p)}', this.value)">${MODES.map(x => `<option ${x===m?"selected":""}>${x}</option>`).join("")}</select> ${m==="live"?'<span class="live">LIVE</span>':""}</td></tr>`).join("");
-  document.getElementById("books").innerHTML = "<tr><th>Book</th><th>Value</th><th>Per unit</th><th>Brakes</th></tr>" + Object.entries(s.books).map(([b, v]) =>
-    `<tr><td>${esc(b)}</td><td>${v.value.toLocaleString()}</td><td>${v.value_per_unit}</td><td class="${v.locked?"warn":""}">${esc(v.brakes)}</td></tr>`).join("");
-  document.getElementById("savings").textContent = s.savings || "";
+    `<tr><td>${esc(p)}</td><td><select onchange="setMode('${esc(p)}', this.value)">${MODES.map(x => `<option ${x === m ? "selected" : ""}>${x}</option>`).join("")}</select> ${m === "live" ? '<span class="live">LIVE</span>' : ""}</td></tr>`).join("");
   document.getElementById("kill").textContent = s.kill_switch ? "ON" : "off";
-  document.getElementById("kill").className = s.kill_switch ? "warn" : "";
-  document.getElementById("tests").innerHTML = "<tr><th>Part</th><th>Trades</th><th>Avg net</th><th>Result</th></tr>" + Object.values(s.pass_tests).map(t =>
-    `<tr><td>${esc(t.part)}</td><td>${t.trades}/${t.required}</td><td>${t.avg_net.toFixed(2)}</td><td>${esc(t.reason)}</td></tr>`).join("");
-  const pos = await api("/api/positions");
-  document.getElementById("positions").innerHTML = "<tr><th>Book</th><th>Part</th><th>Symbol</th><th>Qty</th><th>Entry</th><th>Last</th><th>Stop</th><th>Target</th></tr>" +
-    (pos.map(p => `<tr><td>${esc(p.book)}</td><td>${esc(p.part)}</td><td>${esc(p.symbol)}</td><td>${p.quantity}</td><td>${p.entry_price}</td><td>${p.last_price}</td><td>${p.stop ?? ""}</td><td>${p.target ?? ""}</td></tr>`).join("") || "<tr><td colspan=8 class=muted>None</td></tr>");
+  document.getElementById("kill").className = s.kill_switch ? "down" : "";
+  document.getElementById("tests").innerHTML = "<tr><th>Part</th><th class='n'>Trades</th><th class='n'>Avg net</th><th>Result</th></tr>" + Object.values(s.pass_tests).map(t =>
+    `<tr><td>${esc(t.part)}</td><td class="n">${t.trades}/${t.required}</td><td class="n">${money(t.avg_net)}</td><td>${esc(t.reason)}</td></tr>`).join("");
   const al = await api("/api/alerts");
-  document.getElementById("alerts").innerHTML = al.map(a => `<tr><td class="muted">${esc(a.ts.slice(0,16).replace("T"," "))}</td><td>${esc(a.message)}</td></tr>`).join("") || "<tr><td class=muted>None</td></tr>";
+  document.getElementById("alerts").innerHTML = al.map(a => `<tr><td class="muted" style="white-space:nowrap">${esc(a.ts.slice(5, 16).replace("T", " "))}</td><td>${esc(a.message).replace(/\n/g, "<br>")}</td></tr>`).join("") || "<tr><td class='empty'>None</td></tr>";
 }
 document.getElementById("killbtn").onclick = async () => {
   const on = document.getElementById("kill").textContent !== "ON";
   if (!confirm(on ? "Turn the kill switch ON (stop all new entries)?" : "Turn the kill switch OFF?")) return;
   await api("/api/kill-switch", {active: on});
-  refresh();
+  loadControls(); loadPortfolio();
 };
-refresh();
-setInterval(refresh, 15000);
+
+function tick() {
+  document.getElementById("clock").textContent = new Date().toLocaleString("en-IN", {dateStyle: "medium", timeStyle: "short"});
+  loadPortfolio().catch(e => console.error(e));
+  const on = document.querySelector("#tabs button.on").dataset.tab;
+  if (on === "trades") loadTrades(); if (on === "performance") loadPerformance(); if (on === "controls") loadControls();
+}
+if (location.hash) showTab(location.hash.slice(1));
+tick();
+setInterval(tick, 15000);
+window.addEventListener("resize", () => { if (document.getElementById("performance").classList.contains("on")) loadPerformance(); });
 </script>
 </body>
 </html>

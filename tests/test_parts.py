@@ -483,3 +483,20 @@ def test_backup_static_ip_is_accepted():
 
 def test_pass_tests_cover_swing(system):
     assert pass_test(system.ledger, Part.SWING).required == 30
+
+
+def test_daily_history_loaded_at_the_refresh_is_reused_at_the_decision(swing):
+    calls = []
+    original = swing.data.daily_candles
+
+    def counting(inst, now, days):
+        calls.append(inst.symbol)
+        return original(inst, now, days)
+
+    swing.data.daily_candles = counting
+    from axon.models import Mode
+    swing.engine.refresh_liquidity(Mode.PAPER, at(8, 45))
+    fetched = len(calls)
+    swing.engine.run_cycle(at(15, 15))
+    assert len(calls) == fetched, "the 15:15 decision reads the history cached at 08:45"
+    assert swing.ledger.open_positions("paper", Part.SWING), "and still makes its decision"

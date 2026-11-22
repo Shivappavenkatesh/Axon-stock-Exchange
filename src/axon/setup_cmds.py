@@ -49,6 +49,56 @@ def setup_dashboard(ask: Callable[[str], str] = input, ask_secret: Callable[[str
     return 0
 
 
+def setup_angel(ask_secret: Callable[[str], str] = getpass.getpass, path: Path = ENV_PATH,
+                login: Optional[Callable[[dict], None]] = None) -> int:
+    """Ask for the API key, PIN and TOTP secret (hidden), test a real login, then save."""
+    import os
+
+    client_id = os.getenv("ANGEL_ONE_CLIENT_ID", "")
+    if not client_id:
+        print("Set ANGEL_ONE_CLIENT_ID in .env first.")
+        return 1
+    print(f"Angel One client ID: {client_id}")
+    prompts = {
+        "ANGEL_ONE_API_KEY": "SmartAPI API key (from smartapi.angelone.in > My Apps; not shown)",
+        "ANGEL_ONE_PIN": "Angel One login PIN (not shown)",
+        "ANGEL_ONE_TOTP_SECRET": "TOTP secret: the text code shown when you enabled TOTP, not the 6-digit number "
+                                 "(not shown)",
+    }
+    values = {}
+    for key, prompt in prompts.items():
+        saved = os.getenv(key, "")
+        typed = ask_secret(f"{prompt}{' [already saved: press Enter to keep]' if saved else ''}: ").strip()
+        values[key] = typed or saved
+    values["ANGEL_ONE_TOTP_SECRET"] = values["ANGEL_ONE_TOTP_SECRET"].replace(" ", "").upper()
+    if not all(values.values()):
+        print("A value was empty; nothing changed.")
+        return 1
+    if not re.fullmatch(r"[A-Z2-7]{16,}=*", values["ANGEL_ONE_TOTP_SECRET"]):
+        print("That TOTP secret doesn't look right (letters A-Z and digits 2-7, usually 32 characters); "
+              "nothing changed.")
+        return 1
+    try:
+        if login is None:
+            from axon.broker.angel_one import AngelOneClient
+
+            client = AngelOneClient(api_key=values["ANGEL_ONE_API_KEY"], client_id=client_id,
+                                    pin=values["ANGEL_ONE_PIN"], totp_secret=values["ANGEL_ONE_TOTP_SECRET"])
+            client.api()
+            client.logout()
+        else:
+            login(values)
+    except Exception as exc:  # noqa: BLE001
+        text = str(exc)
+        for v in values.values():
+            text = text.replace(v, "***")
+        print(f"Login test failed: {text[:200]}\nNothing was saved.")
+        return 1
+    set_env_values(values, path)
+    print(f"Login worked. Saved to {path}. Next: python -m axon preflight")
+    return 0
+
+
 def find_chat_id(token: str, get: Optional[Callable] = None) -> Optional[str]:
     """The private chat that most recently messaged the bot."""
     if get is None:

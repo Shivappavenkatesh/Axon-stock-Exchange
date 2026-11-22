@@ -4,6 +4,7 @@
             decision; stops and exits on open positions keep running
   /resume   asks you to reply RESUME within 5 minutes, then turns the kill switch OFF
   /status   modes, book values, brakes, kill switch and open positions
+  /pnl      profit and loss, best and worst holdings, Axon against the Nifty 50
   /help     this list
 
 Only messages from the saved chat (TELEGRAM_CHAT_ID) are obeyed; anything else is ignored
@@ -23,7 +24,8 @@ log = logging.getLogger(__name__)
 
 RESUME_WINDOW = timedelta(minutes=5)
 HELP = ("Axon commands:\n/kill - stop all new entries now\n/resume - turn the kill switch off (asks to confirm)\n"
-        "/status - modes, money, brakes, positions\n/help - this list")
+        "/status - modes, money, brakes, positions\n/pnl - profit and loss, best and worst holdings, vs Nifty\n"
+        "/help - this list")
 
 
 class TelegramCommands:
@@ -119,6 +121,15 @@ class TelegramCommands:
         if word == "/status":
             self.reply(self.status_text(), now)
             return "status"
+        if word == "/pnl":
+            from axon.portfolio import pnl_text
+            from axon.risk import RiskEngine
+
+            books = sorted({m.book for m in a.ledger.modes().values() if m is not Mode.OFF}) or ["paper"]
+            risk = RiskEngine(a.settings, a.ledger)
+            self.reply("\n\n".join(pnl_text(a.ledger, b, now, risk.current_brakes(b).describe()) for b in books),
+                       now)
+            return "pnl"
         if word in {"/help", "/start"}:
             self.reply(HELP, now)
             return "help"

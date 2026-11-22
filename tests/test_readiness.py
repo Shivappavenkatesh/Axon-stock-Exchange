@@ -26,14 +26,21 @@ class FakeClock:
 
 def test_data_limiter_keeps_under_per_second_and_per_minute():
     clock = FakeClock()
-    lim = DataRateLimiter(per_second=2.5, per_minute=170, clock=clock, sleep=clock.sleep)
+    lim = DataRateLimiter(per_second=1.0, per_minute=35, clock=clock, sleep=clock.sleep)
     stamps = []
-    for _ in range(400):
+    for _ in range(200):
         lim.wait()
         stamps.append(clock.t)
-    assert all(b - a >= 0.4 - 1e-9 for a, b in zip(stamps, stamps[1:]))
+    assert all(b - a >= 1.0 - 1e-9 for a, b in zip(stamps, stamps[1:]))
     for i, t in enumerate(stamps):
-        assert sum(1 for x in stamps[i:] if x - t < 60) <= 170
+        assert sum(1 for x in stamps[i:] if x - t < 60) <= 35
+
+
+def test_angel_candle_limits_match_what_angel_one_accepts():
+    from axon.broker.angel_one import AngelOneClient
+
+    c = AngelOneClient(api_key="k", client_id="c", pin="p", totp_secret="t")
+    assert c.candle_rate.per_minute <= 35 and c.candle_rate.min_interval >= 1.0
 
 
 def test_rate_limit_error_is_retried_once(monkeypatch):
@@ -139,3 +146,38 @@ def test_setup_telegram_finds_the_chat_and_sends_a_test(tmp_path):
     empty = lambda url, timeout: _Resp({"ok": True, "result": []})
     assert setup_telegram(ask=lambda p: "", ask_secret=lambda p: token, path=env, get=empty, post=post) == 1
     assert setup_telegram(ask=lambda p: "", ask_secret=lambda p: "nonsense", path=env, get=get, post=post) == 1
+
+
+def test_setup_angel_saves_only_after_a_working_login(tmp_path, monkeypatch):
+    from axon.setup_cmds import setup_angel
+
+    env = tmp_path / ".env"
+    env.write_text("ANGEL_ONE_CLIENT_ID=X1\nANGEL_ONE_API_KEY=\nANGEL_ONE_PIN=\nANGEL_ONE_TOTP_SECRET=\n")
+    monkeypatch.setenv("ANGEL_ONE_CLIENT_ID", "X1")
+    good = ["apikey123", "1234", "jbsw y3dp ehpk 3pxp jbsw y3dp ehpk 3pxp"]
+
+    def fail(values):
+        raise RuntimeError(f"Invalid totp for key {values['ANGEL_ONE_API_KEY']}")
+
+    answers = iter(good)
+    assert setup_angel(ask_secret=lambda p: next(answers), path=env, login=fail) == 1
+    assert "apikey123" not in env.read_text()
+    answers = iter(["apikey123", "1234", "123456"])
+    assert setup_angel(ask_secret=lambda p: next(answers), path=env, login=lambda v: None) == 1  # 6-digit code
+    answers = iter(good)
+    assert setup_angel(ask_secret=lambda p: next(answers), path=env, login=lambda v: None) == 0
+    text = env.read_text()
+    assert "ANGEL_ONE_API_KEY=apikey123" in text and "ANGEL_ONE_TOTP_SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" in text
+
+
+def test_setup_angel_keeps_values_already_saved(tmp_path, monkeypatch):
+    from axon.setup_cmds import setup_angel
+
+    env = tmp_path / ".env"
+    env.write_text("ANGEL_ONE_CLIENT_ID=X1\nANGEL_ONE_API_KEY=saved-key\n")
+    monkeypatch.setenv("ANGEL_ONE_CLIENT_ID", "X1")
+    monkeypatch.setenv("ANGEL_ONE_API_KEY", "saved-key")
+    answers = iter(["", "1234", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"])
+    seen = {}
+    assert setup_angel(ask_secret=lambda p: next(answers), path=env, login=lambda v: seen.update(v)) == 0
+    assert seen["ANGEL_ONE_API_KEY"] == "saved-key" and "ANGEL_ONE_PIN=1234" in env.read_text()

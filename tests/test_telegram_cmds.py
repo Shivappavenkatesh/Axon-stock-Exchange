@@ -147,3 +147,12 @@ def test_unknown_text_gets_the_command_list(tg):
     fake.send("Hi", at(10, 0))
     assert cmds.poll(at(10, 0)) == ["help"]
     assert "/kill" in ax.sent[-1] and not ax.ledger.kill_switch().get("active")
+
+
+def test_pnl_command(tg):
+    ax, fake, cmds = tg
+    ax.data.set_climb("AAA-EQ")
+    ax.engine.run_cycle(at(10, 20))
+    fake.send("/pnl", at(10, 21))
+    assert cmds.poll(at(10, 21)) == ["pnl"]
+    assert "Axon P&L (paper book)" in ax.sent[-1] and "AAA" in ax.sent[-1]

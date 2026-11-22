@@ -8,8 +8,8 @@ Compliance items handled here (spec: go-live checklist):
 - live orders are refused if this machine's public IP is not AXON_STATIC_IP (or the
   registered backup, AXON_BACKUP_STATIC_IP)
 - small caps are bought with limit orders (set by the engine)
-- market data is throttled under Angel One's limits (candles: 3 a second, 180 a minute),
-  and a rate-limit refusal is retried once after a pause
+- market data is throttled under Angel One's limits (candles: 1 a second, 35 a minute, as
+  measured), and a rate-limit refusal is retried after 5 and then 30 seconds
 - delivery (CNC) orders for core and swing, intraday (MIS) for intraday
 - no consent flag for surveillance stocks: those are excluded, not traded
 
@@ -83,7 +83,9 @@ class AngelOneClient:
         self.static_ip = static_ip
         self.backup_static_ip = backup_static_ip
         self.rate = rate_limiter or RateLimiter()
-        self.candle_rate = DataRateLimiter(per_second=2.5, per_minute=170)
+        # Angel One documents 3 a second and 180 a minute for candles, but in practice (measured
+        # 22 Nov 2026) it refuses after about 40 in a minute, so Axon stays at 35.
+        self.candle_rate = DataRateLimiter(per_second=1.0, per_minute=35)
         self.quote_rate = DataRateLimiter(per_second=5.0, per_minute=280)
         self._connect_factory = connect_factory
         self._public_ip_lookup = public_ip_lookup or _lookup_public_ip
@@ -149,22 +151,24 @@ class AngelOneClient:
         text = str(resp).lower()
         return "ab1021" in text or "too many requests" in text or "exceeding access rate" in text
 
-    def _call(self, limiter: DataRateLimiter, fn, retry_pause: float = 2.0):
-        """One throttled data call, retried once if Angel One answers with a rate-limit error."""
-        for attempt in (1, 2):
+    RETRY_PAUSES = (5.0, 30.0)
+
+    def _call(self, limiter: DataRateLimiter, fn):
+        """One throttled data call. A rate-limit refusal is retried after 5, then 30 seconds."""
+        pauses = list(self.RETRY_PAUSES)
+        while True:
             limiter.wait()
             try:
                 resp = fn()
             except Exception as exc:  # noqa: BLE001 - SmartAPI raises plain exceptions
-                if attempt == 1 and self._rate_limited(exc):
-                    time.sleep(retry_pause)
+                if pauses and self._rate_limited(exc):
+                    time.sleep(pauses.pop(0))
                     continue
                 raise
-            if attempt == 1 and self._rate_limited(resp):
-                time.sleep(retry_pause)
+            if pauses and self._rate_limited(resp):
+                time.sleep(pauses.pop(0))
                 continue
             return resp
-        return resp
 
     def get_quote(self, instrument: Instrument) -> Quote:
         api = self.api()

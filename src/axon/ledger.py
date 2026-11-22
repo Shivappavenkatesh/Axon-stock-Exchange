@@ -100,6 +100,9 @@ CREATE TABLE IF NOT EXISTS core_state (
     book TEXT PRIMARY KEY, crash_stage INTEGER NOT NULL DEFAULT 0, nifty_peak REAL NOT NULL DEFAULT 0,
     last_rebalance TEXT, updated_ts TEXT
 );
+CREATE TABLE IF NOT EXISTS benchmark (
+    day TEXT PRIMARY KEY, close REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS core_screen (
     symbol TEXT NOT NULL, quarter TEXT NOT NULL, passed INTEGER NOT NULL, ts TEXT NOT NULL,
     PRIMARY KEY (symbol, quarter)
@@ -575,6 +578,14 @@ class Ledger:
         """Newest quarter first."""
         return [dict(r) for r in self._q("SELECT * FROM core_screen WHERE symbol=? ORDER BY quarter DESC",
                                          (symbol,))]
+
+    # ------------------------------------------------------------------ benchmark (Nifty 50 daily close)
+    def save_benchmark(self, day: date, close: float) -> None:
+        with self.tx() as conn:
+            conn.execute("INSERT OR REPLACE INTO benchmark(day, close) VALUES (?,?)", (day.isoformat(), close))
+
+    def benchmark_series(self) -> Dict[str, float]:
+        return {r["day"]: float(r["close"]) for r in self._q("SELECT day, close FROM benchmark ORDER BY day")}
 
     # ------------------------------------------------------------------ liquidity
     def save_adtv(self, symbol: str, day: date, value: float) -> None:

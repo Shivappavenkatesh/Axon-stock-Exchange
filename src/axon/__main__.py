@@ -4,6 +4,7 @@
   python -m axon preflight [--offline]   readiness check: settings, data files, Angel One connection
   python -m axon setup-dashboard         set the dashboard login (written to .env)
   python -m axon setup-telegram          connect a Telegram bot (written to .env)
+  python -m axon setup-angel             Angel One API key, PIN and TOTP secret, login-tested (written to .env)
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
   python -m axon health                  exit 1 if the trading loop has stopped
   python -m axon status                  modes, money, brakes
@@ -61,6 +62,7 @@ def main(argv=None) -> int:
     sub.add_parser("run")
     sub.add_parser("setup-dashboard")
     sub.add_parser("setup-telegram")
+    sub.add_parser("setup-angel")
     sp = sub.add_parser("preflight")
     sp.add_argument("--offline", action="store_true", help="skip the Angel One connection checks")
     sub.add_parser("web")
@@ -89,10 +91,11 @@ def main(argv=None) -> int:
     sp.add_argument("month")
     args = p.parse_args(argv)
 
-    if args.cmd in {"setup-dashboard", "setup-telegram"}:
-        from axon.setup_cmds import setup_dashboard, setup_telegram
+    if args.cmd in {"setup-dashboard", "setup-telegram", "setup-angel"}:
+        from axon.setup_cmds import setup_angel, setup_dashboard, setup_telegram
 
-        return setup_dashboard() if args.cmd == "setup-dashboard" else setup_telegram()
+        return {"setup-dashboard": setup_dashboard, "setup-telegram": setup_telegram,
+                "setup-angel": setup_angel}[args.cmd]()
     if args.cmd == "hash-password":
         from werkzeug.security import generate_password_hash
 

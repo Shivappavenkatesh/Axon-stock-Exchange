@@ -90,7 +90,7 @@ class Engine:
         self._filter_override = filter_override
         self.core_assets = core_assets if core_assets is not None else load_core_assets(settings.core_assets_file)
         self._sectors = {i.symbol: i.sector for i in self.universe}
-        self._daily_cache: Dict[Tuple[int, str, date, int], List[Candle]] = {}
+        self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -556,7 +556,7 @@ class Engine:
     def _daily(self, source: MarketData, inst: Instrument, now: datetime, days: int) -> List[Candle]:
         """Closed daily candles before today, cached for the day. [] if unavailable."""
         today = now.astimezone(IST).date()
-        key = (id(source), inst.symbol, today, days)
+        key = (type(source).__name__, inst.symbol, today, days)  # one cache per kind of source, not per object
         if key not in self._daily_cache:
             if len(self._daily_cache) > 5000:
                 self._daily_cache.clear()

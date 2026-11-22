@@ -77,6 +77,20 @@ Without Angel One keys, use TEST mode: `python -m axon mode intraday test`, `pyt
 
 Other commands: `preflight [--offline]`, `cycle`, `health`, `report [YYYY-MM-DD]`, `review BOOK YYYY-MM`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
 
+## Dashboard
+
+`python -m axon web` serves a private dashboard at http://127.0.0.1:8080 (login from `python -m axon setup-dashboard`). It works on a phone-sized window and follows the system's dark mode. Paper trades are simulated, so they appear here and not in the Angel One app.
+
+| Tab | Shows |
+|---|---|
+| Summary cards | Current value, today's P&L, overall P&L (open and realised), return since start against the Nifty 50, charges and estimated tax, drawdown |
+| Portfolio | Holdings by part with quantity, average price, LTP, invested, current value and P&L; tap a row for stop, target, days held and why Axon bought it. P&L by part and the core's equity, gold and debt mix against 70/15/15 |
+| Orders & trades | Closed trades with P&L after charges and the exit reason; the order book with charges |
+| Performance | Value per unit against the Nifty 50 (both from 100) and the drawdown with the −8/−12/−15% brake lines |
+| Controls | Modes, kill switch, pass tests, alerts |
+
+Tabs can be bookmarked (for example `/#performance`). There are no buy or sell buttons: orders only come from Axon's rules.
+
 ## Telegram commands
 
 Set up with `python -m axon setup-telegram`. While the scheduler runs, it checks your bot every 20 seconds, at any hour, and obeys only your saved chat:
@@ -86,6 +100,7 @@ Set up with `python -m axon setup-telegram`. While the scheduler runs, it checks
 | `/kill` | Kill switch ON at once: no new entries in any part, the core skips its decision. Stops and exits on open positions keep running. |
 | `/resume` | Asks you to reply `RESUME` within 5 minutes, then turns the kill switch OFF. |
 | `/status` | Modes, book values, brakes, kill switch and open positions. |
+| `/pnl` | Value, today's and overall P&L, best and worst holdings, Axon against the Nifty 50. |
 | `/help` | The command list. |
 
 ## Paper run on Windows (no Docker)
