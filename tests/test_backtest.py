@@ -139,3 +139,12 @@ def test_debt_yield_is_accrued_and_a_lock_is_lifted_after_review(store, tmp_sett
     assert any(b["level"] >= 15 for b in r.brakes), f"drawdown only {r.max_drawdown_pct}%"
     assert r.reviews and all(v["drawdown_pct"] < 12 for v in r.reviews)
     assert r.reviews[0]["restarted"] > max(crash).isoformat()
+
+
+def test_reports_saved_in_the_same_second_do_not_overwrite_each_other(store, tmp_settings, tmp_path):
+    from axon.backtest import save_report
+
+    days = HistoricalMarketData(store, [NIFTY.symbol]).trading_days()
+    r = run_backtest(store, start=days[300], end=days[310], settings=tmp_settings, parts=(Part.CORE,))
+    paths = {save_report(r, tmp_path / "rep") for _ in range(5)}
+    assert len(paths) == 5 and all(p.with_suffix(".json").exists() for p in paths)

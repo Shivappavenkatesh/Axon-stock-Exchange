@@ -5,10 +5,15 @@ price: the spec's rules are written on daily closes, and an order placed after 1
 only fill the next morning (review fix: see docs/AXON_SPEC_STATUS.md).
 
 Entry (tier A and B, market filter on):
-  setup    price above its 50-day and 200-day averages, and a pullback to the 20-day
-           average within the last 5 sessions (a low at or within 1% above it)
+  setup    price above its 50-day and 200-day averages, the 50-day above the 200-day, the
+           price within 10% of its 52-week high, and a pullback to the 20-day average within
+           the last 5 sessions (a low at or within 1% above it)
   trigger  price above the previous day's high
-Stop     2 x daily ATR below entry. Checked on every cycle, so a stop is never late.
+Stop     3 x daily ATR below entry. Checked on every cycle, so a stop is never late.
+
+The trend filter, the 52-week-high condition and the 3x stop were adopted on 22 Nov 2026
+(variant E in docs/research/2026-11-22-swing-and-core-mix.md); the spec's original rules
+lost money in both halves of 2018-2026. Each is a setting in SwingRules.
 Target   sell half at a target in R; R is set by costs (2R when costs are under 0.1R,
          rising to 3R when they approach 0.2R). Checked on every cycle.
 Trail    after the half is sold, sell the rest on a close under the 20-day average.
@@ -118,6 +123,12 @@ class SwingTrendStrategy:
             return None
         if not (price > avg50 and price > avg200):
             return None
+        if r.require_ma_stack and not avg50 > avg200:
+            return None
+        if r.near_high_pct > 0:
+            year_high = max(c.high for c in daily[-252:])
+            if price < year_high * (1 - r.near_high_pct / 100.0):
+                return None
         recent = daily[-r.pullback_lookback:]
         touch = avg20 * (1 + r.pullback_tolerance_pct / 100.0)
         if min(c.low for c in recent) > touch:

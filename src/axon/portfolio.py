@@ -85,7 +85,7 @@ def _prev_close_npu(ledger: Ledger, book: str, today: date) -> Optional[float]:
     return float(rows[0]["nav_per_unit"]) if rows else None
 
 
-def summary(ledger: Ledger, book: str, now: datetime, brakes_text: str = "") -> dict:
+def summary(ledger: Ledger, book: str, now: datetime, brakes_text: str = "", rates=None) -> dict:
     state = ledger.book_state(book)
     nav = ledger.nav(book)
     npu = ledger.nav_per_unit(book)
@@ -97,8 +97,10 @@ def summary(ledger: Ledger, book: str, now: datetime, brakes_text: str = "") -> 
                        ledger._q("SELECT realized_partial FROM positions WHERE book=? AND status='open'", (book,)))
     realised = sum(c["realized_pnl"] or 0.0 for c in closed) + open_partial
     costs = sum((o["actual_cost"] or 0.0) for o in ledger.orders(book) if o["status"] == "FILLED")
-    tax = sum(float(r["t"] or 0) for r in ledger._q(
-        "SELECT SUM(est_tax) AS t FROM tax_events WHERE book=?", (book,)))
+    from axon.config import TaxRates
+    from axon.tax import estimated_tax
+
+    tax = estimated_tax(ledger, book, rates or TaxRates())  # netted per financial year
     flows = ledger._q("SELECT kind, SUM(amount) AS a FROM cash_flows WHERE book=? GROUP BY kind", (book,))
     flow = {r["kind"]: float(r["a"]) for r in flows}
     prev = _prev_close_npu(ledger, book, now.date())
@@ -144,7 +146,7 @@ def by_part(ledger: Ledger, book: str, now: datetime, split: Dict[Part, float]) 
 
 
 def core_mix(ledger: Ledger, book: str, roles: Dict[str, str], rules) -> dict:
-    """Actual equity / gold / debt share of the core against the 70/15/15 target."""
+    """Actual equity / gold / debt share of the core against its target mix (50/25/25 by default)."""
     values = {"equity": 0.0, "gold": 0.0, "debt": 0.0}
     for p in ledger.open_positions(book, Part.CORE):
         role = roles.get(p.symbol, "stock")

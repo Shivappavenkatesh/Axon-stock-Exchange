@@ -251,9 +251,9 @@ class Engine:
         back to paper. Intraday paper: after 60 trades without an edge, deleted (OFF), and its
         10% moves to the core. Returns why entries are blocked, or ''."""
         if part is Part.SWING and mode is Mode.LIVE:
-            result, step_down = pass_test(self.ledger, part, mode.book), Mode.PAPER
+            result, step_down = pass_test(self.ledger, part, mode.book, self.s.tax), Mode.PAPER
         elif part is Part.INTRADAY and mode is Mode.PAPER:
-            result, step_down = pass_test(self.ledger, part, mode.book), Mode.OFF
+            result, step_down = pass_test(self.ledger, part, mode.book, self.s.tax), Mode.OFF
         else:
             return ""
         if result.passed or result.trades < result.required:

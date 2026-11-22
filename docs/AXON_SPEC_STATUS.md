@@ -23,7 +23,7 @@ Tracks the Axon Strategy Spec, Core & Satellite, scalable design (claude.ai doc,
 
 ### Core rules as built
 
-- Asset mix 70/15/15 (equity, gold ETF, liquid ETF) within the core. It rebalances once a year, when any asset drifts 5 points, or when a crash-buying stage is reached.
+- Asset mix 50/25/25 (equity, gold ETF, liquid ETF) within the core, changed from the spec's 70/15/15 on 22 Nov 2026 (see Research decisions). It rebalances once a year, when any asset drifts 5 points, or when a crash-buying stage is reached.
 - Equity: stocks that pass the screen (ROE > 15%, D/E < 0.5, 3-year revenue growth > 10%, FCF > 0) and the cost test, in equal sizes. Each stock is limited to 10% of the core and 2% of its ADTV. Sectors are limited to 25%, mid caps to 30% and small caps to 20%. The rest goes into the Nifty 50 ETF (optionally part in the Next 50 ETF). It holds 15 to 30 stocks at full scale.
 - Valuation guard: no new buy when P/E ≥ the 90th percentile of its own 10-year range. That money waits in the liquid ETF.
 - A stock is sold only after failing the screen in two quarters in a row. After one failed quarter it is kept but not added to.
@@ -34,7 +34,20 @@ Tracks the Axon Strategy Spec, Core & Satellite, scalable design (claude.ai doc,
 
 ### Swing rules as built
 
-All spec rules, as written. Tiers A–B; Nifty above its 200-day average; price above the 50- and 200-day averages with a pullback to the 20-day average; entry on a close above the previous high. Stop is 2 × daily ATR. Risk is 0.75%. Size is the smallest of the risk rule, 1% of ADTV and 10% of capital. Half is sold at a target of 2R–3R, set by costs, and the rest trails under the 20-day average. The time stop is 15 trading days. At most 10 positions are open, and at most 3 per sector. Orders are delivery (CNC).
+The spec's rules plus the three research changes (variant E). Tiers A–B; Nifty above its 200-day average; price above the 50- and 200-day averages, the 50-day above the 200-day, and the price within 10% of its 52-week high, with a pullback to the 20-day average; entry on a close above the previous high. Stop is 3 × daily ATR (spec: 2×). Risk is 0.75%. Size is the smallest of the risk rule, 1% of ADTV and 10% of capital. Half is sold at a target of 2R–3R, set by costs, and the rest trails under the 20-day average. The time stop is 15 trading days. At most 10 positions are open, and at most 3 per sector. Orders are delivery (CNC).
+
+## Research decisions (22 Nov 2026)
+
+Backtests of 2018 to Nov 2026 through the real engine ([docs/research/2026-11-22-swing-and-core-mix.md](research/2026-11-22-swing-and-core-mix.md)):
+
+| Change | Spec | Now | Evidence |
+|---|---|---|---|
+| Core mix | 70/15/15 | 50/25/25 | Worst drawdown 14.4% against 18.8%; return a year 10.48% against 10.35%; the only mix tested that held the 15% limit |
+| Swing stop | 2 × ATR | 3 × ATR | Part of variant E |
+| Swing trend filter | none | 50-day average above the 200-day | Part of variant E |
+| Swing 52-week high | none | price within 10% of it | Part of variant E |
+
+Variant E was chosen on 2018 to Jun 2022 and checked on Jun 2022 to Nov 2026: +₹770 a trade after costs and tax, against −₹2,324 for the spec's rules. It adds little over core-only, so swing runs on paper until its 30-trade pass test, and earns live money only on that record. Each change is a setting; the spec's values can be restored for a backtest with `--set`.
 
 ## Engineering requirements (review findings 1–14)
 
@@ -64,7 +77,7 @@ All spec rules, as written. Tiers A–B; Nifty above its 200-day average; price 
 5. **Target in R between 2R and 3R.** It rises in a straight line from 2R (costs ≤ 0.1R) to 3R (costs ≥ 0.2R). The open question "the backtest should decide" still stands.
 6. **Core targets use equal sizes.** The size is the equity share ÷ the number of qualifying stocks, kept between 15 and 30. Below 15 stocks, the rest stays in the Nifty 50 ETF. Stocks are ranked by ROE.
 7. **Core first buys at about ₹12.5 lakh.** With the 0.5% cost rule and Angel One's charges (₹20 DP charge per sale, ₹5 minimum brokerage), a stock position must be about ₹35,000 or more. That first happens with a book of about ₹12.5 lakh. Below that the core holds ETFs, as the spec says. At ₹10,000 the gold ETF order (₹900) waits until money builds up.
-8. **Crash stage resets on a new Nifty peak.** The spec doesn't say when debt moves back. Here the stage resets at a new peak, and the next drift or yearly rebalance restores the 70/15/15 mix.
+8. **Crash stage resets on a new Nifty peak.** The spec doesn't say when debt moves back. Here the stage resets at a new peak, and the next drift or yearly rebalance restores the target mix.
 9. **Live gates.** Intraday needs its 60-trade paper test. Core and swing need a paper run of 60 days (`AXON_PAPER_RUN_DAYS`, rollout step "paper run 2–3 months"). Swing's 30-trade pass test then runs on its live record: if it fails, swing stops entering and steps back to PAPER when flat. If intraday fails its deletion test on paper, it is set to OFF when flat, and its 10% moves to the core.
 10. **Partial sales count as one trade.** The half sold at target and the trailed rest form one closed position. Its profit is recorded in the month the position closes (income rule and pass tests).
 11. **India VIX level** starts at 20 (`AXON_INTRADAY_MAX_VIX`). It's not in the spec; add it to the open questions.

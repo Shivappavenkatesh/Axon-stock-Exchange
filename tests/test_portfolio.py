@@ -95,3 +95,27 @@ def test_pnl_text_and_dashboard_endpoints(system):
     assert c.get("/api/trades").status_code == 200 and c.get("/api/performance").status_code == 200
     page = c.get("/").get_data(as_text=True)
     assert "Portfolio" in page and "Orders &amp; trades" in page and "/api/trade\"" not in page
+
+
+def test_tax_nets_losses_within_each_financial_year(system):
+    from datetime import datetime
+
+    from axon.clock import IST
+    from axon.config import TaxRates
+    from axon.tax import estimated_tax, financial_year
+
+    led = system.ledger
+    rates = TaxRates(intraday_pct=30, stcg_pct=20, ltcg_pct=12.5)
+    ts = lambda y, m: datetime(y, m, 10, 12, 0, tzinfo=IST)  # noqa: E731
+    for when, gain, cat in [((2025, 5), 100_000, "stcg"), ((2025, 9), -60_000, "stcg"),   # FY25-26: net 40,000
+                            ((2026, 2), 300_000, "ltcg"),                                 # minus the 1.25L exemption
+                            ((2026, 6), -50_000, "stcg"), ((2026, 7), 80_000, "ltcg"),     # FY26-27: loss set off vs LTCG
+                            ((2026, 8), 10_000, "intraday")]:
+        led.record_tax(ts=ts(*when), book="paper", part=Part.SWING, symbol="X", gain=gain, category=cat,
+                       est_tax=max(0, gain) * 0.2, position_id=1)
+    assert financial_year(ts(2026, 2).date()) == "FY2025-26" and financial_year(ts(2026, 4).date()) == "FY2026-27"
+    fy25 = 40_000 * 0.20 + (300_000 - 125_000) * 0.125
+    fy26 = 0 + max(0, 80_000 - 50_000 - 125_000) * 0.125 + 10_000 * 0.30
+    assert estimated_tax(led, "paper", rates) == pytest.approx(fy25 + fy26)
+    per_trade_sum = sum(r["est_tax"] for r in led._q("SELECT est_tax FROM tax_events"))
+    assert estimated_tax(led, "paper", rates) < per_trade_sum

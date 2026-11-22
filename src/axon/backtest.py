@@ -303,7 +303,11 @@ def render_report(r: BacktestResult) -> str:
 
 def save_report(r: BacktestResult, folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(IST).strftime("%Y%m%d-%H%M%S")
+    import os
+    import uuid
+
+    # unique even when several backtests finish in the same second (parallel research runs)
+    stamp = f"{datetime.now(IST):%Y%m%d-%H%M%S}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     path = folder / f"backtest-{stamp}.md"
     path.write_text(render_report(r), encoding="utf-8")
     (folder / f"backtest-{stamp}.json").write_text(json.dumps(dataclasses.asdict(r), indent=1), encoding="utf-8")

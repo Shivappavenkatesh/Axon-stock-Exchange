@@ -19,7 +19,7 @@ Every 5 minutes during market hours, for swing and intraday when they are switch
 
 Swing makes its daily decisions (entries, the trail under the 20-day average, the 15-day time stop) once a day at 15:15. Its stop and its half-at-target sale are checked on every cycle.
 
-The core decides once a day at 10:00. It works out a target for each holding (70% equity, 15% gold, 15% debt; screened stocks once they pass the 0.5% cost test, otherwise the Nifty 50 ETF) and invests the money waiting for it. It rebalances yearly, on a 5-point drift or when crash buying starts, and sells a stock only after two failed quarterly screens. The brakes never sell the core.
+The core decides once a day at 10:00. It works out a target for each holding (50% equity, 25% gold, 25% debt; screened stocks once they pass the 0.5% cost test, otherwise the Nifty 50 ETF) and invests the money waiting for it. It rebalances yearly, on a 5-point drift or when crash buying starts, and sells a stock only after two failed quarterly screens. The brakes never sell the core.
 
 Every fill goes into one SQLite ledger with its costs and estimated tax, so state survives restarts.
 
@@ -84,7 +84,7 @@ Other commands: `preflight [--offline]`, `history download|check`, `backtest`, `
 | Tab | Shows |
 |---|---|
 | Summary cards | Current value, today's P&L, overall P&L (open and realised), return since start against the Nifty 50, charges and estimated tax, drawdown |
-| Portfolio | Holdings by part with quantity, average price, LTP, invested, current value and P&L; tap a row for stop, target, days held and why Axon bought it. P&L by part and the core's equity, gold and debt mix against 70/15/15 |
+| Portfolio | Holdings by part with quantity, average price, LTP, invested, current value and P&L; tap a row for stop, target, days held and why Axon bought it. P&L by part and the core's equity, gold and debt mix against its 50/25/25 target |
 | Orders & trades | Closed trades with P&L after charges and the exit reason; the order book with charges |
 | Performance | Value per unit against the Nifty 50 (both from 100) and the drawdown with the −8/−12/−15% brake lines |
 | Controls | Modes, kill switch, pass tests, alerts |

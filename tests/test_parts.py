@@ -66,7 +66,7 @@ def test_swing_buys_once_a_day_at_its_decision_time(swing):
     order = [o for o in swing.ledger.orders() if o["side"] == "BUY"][0]
     assert order["part"] == "swing"
     risk_per_share = p.entry_price - p.stop
-    assert 2 * 14 < risk_per_share < 2 * 40  # 2 x daily ATR (candles span about 30)
+    assert 3 * 14 < risk_per_share < 3 * 40  # 3 x daily ATR (candles span about 30)
     # target set by costs: between 2R and 3R above the signal price
     assert 2 * risk_per_share * 0.95 < p.target - p.entry_price < 3 * risk_per_share * 1.05
     # capital cap: at most 10% of capital per position
@@ -212,11 +212,11 @@ def plan(sleeve, candidates=(), stage=0, parked=0.0, held=None, hold_only=None, 
                      costs=CostModel(CostSchedule()))
 
 
-def test_core_mix_is_70_15_15_and_parked_money_goes_to_debt():
+def test_core_mix_is_50_25_25_and_parked_money_goes_to_debt():
     p = plan(600_000, parked=400_000)
-    assert p.targets["NIFTYETF-EQ"] == pytest.approx(420_000)
-    assert p.targets["GOLDETF-EQ"] == pytest.approx(90_000)
-    assert p.targets["LIQUIDETF-EQ"] == pytest.approx(90_000 + 400_000)
+    assert p.targets["NIFTYETF-EQ"] == pytest.approx(300_000)
+    assert p.targets["GOLDETF-EQ"] == pytest.approx(150_000)
+    assert p.targets["LIQUIDETF-EQ"] == pytest.approx(150_000 + 400_000)
 
 
 def test_core_small_capital_holds_only_etfs():
@@ -243,7 +243,7 @@ def test_core_large_capital_buys_screened_stocks_within_limits():
     small = sum(v for s, v in stocks.items() if int(s[1:-3]) < 6)
     assert small <= sleeve * 0.20 + 1
     equity = sum(v for s, v in p.targets.items() if p.asset_class(s) == "equity")
-    assert equity == pytest.approx(sleeve * 0.70)
+    assert equity == pytest.approx(sleeve * 0.50)
 
 
 def test_core_stock_capacity_is_2_percent_of_adtv():
@@ -264,7 +264,7 @@ def test_core_crash_buying_moves_thirds_of_the_debt():
     two = plan(600_000, stage=2)
     assert one.targets["LIQUIDETF-EQ"] == pytest.approx(base.targets["LIQUIDETF-EQ"] * 2 / 3)
     assert two.targets["LIQUIDETF-EQ"] == pytest.approx(base.targets["LIQUIDETF-EQ"] / 3)
-    assert two.targets["NIFTYETF-EQ"] == pytest.approx(600_000 * 0.80)
+    assert two.targets["NIFTYETF-EQ"] == pytest.approx(600_000 * (0.50 + 0.25 * 2 / 3))
 
 
 def test_core_screen_and_two_quarter_rule():
@@ -281,8 +281,8 @@ def test_core_screen_and_two_quarter_rule():
 
 def test_class_drift():
     p = plan(1_000_000)
-    assert class_drift(p, {"NIFTYETF-EQ": 700_000, "GOLDETF-EQ": 150_000, "LIQUIDETF-EQ": 150_000}) < 0.01
-    assert class_drift(p, {"NIFTYETF-EQ": 800_000, "GOLDETF-EQ": 100_000, "LIQUIDETF-EQ": 100_000}) == \
+    assert class_drift(p, {"NIFTYETF-EQ": 500_000, "GOLDETF-EQ": 250_000, "LIQUIDETF-EQ": 250_000}) < 0.01
+    assert class_drift(p, {"NIFTYETF-EQ": 600_000, "GOLDETF-EQ": 200_000, "LIQUIDETF-EQ": 200_000}) == \
         pytest.approx(10.0)
 
 
@@ -307,9 +307,9 @@ def test_core_invests_once_a_day_and_parks_parts_that_are_off(core):
     h = holdings(core)
     # swing and intraday are OFF: their 40% waits in the debt ETF
     value = {s: p.market_value for s, p in h.items()}
-    assert value["NIFTYETF-EQ"] == pytest.approx(420_000, rel=0.01)
-    assert value["GOLDETF-EQ"] == pytest.approx(90_000, rel=0.01)
-    assert value["LIQUIDETF-EQ"] == pytest.approx(490_000, rel=0.01)
+    assert value["NIFTYETF-EQ"] == pytest.approx(300_000, rel=0.01)
+    assert value["GOLDETF-EQ"] == pytest.approx(150_000, rel=0.01)
+    assert value["LIQUIDETF-EQ"] == pytest.approx(550_000, rel=0.01)
     assert core.ledger.book_state("paper")["cash"] >= 0
     assert all(o["part"] == "core" and o["side"] == "BUY" for o in core.ledger.orders())
     n = len(core.ledger.orders())
@@ -357,7 +357,7 @@ def test_core_buys_screened_stocks_and_sells_after_two_failed_quarters(core):
     core.engine.run_cycle(at(10, 0))
     h = holdings(core)
     assert "AAA-EQ" in h and "BBB-EQ" not in h
-    assert h["AAA-EQ"].market_value == pytest.approx(5_000_000 * 0.6 * 0.7 / 15, rel=0.02)
+    assert h["AAA-EQ"].market_value == pytest.approx(5_000_000 * 0.6 * 0.5 / 15, rel=0.02)
     # it fails the screen in one quarter: kept, not added to
     core.ledger.record_screen("AAA-EQ", "2026Q3", False, at(10, 0))
     _write_fundamentals(core, ["AAA-EQ,2026-11-20,12,0.1,14,5,20,40,large,IT\n"])
@@ -406,7 +406,7 @@ def test_core_crash_buying_rebalances_debt_into_equity(core):
     core.engine.run_cycle(at(10, 0, WEDNESDAY))
     assert core.ledger.core_state("paper")["crash_stage"] == 1
     h = holdings(core)
-    assert h["LIQUIDETF-EQ"].market_value == pytest.approx(90_000 * 2 / 3 + 400_000, rel=0.02)
+    assert h["LIQUIDETF-EQ"].market_value == pytest.approx(150_000 * 2 / 3 + 400_000, rel=0.02)
     assert any("crash buying" in m for m in core.sent)
 
 
@@ -500,3 +500,16 @@ def test_daily_history_loaded_at_the_refresh_is_reused_at_the_decision(swing):
     swing.engine.run_cycle(at(15, 15))
     assert len(calls) == fetched, "the 15:15 decision reads the history cached at 08:45"
     assert swing.ledger.open_positions("paper", Part.SWING), "and still makes its decision"
+
+
+def test_research_settings_can_be_switched_individually(system):
+    from axon.config import SwingRules
+
+    inst = Instrument("AAA-EQ", "1")
+    daily = daily_trend()
+    price = daily[-1].high + 1
+    assert SwingTrendStrategy(SwingRules(), system.calendar).evaluate(inst, daily, price) is not None
+    assert SwingTrendStrategy(SwingRules(require_ma_stack=True), system.calendar).evaluate(inst, daily, price)
+    near = SwingTrendStrategy(SwingRules(near_high_pct=0.5), system.calendar)
+    assert near.evaluate(inst, daily, price) is None, "the pullback put the price over 0.5% under its high"
+    assert SwingTrendStrategy(SwingRules(near_high_pct=10), system.calendar).evaluate(inst, daily, price)

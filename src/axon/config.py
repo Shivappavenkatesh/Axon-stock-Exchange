@@ -83,7 +83,7 @@ class SwingRules:
     pullback_lookback: int = 5       # sessions in which the pullback to the 20-day average must happen
     pullback_tolerance_pct: float = 1.0  # a low within 1% above the 20-day average counts as a touch
     atr_period: int = 14
-    stop_atr: float = 2.0
+    stop_atr: float = 3.0            # spec said 2.0; 3.0 from research (docs/research/2026-11-22-...)
     risk_pct: float = 0.75           # % of total capital per trade
     adtv_cap_pct: float = 1.0        # capacity: at most 1% of the stock's ADTV
     capital_cap_pct: float = 10.0    # % of total capital per position
@@ -92,6 +92,11 @@ class SwingRules:
     cost_r_low: float = 0.1
     cost_r_high: float = 0.2
     time_stop_days: int = 15         # trading days
+    # swing variant E, adopted 22 Nov 2026 after the in- and out-of-sample backtests in
+    # docs/research/2026-11-22-swing-and-core-mix.md; the spec's original rules are
+    # stop_atr=2.0, require_ma_stack=false, near_high_pct=0
+    require_ma_stack: bool = True    # also require the 50-day average above the 200-day (research: on)
+    near_high_pct: float = 10.0      # also require the price within this % of its 52-week high (0 = off)
     max_open: int = 10
     max_per_sector: int = 3
     pass_test_trades: int = 30
@@ -103,9 +108,9 @@ class CoreRules:
     """Part 1: core compounder (spec rules)."""
 
     decision_time: str = "10:00"     # one core decision a day
-    equity_pct: float = 70.0         # asset mix within the core
-    gold_pct: float = 15.0
-    debt_pct: float = 15.0
+    equity_pct: float = 50.0         # asset mix within the core: 50/25/25 adopted 22 Nov 2026 (spec said
+    gold_pct: float = 25.0           # 70/15/15, which fell 18.8% in 2020; 50/25/25 held 14.4%, see
+    debt_pct: float = 25.0           # docs/research/2026-11-22-swing-and-core-mix.md)
     drift_points: float = 5.0        # rebalance when any asset drifts 5 points ...
     rebalance_days: int = 365        # ... or once a year
     next50_share_pct: float = 0.0    # share of the ETF equity in the Nifty Next 50 ETF (optional)

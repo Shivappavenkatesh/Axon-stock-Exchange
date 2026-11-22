@@ -9,11 +9,12 @@ for every holding, then:
   drifts 5 points from its target mix, or when a crash-buying stage is reached;
 - otherwise only buys, with the money that is waiting (new savings land here first).
 
-Targets, within the core's share of the book:
-  gold   15%                       gold ETF
-  debt   15%, less a third at each crash stage, plus the share of any part that is not
+Targets, within the core's share of the book (50/25/25 since 22 Nov 2026; the spec said
+70/15/15, which fell 18.8% in 2020 against 14.4% for 50/25/25):
+  gold   25%                       gold ETF
+  debt   25%, less a third at each crash stage, plus the share of any part that is not
          running in this book (its money waits here, e.g. intraday on probation)   liquid ETF
-  equity 70%, plus the debt moved in by crash buying:
+  equity 50%, plus the debt moved in by crash buying:
          stocks that pass the screen and the cost test (round trip at most 0.5% of the
          position), equal size, at most 10% of the core each, 25% per sector, 30% in mid
          caps, 20% in small caps, 2% of the stock's ADTV; the rest in the Nifty 50 ETF
