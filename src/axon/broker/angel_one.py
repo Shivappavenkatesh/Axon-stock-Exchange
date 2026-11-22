@@ -8,6 +8,8 @@ Compliance items handled here (spec: go-live checklist):
 - live orders are refused if this machine's public IP is not AXON_STATIC_IP (or the
   registered backup, AXON_BACKUP_STATIC_IP)
 - small caps are bought with limit orders (set by the engine)
+- market data is throttled under Angel One's limits (candles: 3 a second, 180 a minute),
+  and a rate-limit refusal is retried once after a pause
 - delivery (CNC) orders for core and swing, intraday (MIS) for intraday
 - no consent flag for surveillance stocks: those are excluded, not traded
 
@@ -23,7 +25,7 @@ import time
 from datetime import date, datetime
 from typing import Callable, List, Optional
 
-from axon.broker.base import RateLimiter
+from axon.broker.base import DataRateLimiter, RateLimiter
 from axon.clock import IST
 from axon.models import Candle, Instrument, OrderIntent, OrderResult, Quote
 
@@ -81,6 +83,8 @@ class AngelOneClient:
         self.static_ip = static_ip
         self.backup_static_ip = backup_static_ip
         self.rate = rate_limiter or RateLimiter()
+        self.candle_rate = DataRateLimiter(per_second=2.5, per_minute=170)
+        self.quote_rate = DataRateLimiter(per_second=5.0, per_minute=280)
         self._connect_factory = connect_factory
         self._public_ip_lookup = public_ip_lookup or _lookup_public_ip
         self._api = None
@@ -140,10 +144,32 @@ class AngelOneClient:
             raise AngelOneError(f"public IP {actual} is not a registered static IP ({', '.join(sorted(allowed))})")
 
     # ------------------------------------------------------------------ data
+    @staticmethod
+    def _rate_limited(resp) -> bool:
+        text = str(resp).lower()
+        return "ab1021" in text or "too many requests" in text or "exceeding access rate" in text
+
+    def _call(self, limiter: DataRateLimiter, fn, retry_pause: float = 2.0):
+        """One throttled data call, retried once if Angel One answers with a rate-limit error."""
+        for attempt in (1, 2):
+            limiter.wait()
+            try:
+                resp = fn()
+            except Exception as exc:  # noqa: BLE001 - SmartAPI raises plain exceptions
+                if attempt == 1 and self._rate_limited(exc):
+                    time.sleep(retry_pause)
+                    continue
+                raise
+            if attempt == 1 and self._rate_limited(resp):
+                time.sleep(retry_pause)
+                continue
+            return resp
+        return resp
+
     def get_quote(self, instrument: Instrument) -> Quote:
         api = self.api()
         now = datetime.now(IST)
-        resp = api.getMarketData("FULL", {instrument.exchange: [instrument.token]})
+        resp = self._call(self.quote_rate, lambda: api.getMarketData("FULL", {instrument.exchange: [instrument.token]}))
         fetched = (resp or {}).get("data", {}).get("fetched", []) if isinstance(resp, dict) else []
         if fetched:
             row = fetched[0]
@@ -156,7 +182,7 @@ class AngelOneClient:
                     pass
             return Quote(instrument.symbol, float(row.get("ltp") or 0), ts,
                          upper_circuit=_num(row.get("upperCircuit")), lower_circuit=_num(row.get("lowerCircuit")))
-        resp = api.ltpData(instrument.exchange, instrument.symbol, instrument.token)
+        resp = self._call(self.quote_rate, lambda: api.ltpData(instrument.exchange, instrument.symbol, instrument.token))
         if isinstance(resp, dict) and resp.get("status"):
             return Quote(instrument.symbol, float(resp["data"]["ltp"]), now)
         raise AngelOneError(f"no quote for {instrument.symbol}: {resp}")
@@ -169,7 +195,8 @@ class AngelOneClient:
             "fromdate": start.astimezone(IST).strftime("%Y-%m-%d %H:%M"),
             "todate": end.astimezone(IST).strftime("%Y-%m-%d %H:%M"),
         }
-        resp = self.api().getCandleData(params)
+        api = self.api()
+        resp = self._call(self.candle_rate, lambda: api.getCandleData(params))
         if not (isinstance(resp, dict) and resp.get("status")):
             raise AngelOneError(f"candles failed for {instrument.symbol}: {resp}")
         return parse_candles(resp.get("data") or [])

@@ -1,6 +1,9 @@
 """Command line.
 
   python -m axon run                     trading scheduler (the only process that trades)
+  python -m axon preflight [--offline]   readiness check: settings, data files, Angel One connection
+  python -m axon setup-dashboard         set the dashboard login (written to .env)
+  python -m axon setup-telegram          connect a Telegram bot (written to .env)
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
   python -m axon health                  exit 1 if the trading loop has stopped
   python -m axon status                  modes, money, brakes
@@ -24,14 +27,42 @@ import logging
 import sys
 from datetime import date
 
+import os
+from pathlib import Path
+
 from axon.clock import now_ist
+
+
+def load_env_file(path: Path | None = None) -> int:
+    """Read KEY=VALUE lines from .env into the environment (variables already set win).
+    Docker passes .env itself; this covers running directly with Python. AXON_ENV_FILE
+    points elsewhere (the tests point it at nothing, so they never see real secrets)."""
+    path = path or Path(os.getenv("AXON_ENV_FILE", ".env"))
+    if not path.exists():
+        return 0
+    n = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            n += 1
+    return n
 
 
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    load_env_file()
     p = argparse.ArgumentParser(prog="axon")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run")
+    sub.add_parser("setup-dashboard")
+    sub.add_parser("setup-telegram")
+    sp = sub.add_parser("preflight")
+    sp.add_argument("--offline", action="store_true", help="skip the Angel One connection checks")
     sub.add_parser("web")
     sub.add_parser("health")
     sub.add_parser("status")
@@ -58,6 +89,10 @@ def main(argv=None) -> int:
     sp.add_argument("month")
     args = p.parse_args(argv)
 
+    if args.cmd in {"setup-dashboard", "setup-telegram"}:
+        from axon.setup_cmds import setup_dashboard, setup_telegram
+
+        return setup_dashboard() if args.cmd == "setup-dashboard" else setup_telegram()
     if args.cmd == "hash-password":
         from werkzeug.security import generate_password_hash
 
@@ -78,6 +113,10 @@ def main(argv=None) -> int:
 
         Scheduler(axon).run_forever()
         return 0
+    if args.cmd == "preflight":
+        from axon.preflight import run as preflight
+
+        return preflight(axon, now, offline=args.offline)
     if args.cmd == "health":
         from axon.health import check
 

@@ -75,7 +75,25 @@ python -m axon web              # dashboard on http://127.0.0.1:8080
 
 Without Angel One keys, use TEST mode: `python -m axon mode intraday test`, `python -m axon deposit test 1000000`.
 
-Other commands: `cycle`, `health`, `report [YYYY-MM-DD]`, `review BOOK YYYY-MM`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
+Other commands: `preflight [--offline]`, `cycle`, `health`, `report [YYYY-MM-DD]`, `review BOOK YYYY-MM`, `kill-switch on|off`, `mode PART MODE [--confirm "LIVE intraday"]`, `income BOOK YYYY-MM [--record]`, `withdraw BOOK AMOUNT`.
+
+## Telegram commands
+
+Set up with `python -m axon setup-telegram`. While the scheduler runs, it checks your bot every 20 seconds, at any hour, and obeys only your saved chat:
+
+| Command | Effect |
+|---|---|
+| `/kill` | Kill switch ON at once: no new entries in any part, the core skips its decision. Stops and exits on open positions keep running. |
+| `/resume` | Asks you to reply `RESUME` within 5 minutes, then turns the kill switch OFF. |
+| `/status` | Modes, book values, brakes, kill switch and open positions. |
+| `/help` | The command list. |
+
+## Paper run on Windows (no Docker)
+
+1. Fill in `.env`: the four `ANGEL_ONE_*` values, then `AXON_WEB_USERNAME` and `AXON_WEB_PASSWORD_HASH` (from `python -m axon hash-password`), and optionally Telegram. Axon reads `.env` itself.
+2. Check readiness: `python -m axon preflight` (with `PYTHONPATH=src`). Every line must be PASS or WARN.
+3. Start it: `powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1 -Web`. The script runs preflight, then the scheduler, restarting it if it stops. Logs go to `logs\`.
+4. Every weekday: start it before 08:45 (or schedule the script in Windows Task Scheduler) and keep the PC awake until 15:40.
 
 ## Running locally
 

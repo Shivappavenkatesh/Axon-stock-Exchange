@@ -1,0 +1,141 @@
+"""Paper-run readiness: data throttling, .env loading, preflight, data files."""
+
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+from axon.broker.base import DataRateLimiter
+from tests.conftest import at
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+        self.slept = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+        self.slept += s
+
+
+def test_data_limiter_keeps_under_per_second_and_per_minute():
+    clock = FakeClock()
+    lim = DataRateLimiter(per_second=2.5, per_minute=170, clock=clock, sleep=clock.sleep)
+    stamps = []
+    for _ in range(400):
+        lim.wait()
+        stamps.append(clock.t)
+    assert all(b - a >= 0.4 - 1e-9 for a, b in zip(stamps, stamps[1:]))
+    for i, t in enumerate(stamps):
+        assert sum(1 for x in stamps[i:] if x - t < 60) <= 170
+
+
+def test_rate_limit_error_is_retried_once(monkeypatch):
+    from axon.broker import angel_one
+
+    monkeypatch.setattr(angel_one.time, "sleep", lambda s: None)
+    c = angel_one.AngelOneClient(api_key="k", client_id="c", pin="p", totp_secret="t")
+    calls = []
+
+    def fn():
+        calls.append(1)
+        return {"status": False, "errorcode": "AB1021", "message": "Too many requests"} if len(calls) == 1 \
+            else {"status": True, "data": []}
+
+    assert c._call(c.candle_rate, fn)["status"] is True and len(calls) == 2
+
+
+def test_env_file_loads_without_overriding(tmp_path, monkeypatch):
+    from axon.__main__ import load_env_file
+
+    env = tmp_path / ".env"
+    env.write_text("# comment\nAXON_TEST_A=one\nAXON_TEST_B=\nAXON_TEST_C=\"three\"\nAXON_TEST_D=new\n")
+    monkeypatch.delenv("AXON_TEST_A", raising=False)
+    monkeypatch.delenv("AXON_TEST_C", raising=False)
+    monkeypatch.setenv("AXON_TEST_D", "kept")
+    load_env_file(env)
+    import os
+
+    assert os.environ["AXON_TEST_A"] == "one" and os.environ["AXON_TEST_C"] == "three"
+    assert "AXON_TEST_B" not in os.environ and os.environ["AXON_TEST_D"] == "kept"
+
+
+def test_preflight_offline_reports_missing_credentials(system, monkeypatch, capsys):
+    from axon.preflight import run
+
+    for k in ("ANGEL_ONE_API_KEY", "ANGEL_ONE_CLIENT_ID", "ANGEL_ONE_PIN", "ANGEL_ONE_TOTP_SECRET"):
+        monkeypatch.delenv(k, raising=False)
+    code = run(system, at(9, 0))
+    out = capsys.readouterr().out
+    assert code == 1 and "FAIL  Angel One credentials" in out and "NOT READY" in out
+    assert "PASS  Core ETFs" in out and "PASS  Paper book" in out
+
+
+def test_shipped_data_files_are_ready_for_paper():
+    from axon.strategies.core import load_core_assets
+
+    assets = load_core_assets(ROOT / "src/axon/data/core_assets.csv")
+    assert assets.missing() == []
+    rows = [r for r in csv.DictReader(line for line in open(ROOT / "src/axon/data/universe.csv", encoding="utf-8")
+                                      if line.strip() and not line.startswith("#"))]
+    assert len(rows) == 72 and all(r["token"] and r["sector"] for r in rows)
+    assert len({r["symbol"] for r in rows}) == 72
+    assert not {"ZOMATO-EQ", "ICICIPRULI-EQ"} & {r["symbol"] for r in rows}
+
+
+# ------------------------------------------------------------------ setup commands
+class _Resp:
+    def __init__(self, data):
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
+def test_set_env_values_replaces_and_appends(tmp_path):
+    from axon.setup_cmds import set_env_values
+
+    env = tmp_path / ".env"
+    env.write_text("A=1\n# B=old\nC=3\n")
+    set_env_values({"B": "2", "C": "9", "D": "4"}, env)
+    assert env.read_text().splitlines() == ["A=1", "B=2", "C=9", "D=4"]
+
+
+def test_setup_dashboard_stores_only_a_hash(tmp_path):
+    from werkzeug.security import check_password_hash
+
+    from axon.setup_cmds import setup_dashboard
+
+    env = tmp_path / ".env"
+    env.write_text("AXON_WEB_USERNAME=\nAXON_WEB_PASSWORD_HASH=\n")
+    answers = iter(["correct horse battery", "correct horse battery"])
+    assert setup_dashboard(ask=lambda p: "shiva", ask_secret=lambda p: next(answers), path=env) == 0
+    text = env.read_text()
+    assert "correct horse" not in text and "AXON_WEB_USERNAME=shiva" in text
+    stored = [line.split("=", 1)[1] for line in text.splitlines() if line.startswith("AXON_WEB_PASSWORD_HASH=")][0]
+    assert check_password_hash(stored, "correct horse battery")
+    mismatch = iter(["correct horse battery", "something else entirely"])
+    assert setup_dashboard(ask=lambda p: "x", ask_secret=lambda p: next(mismatch), path=env) == 1
+
+
+def test_setup_telegram_finds_the_chat_and_sends_a_test(tmp_path):
+    from axon.setup_cmds import setup_telegram
+
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN=\nTELEGRAM_CHAT_ID=\n")
+    token = "123456:" + "A" * 35
+    sent = []
+    get = lambda url, timeout: _Resp({"ok": True, "result": [{"message": {"chat": {"id": 42, "type": "private"}}}]})
+    post = lambda url, json, timeout: sent.append(json) or _Resp({"ok": True})
+    assert setup_telegram(ask=lambda p: "", ask_secret=lambda p: token, path=env, get=get, post=post) == 0
+    assert f"TELEGRAM_BOT_TOKEN={token}" in env.read_text() and "TELEGRAM_CHAT_ID=42" in env.read_text()
+    assert sent[0]["chat_id"] == "42"
+    empty = lambda url, timeout: _Resp({"ok": True, "result": []})
+    assert setup_telegram(ask=lambda p: "", ask_secret=lambda p: token, path=env, get=empty, post=post) == 1
+    assert setup_telegram(ask=lambda p: "", ask_secret=lambda p: "nonsense", path=env, get=get, post=post) == 1

@@ -102,6 +102,24 @@ class RecordingBroker:
         pass
 
 
+SECRET_PREFIXES = ("ANGEL_ONE_", "TELEGRAM_", "AXON_WEB_", "AXON_STATIC_IP", "AXON_BACKUP_STATIC_IP")
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch, tmp_path):
+    """Tests never see the real .env or real credentials, and leave the environment as they found it."""
+    import os
+
+    saved = dict(os.environ)
+    monkeypatch.setenv("AXON_ENV_FILE", str(tmp_path / "no-such.env"))
+    for key in list(os.environ):
+        if key.startswith(SECRET_PREFIXES):
+            monkeypatch.delenv(key)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+
+
 @pytest.fixture
 def tmp_settings(tmp_path, monkeypatch):
     monkeypatch.delenv("AXON_RESTRICTED_SYMBOLS", raising=False)
@@ -117,7 +135,7 @@ def tmp_settings(tmp_path, monkeypatch):
     return dataclasses.replace(s, db_path=tmp_path / "axon.sqlite3", reports_dir=tmp_path / "reports",
                                universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",
                                core_assets_file=assets, fundamentals_file=fundamentals, monthly_income=0.0,
-                               payday=0)
+                               payday=0, telegram_token="", telegram_chat_id="")
 
 
 @pytest.fixture

@@ -5,6 +5,7 @@
 09:15-15:30  a trading cycle every 5 minutes
 15:35  daily report, API logout, month-end income check
 Weekends and NSE holidays: one log line, nothing else.
+Every tick (about 20 seconds, any hour): Telegram commands (/kill, /resume, /status).
 """
 
 from __future__ import annotations
@@ -30,8 +31,11 @@ POST_CLOSE_AT = time(15, 35)
 
 class Scheduler:
     def __init__(self, axon: Axon, clock: Callable[[], datetime] = now_ist,
-                 sleep: Callable[[float], None] = _time.sleep):
+                 sleep: Callable[[float], None] = _time.sleep, telegram=None):
+        from axon.telegram_cmds import TelegramCommands
+
         self.axon = axon
+        self.telegram = telegram if telegram is not None else TelegramCommands(axon)
         self.clock = clock
         self.sleep = sleep
         self._done: set = set()
@@ -46,6 +50,7 @@ class Scheduler:
     def tick(self, now: datetime) -> None:
         a = self.axon
         a.ledger.beat("alive", now)
+        self.telegram.poll(now)  # /kill and /status work at any hour, and before this tick's cycle
         day = now.date()
         if not a.calendar.has_year(day.year) and self._once(f"nocal:{day}"):
             a.alerter.send(f"NSE holiday list for {day.year} is missing. Add it to the holidays file.", now,

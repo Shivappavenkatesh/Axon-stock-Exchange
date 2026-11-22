@@ -80,10 +80,13 @@ All spec rules, as written. Tiers A–B; Nifty above its 200-day average; price 
 
 ## Before the paper run
 
-1. Fill in the Angel One tokens in `src/axon/data/core_assets.csv` (NIFTYBEES, GOLDBEES, LIQUIDBEES; JUNIORBEES is optional). The core refuses to invest in PAPER/LIVE while a required token is empty.
-2. Fill `src/axon/data/fundamentals.csv` for the stocks you want screened (they must also be in `universe.csv`).
-3. Switch the parts on: `python -m axon mode core paper`, `python -m axon mode swing paper`.
-4. Optional: `AXON_MONTHLY_INCOME` (for the savings rate) and `AXON_PAYDAY`.
+Run `python -m axon preflight`: it checks everything below and the Angel One connection.
+
+- Done (22 Nov 2026): the core ETF tokens were checked against Angel One's scrip master (NIFTYBEES 10576, JUNIORBEES 10939, GOLDBEES 14428, LIQUIDBEES 11006). The universe tokens were checked, and two renamed stocks were fixed (ZOMATO is now ETERNAL; ICICIPRULI is now ICICILIFE). Market data is throttled under Angel One's limits.
+- To do: the Angel One credentials and the dashboard login in `.env`.
+- To do in December: add the NSE 2027 holiday list when NSE publishes it. Until then, an unlisted holiday is caught by the stale Nifty price check.
+- Optional: fill `src/axon/data/fundamentals.csv` so the core can hold stocks (at ₹1 crore about 15 stocks pass the cost test); `AXON_MONTHLY_INCOME` and `AXON_PAYDAY`.
+- Known limit: LIQUIDBEES pays its return as extra units rather than a rising price, so paper results won't show the debt ETF's interest (about 6–7% a year on the debt share). Switch the debt row to a growth-option liquid ETF if you want it measured.
 
 ## Not built yet
 
