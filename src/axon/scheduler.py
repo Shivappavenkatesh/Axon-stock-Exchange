@@ -147,7 +147,10 @@ class Scheduler:
                                key=f"review:{book}:{month}")
 
     def run_forever(self, poll_seconds: float = 20.0) -> None:
+        from axon.keepawake import keep_awake
+
         log.info("Axon scheduler started")
+        keep_awake()  # Windows would otherwise sleep after a few idle minutes and stop trading
         while True:
             now = self.clock()
             try:

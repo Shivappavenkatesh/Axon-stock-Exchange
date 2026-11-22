@@ -209,3 +209,13 @@ def test_cycles_are_logged(system, caplog):
         system.engine.run_cycle(at(10, 20))
     text = caplog.text
     assert "cycle 10:20 intraday/paper: ok; entries 1" in text and "BUY" in text
+
+
+def test_keep_awake_is_safe_everywhere():
+    import sys
+
+    from axon.keepawake import allow_sleep, keep_awake
+
+    result = keep_awake()
+    assert result is (sys.platform == "win32") or result is False
+    allow_sleep()
