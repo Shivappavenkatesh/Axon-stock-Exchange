@@ -128,12 +128,18 @@ Set up with `python -m axon setup-telegram`. While the scheduler runs, it checks
 | `/pnl` | Value, today's and overall P&L, best and worst holdings, Axon against the Nifty 50. |
 | `/help` | The command list. |
 
-## Paper run on Windows (no Docker)
+## Paper run on Windows (no Docker), fully automatic
 
-1. Fill in `.env`: the four `ANGEL_ONE_*` values, then `AXON_WEB_USERNAME` and `AXON_WEB_PASSWORD_HASH` (from `python -m axon hash-password`), and optionally Telegram. Axon reads `.env` itself.
-2. Check readiness: `python -m axon preflight` (with `PYTHONPATH=src`). Every line must be PASS or WARN.
-3. Start it: `powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1 -Web`. The script runs preflight, then the scheduler, restarting it if it stops. Logs go to `logs\`.
-4. Every weekday: start it before 08:45 (or schedule the script in Windows Task Scheduler) and keep the PC awake until 15:40.
+1. Fill in `.env` once: `python -m axon setup-angel`, `python -m axon setup-telegram`, and optionally `python -m axon setup-dashboard`.
+2. Install the daily start once: `powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1`.
+
+That's all. The Windows task "Axon paper trading" runs `scripts\start_axon.ps1` hidden, every weekday at 08:30 (waking the PC if needed), at log-on, and as soon as possible after a missed start. Each day the script:
+- runs preflight, retrying for 30 minutes, and sends a Telegram alert if Axon can't start;
+- starts the dashboard if a login is set;
+- runs the trading scheduler, which keeps the PC awake while it trades and stops by itself at 15:50, or at once on weekends and NSE holidays;
+- restarts the scheduler after a crash, with a Telegram alert, and never runs two copies.
+
+The only manual control is the kill switch: `/kill` in Telegram. A missing morning brief by 09:05 on a trading day means Axon didn't start; `logsxon-start.log` says why. Remove the task with `scripts\install_autostart.ps1 -Remove`.
 
 ## Running locally
 

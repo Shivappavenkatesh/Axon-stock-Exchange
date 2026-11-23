@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import timedelta
 from pathlib import Path
 
 from axon.broker.base import DataRateLimiter
@@ -219,3 +220,46 @@ def test_keep_awake_is_safe_everywhere():
     result = keep_awake()
     assert result is (sys.platform == "win32") or result is False
     allow_sleep()
+
+
+# ------------------------------------------------------------------ unattended running
+def test_run_day_stops_after_the_close_and_on_closed_days(system):
+    from axon.scheduler import Scheduler
+    from tests.conftest import HOLIDAY
+
+    clock = {"t": at(15, 40)}
+    sched = Scheduler(system, clock=lambda: clock["t"], sleep=lambda s: clock.__setitem__(
+        "t", clock["t"] + timedelta(seconds=s)))
+    assert sched.run_day(poll_seconds=60) == "done"
+    assert clock["t"] >= at(15, 50) and clock["t"] < at(15, 52)
+    assert (system.settings.reports_dir / f"{at(15, 40).date()}.md").exists(), "post-close ran before stopping"
+    clock["t"] = HOLIDAY.replace(hour=8, minute=30)
+    assert Scheduler(system, clock=lambda: clock["t"], sleep=lambda s: None).run_day() == "closed"
+
+
+def test_a_second_scheduler_copy_is_refused(monkeypatch):
+    import socket
+
+    from axon.__main__ import _single_instance
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    monkeypatch.setenv("AXON_RUN_LOCK_PORT", str(port))
+    first = _single_instance()
+    assert first is not None and _single_instance() is None, "second copy refused while the first runs"
+    first.close()
+    again = _single_instance()
+    assert again is not None, "free again once the first copy ends"
+    again.close()
+
+
+def test_notify_command_sends_an_alert(system, monkeypatch):
+    from axon import __main__ as cli
+
+    sent = []
+    monkeypatch.setattr("axon.context.build", lambda *a, **k: system)
+    system.alerter._sender = sent.append
+    assert cli.main(["notify", "Axon", "did", "not", "start"]) == 0
+    assert sent[-1] == "Axon did not start"

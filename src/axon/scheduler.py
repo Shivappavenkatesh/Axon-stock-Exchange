@@ -4,6 +4,7 @@
 09:00  morning brief on Telegram
 09:15-15:30  a trading cycle every 5 minutes
 15:35  daily report, API logout, month-end income check
+15:50  stop (the Windows task starts Axon again the next weekday at 08:30)
 Weekends and NSE holidays: one log line, nothing else.
 Every tick (about 20 seconds, any hour): Telegram commands (/kill, /resume, /status).
 """
@@ -25,6 +26,7 @@ from axon.risk import RiskEngine
 log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
+STOP_AT = time(15, 50)  # the day's work is done after the 15:35 post-close step
 BRIEF_AT = time(9, 0)
 POST_CLOSE_AT = time(15, 35)
 
@@ -146,16 +148,30 @@ class Scheduler:
                 a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
                                key=f"review:{book}:{month}")
 
-    def run_forever(self, poll_seconds: float = 20.0) -> None:
-        from axon.keepawake import keep_awake
+    def run_day(self, poll_seconds: float = 20.0, stop_at: time = STOP_AT) -> str:
+        """Run one trading day, then return so the PC can sleep:
+        'closed' at once on weekends and NSE holidays (after one tick, so Telegram commands
+        are still read), 'done' after the post-close work at `stop_at` (15:50).
+        Windows is kept awake while it runs."""
+        from axon.keepawake import allow_sleep, keep_awake
 
         log.info("Axon scheduler started")
         keep_awake()  # Windows would otherwise sleep after a few idle minutes and stop trading
-        while True:
-            now = self.clock()
-            try:
-                self.tick(now)
-            except Exception as exc:  # noqa: BLE001 - keep the loop alive; health check watches it
-                log.exception("scheduler tick failed")
-                self.axon.alerter.send(f"Scheduler error: {exc}", now, key=f"tick:{now:%Y-%m-%d %H}")
-            self.sleep(poll_seconds)
+        try:
+            while True:
+                now = self.clock()
+                try:
+                    self.tick(now)
+                except Exception as exc:  # noqa: BLE001 - keep the loop alive; health check watches it
+                    log.exception("scheduler tick failed")
+                    self.axon.alerter.send(f"Scheduler error: {exc}", now, key=f"tick:{now:%Y-%m-%d %H}")
+                if not self.axon.calendar.is_trading_day(now.date()):
+                    log.info("no trading on %s (%s); stopping until the next start", now.date(),
+                             self.axon.calendar.closed_reason(now.date()))
+                    return "closed"
+                if now.time() >= stop_at:
+                    log.info("trading day finished; stopping until the next start")
+                    return "done"
+                self.sleep(poll_seconds)
+        finally:
+            allow_sleep()

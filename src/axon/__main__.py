@@ -1,6 +1,8 @@
 """Command line.
 
-  python -m axon run                     trading scheduler (the only process that trades)
+  python -m axon run                     trading scheduler for today (the only process that trades);
+                                         exits 0 after 15:50 or on a closed day, 3 if already running
+  python -m axon notify TEXT             send a Telegram alert
   python -m axon preflight [--offline]   readiness check: settings, data files, Angel One connection
   python -m axon setup-dashboard         set the dashboard login (written to .env)
   python -m axon setup-telegram          connect a Telegram bot (written to .env)
@@ -66,6 +68,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="axon")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run")
+    sp = sub.add_parser("notify", help="send a Telegram alert (used by the start script)")
+    sp.add_argument("text", nargs="+")
     sub.add_parser("setup-dashboard")
     sub.add_parser("setup-telegram")
     sub.add_parser("setup-angel")
@@ -134,7 +138,17 @@ def main(argv=None) -> int:
     if args.cmd == "run":
         from axon.scheduler import Scheduler
 
-        Scheduler(axon).run_forever()
+        lock = _single_instance()
+        if lock is None:
+            print("Axon is already running; this copy stops (two copies would trade the same book).")
+            logging.getLogger("axon").warning("second copy of the scheduler refused")
+            return 3
+        try:
+            return 0 if Scheduler(axon).run_day() in {"done", "closed"} else 1
+        finally:
+            lock.close()
+    if args.cmd == "notify":
+        axon.alerter.send(" ".join(args.text), now)
         return 0
     if args.cmd == "history":
         return _history(axon, args)
@@ -208,6 +222,26 @@ def main(argv=None) -> int:
             print(f"payout of {d.payout:,.2f} recorded")
         return 0
     return 1
+
+
+RUN_LOCK_PORT = 47811
+
+
+def _single_instance():
+    """Hold a local port while the scheduler runs, so a second copy cannot start. The port
+    is released automatically when the process ends, even after a crash."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        s.bind(("127.0.0.1", int(os.getenv("AXON_RUN_LOCK_PORT", RUN_LOCK_PORT))))
+        s.listen(1)
+    except OSError:
+        s.close()
+        return None
+    return s
 
 
 def _history(axon, args) -> int:

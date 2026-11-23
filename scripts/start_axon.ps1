@@ -1,42 +1,87 @@
-# Start Axon on Windows without Docker: the trading scheduler, restarted if it stops,
-# plus (optionally) the dashboard. Run from the repository folder:
+# Start Axon for the day, unattended. Windows Task Scheduler runs this every weekday at
+# 08:30 and at log-on (install it once with scripts\install_autostart.ps1). It can also be
+# run by hand from the repository folder:
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1           # scheduler only
-#   powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1 -Web      # scheduler + dashboard
+#   powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1
 #
-# To start it every weekday morning, add a Windows Task Scheduler task at 08:30 that runs
-# the first command above with "Start in" set to this folder. Keep the PC awake during
-# market hours (Settings > System > Power: Sleep = Never while plugged in).
+# What it does:
+#   1. Preflight, retried every 2 minutes for up to 30 minutes (a brief Angel One outage
+#      must not cost the day). If it still fails, a Telegram alert says why.
+#   2. Starts the dashboard if a dashboard login is set and it is not already running.
+#   3. Runs the trading scheduler for the day. It exits by itself after 15:50, or at once
+#      on weekends and NSE holidays, so the PC can sleep at night.
+#   4. Restarts the scheduler after a crash (with a Telegram alert), but never after the
+#      day is done, and never a second copy (exit code 3 = already running).
+# Logs: logs\axon-run.log (Axon), logs\axon-start.log (this script), logs\axon-crash.log.
 
-param([switch]$Web)
+param([switch]$NoWeb)
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 $env:PYTHONPATH = Join-Path $repo "src"
+$env:PYTHONIOENCODING = "utf-8"
 New-Item -ItemType Directory -Force (Join-Path $repo "logs") | Out-Null
+$startLog = Join-Path $repo "logs\axon-start.log"
+$crash = Join-Path $repo "logs\axon-crash.log"
 
-python -m axon preflight
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Preflight failed: fix the FAIL lines above, then start again." -ForegroundColor Red
+function Write-Log([string]$msg) {
+    $line = "$(Get-Date -Format s) $msg"
+    Add-Content -Path $startLog -Value $line
+    Write-Host $line
+}
+
+function Send-Alert([string]$msg) {
+    python -m axon notify $msg 2>> $crash | Out-Null
+}
+
+function Test-AfterClose {
+    $t = Get-Date
+    return ($t.Hour -gt 15) -or ($t.Hour -eq 15 -and $t.Minute -ge 50)
+}
+
+Write-Log "start_axon: starting (PID $PID)"
+
+# 1. preflight with retries
+$ok = $false
+$fails = ""
+for ($attempt = 1; $attempt -le 15; $attempt++) {
+    $out = python -m axon preflight 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+    $fails = ($out -split "`n" | Where-Object { $_ -match "^FAIL" }) -join "; "
+    Write-Log "preflight attempt $attempt failed: $fails"
+    if (Test-AfterClose) { break }
+    Start-Sleep -Seconds 120
+}
+if (-not $ok) {
+    Write-Log "preflight still failing; Axon will not trade today"
+    Send-Alert "Axon did NOT start today: preflight failed ($fails). Check logs\axon-start.log."
     exit 1
 }
 
-if ($Web) {
-    # the dashboard writes its own log: logs\axon-web.log
-    Start-Process -WindowStyle Minimized -FilePath "python" -ArgumentList "-m", "axon", "web" -WorkingDirectory $repo
-    Write-Host "Dashboard: http://127.0.0.1:8080"
+# 2. dashboard, when a login is set and it is not already listening
+$envFile = Join-Path $repo ".env"
+$hasLogin = (Test-Path $envFile) -and (Select-String -Path $envFile -Pattern "^AXON_WEB_PASSWORD_HASH=.+" -Quiet)
+$webUp = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue
+if (-not $NoWeb -and $hasLogin -and -not $webUp) {
+    Start-Process -WindowStyle Hidden -FilePath "python" -ArgumentList "-m", "axon", "web" -WorkingDirectory $repo
+    Write-Log "dashboard started: http://127.0.0.1:8080"
 }
 
-# The scheduler keeps itself alive across errors; this loop restarts it if the process exits.
-# Axon writes logs\axon-run.log itself (rotated daily, kept 90 days). Anything Python prints
-# to stderr before logging starts (a crash) goes to logs\axon-crash.log.
-$crash = Join-Path $repo "logs\axon-crash.log"
+# 3-4. the trading day, restarted after a crash
+$crashes = 0
 while ($true) {
-    Write-Host "$(Get-Date -Format s) starting the Axon scheduler (log: logs\axon-run.log)"
+    Write-Log "scheduler starting (log: logs\axon-run.log)"
     python -m axon run 2>> $crash
-    $msg = "$(Get-Date -Format s) scheduler stopped (exit $LASTEXITCODE); restarting in 30 seconds"
-    Add-Content -Path $crash -Value $msg
-    Write-Host $msg -ForegroundColor Yellow
+    $code = $LASTEXITCODE
+    if ($code -eq 0) { Write-Log "scheduler finished for the day"; break }
+    if ($code -eq 3) { Write-Log "scheduler already running in another copy; nothing to do"; break }
+    $crashes++
+    Write-Log "scheduler stopped unexpectedly (exit $code, crash $crashes)"
+    if (Test-AfterClose) { Write-Log "after 15:50: not restarting"; break }
+    if ($crashes -eq 1 -or $crashes % 5 -eq 0) {
+        Send-Alert "Axon scheduler crashed (exit $code, $crashes time(s) today); restarting in 30 seconds. See logs\axon-crash.log."
+    }
     Start-Sleep -Seconds 30
 }
+Write-Log "start_axon: done"
