@@ -139,7 +139,7 @@ That's all. The Windows task "Axon paper trading" runs `scripts\start_axon.ps1` 
 - runs the trading scheduler, which keeps the PC awake while it trades and stops by itself at 15:50, or at once on weekends and NSE holidays;
 - restarts the scheduler after a crash, with a Telegram alert, and never runs two copies.
 
-The only manual control is the kill switch: `/kill` in Telegram. A missing morning brief by 09:05 on a trading day means Axon didn't start; `logsxon-start.log` says why. Remove the task with `scripts\install_autostart.ps1 -Remove`.
+The only manual control is the kill switch: `/kill` in Telegram. A missing morning brief by 09:05 on a trading day means Axon didn't start; `logs\axon-start.log` says why. Remove the task with `scripts\install_autostart.ps1 -Remove`.
 
 ## Running locally
 
