@@ -263,3 +263,15 @@ def test_notify_command_sends_an_alert(system, monkeypatch):
     system.alerter._sender = sent.append
     assert cli.main(["notify", "Axon", "did", "not", "start"]) == 0
     assert sent[-1] == "Axon did not start"
+
+
+def test_closed_weekday_sends_one_telegram_line(system):
+    from axon.scheduler import Scheduler
+    from tests.conftest import HOLIDAY
+
+    t = HOLIDAY.replace(hour=8, minute=31)
+    Scheduler(system, clock=lambda: t, sleep=lambda s: None).run_day()
+    notes = [m for m in system.sent if m.startswith("Axon checked in")]
+    assert len(notes) == 1 and "market closed" in notes[0] and "Next trading day Wed 25 Nov" in notes[0]
+    Scheduler(system, clock=lambda: t, sleep=lambda s: None).run_day()
+    assert len([m for m in system.sent if m.startswith("Axon checked in")]) == 1, "once a day only"

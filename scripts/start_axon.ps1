@@ -32,7 +32,7 @@ function Write-Log([string]$msg) {
 }
 
 function Send-Alert([string]$msg) {
-    python -m axon notify $msg 2>> $crash | Out-Null
+    python -m axon notify $msg 2>&1 | Out-Null
 }
 
 function Test-AfterClose {
@@ -72,7 +72,8 @@ if (-not $NoWeb -and $hasLogin -and -not $webUp) {
 $crashes = 0
 while ($true) {
     Write-Log "scheduler starting (log: logs\axon-run.log)"
-    python -m axon run 2>> $crash
+    # cmd keeps stderr as plain text (PowerShell 5 would write it as UTF-16)
+    cmd /c "python -m axon run 2>> `"$crash`""
     $code = $LASTEXITCODE
     if ($code -eq 0) { Write-Log "scheduler finished for the day"; break }
     if ($code -eq 3) { Write-Log "scheduler already running in another copy; nothing to do"; break }

@@ -100,6 +100,18 @@ class Scheduler:
             lines.append("- KILL SWITCH IS ON")
         return "\n".join(lines)
 
+    def closed_day_note(self, now: datetime, reason: str) -> None:
+        """One Telegram line on weekdays the market is closed, so silence never leaves you
+        guessing. Weekends stay quiet (Axon is not started on them)."""
+        if now.weekday() >= 5:
+            return
+        nxt = now.date() + timedelta(days=1)
+        while not self.axon.calendar.is_trading_day(nxt):
+            nxt += timedelta(days=1)
+        self.axon.alerter.send(f"Axon checked in {now:%a %d %b}: market closed ({reason}). "
+                               f"Next trading day {nxt:%a %d %b}; Axon starts at 08:30.", now,
+                               key=f"closed:{now.date()}")
+
     def payday_reminder(self, now: datetime) -> None:
         """New savings go in on every payday; Axon reminds you and the core invests them."""
         a = self.axon
@@ -166,8 +178,9 @@ class Scheduler:
                     log.exception("scheduler tick failed")
                     self.axon.alerter.send(f"Scheduler error: {exc}", now, key=f"tick:{now:%Y-%m-%d %H}")
                 if not self.axon.calendar.is_trading_day(now.date()):
-                    log.info("no trading on %s (%s); stopping until the next start", now.date(),
-                             self.axon.calendar.closed_reason(now.date()))
+                    reason = self.axon.calendar.closed_reason(now.date())
+                    log.info("no trading on %s (%s); stopping until the next start", now.date(), reason)
+                    self.closed_day_note(now, reason)
                     return "closed"
                 if now.time() >= stop_at:
                     log.info("trading day finished; stopping until the next start")
