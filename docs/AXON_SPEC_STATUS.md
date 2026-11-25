@@ -115,4 +115,5 @@ Run `python -m axon preflight`: it checks everything below and the Angel One con
 ## Deployment notes
 
 - Local only: Axon runs on your own machine in PAPER/TEST. LIVE stays blocked while `AXON_STATIC_IP` is empty. A registered backup IP (`AXON_BACKUP_STATIC_IP`) is also accepted.
+- Intraday scan (25 Nov 2026): Angel One refuses about 1 in 4 five-minute candle requests at random, even under its limits (measured: 10 of 40, never 3 in a row). Each cycle now prices every candidate in one batch quote (50 stocks per request). The quote includes the day's average traded price, so candles are fetched only for stocks at or within 0.5% below their VWAP, strongest first. A refused stock is tried once more at the end of the queue, and the scan stops after 150 seconds or 6 refusals in a row. On real data this fetched candles for 59 of 62 shortlisted stocks in 133 s; before, about 10 per cycle.
 - Swing's daily history (260 days per stock) is loaded at the 08:45 liquidity refresh and cached for the day, so the 15:15 decision does not wait on the broker.

@@ -60,6 +60,9 @@ class FakeData:
         self.price_override: Dict[str, float] = {}
         self.fail = False
         self.daily: Dict[str, List[Candle]] = {}
+        self.vwap_override: Dict[str, float] = {}
+        self.batch_calls = 0
+        self.candle_requests: List[str] = []
 
     def set_climb(self, symbol: str, day: datetime = MONDAY, start: float = 1000.0, step: float = 2.0):
         self.candles[symbol] = climb(day, start, step)
@@ -67,6 +70,7 @@ class FakeData:
     def intraday_candles(self, inst: Instrument, now: datetime):
         if self.fail:
             raise DataUnavailable("simulated data login failure")
+        self.candle_requests.append(inst.symbol)
         return [c for c in self.candles.get(inst.symbol, []) if c.start <= now]
 
     def quote(self, inst: Instrument, now: datetime) -> Quote:
@@ -80,6 +84,24 @@ class FakeData:
         if not closed:
             raise DataUnavailable(f"no data for {inst.symbol}")
         return Quote(inst.symbol, closed[-1].close + 1.0, now)
+
+    def quotes(self, insts, now: datetime) -> Dict[str, Quote]:
+        """Like Angel One's batch quote: price plus the day's average traded price."""
+        from axon.indicators import vwap_series
+
+        if self.fail:
+            raise DataUnavailable("simulated data login failure")
+        self.batch_calls += 1
+        out = {}
+        for inst in insts:
+            try:
+                q = self.quote(inst, now)
+            except DataUnavailable:
+                continue
+            closed = [c for c in self.candles.get(inst.symbol, []) if c.start + timedelta(minutes=5) <= now]
+            vwap = self.vwap_override.get(inst.symbol) or (vwap_series(closed)[-1] if closed else None)
+            out[inst.symbol] = dataclasses.replace(q, vwap=vwap)
+        return out
 
     def daily_candles(self, inst: Instrument, now: datetime, days: int):
         if self.fail:

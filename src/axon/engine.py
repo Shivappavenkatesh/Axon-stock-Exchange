@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import logging
 import math
+import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -43,7 +45,26 @@ from axon.universe import adtv_from_daily, eligible, tier_for
 log = logging.getLogger(__name__)
 
 REFRESH_GIVE_UP_AFTER = 5  # consecutive history refusals before the pre-open refresh stops
-SCAN_GIVE_UP_AFTER = 3     # consecutive refusals before a cycle stops scanning candidates
+# Angel One refuses about 1 in 4 candle requests at random, even well under its rate limits
+# (measured 25 Nov 2026: 10 of 40, never more than 2 in a row). So a refused candidate is tried
+# once more at the back of the queue, and the scan stops on a time budget, leaving the rest of
+# the 5-minute cycle free. Many refusals in a row mean the broker is refusing everything.
+SCAN_GIVE_UP_AFTER = 6     # consecutive refusals before a cycle stops scanning candidates
+SCAN_TRIES = 2             # attempts per candidate per cycle
+SCAN_BUDGET_SECONDS = 150  # time a cycle may spend fetching candidate candles
+# Intraday entries need the price above VWAP. One batch of quotes gives every stock's price and
+# the day's average traded price (the exchange's VWAP), so 5-minute candles - the requests Angel
+# One refuses - are fetched only for stocks at or near their VWAP. The margin keeps stocks whose
+# candle VWAP could still be under the price (it leaves out the forming candle).
+SCREEN_MARGIN = 0.005
+
+
+def _near_or_above_vwap(quote: Quote) -> bool:
+    return not quote.vwap or quote.price > quote.vwap * (1 - SCREEN_MARGIN)
+
+
+def _above_vwap(quote: Quote) -> float:
+    return quote.price / quote.vwap - 1 if quote.vwap else 0.0
 
 
 @dataclass
@@ -95,6 +116,7 @@ class Engine:
         self._sectors = {i.symbol: i.sector for i in self.universe}
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
+        self._monotonic = time.monotonic  # replaceable in tests
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -562,34 +584,59 @@ class Engine:
         if hasattr(source, "patient"):
             source.patient = required  # held positions retry; candidates are skipped when refused
         scan = intraday and not required  # the 5-minute history scan is what Angel One refuses
-        if scan and instruments:
-            # start each scan where the last one stopped, so a broker refusing requests early in
-            # the list cannot hide the same stocks every cycle
+        batch = None if required else self._batch_quotes(source, instruments, now, book)
+        if batch is not None:
+            listed = [i for i in instruments if i.symbol in batch]
+            if len(listed) < len(instruments):
+                missing = sorted(i.symbol for i in instruments if i.symbol not in batch)
+                self.ledger.record_data_check(now, book, "*", "fetch", False,
+                                              f"no quote for {len(missing)}: {', '.join(missing[:10])}")
+            instruments = listed
+            if scan:
+                instruments = [i for i in instruments if _near_or_above_vwap(batch[i.symbol])]
+                # strongest first: if the budget runs out, the stocks left are the least likely to signal
+                instruments.sort(key=lambda i: -_above_vwap(batch[i.symbol]))
+                log.info("intraday screen: %d of %d stocks at or above their VWAP; candles for those only",
+                         len(instruments), len(listed))
+        elif scan and instruments:
+            # no batch quotes: start each scan where the last one stopped, so a broker refusing
+            # requests early in the list cannot hide the same stocks every cycle
             k = self._scan_offset % len(instruments)
             instruments = list(instruments[k:]) + list(instruments[:k])
+        queue = deque(instruments)
+        tries: Dict[str, int] = {}
+        started = self._monotonic()
         scanned = 0
-        for inst in instruments:
-            if scan and failed_in_a_row >= SCAN_GIVE_UP_AFTER:
-                self.ledger.record_data_check(now, book, "*", "scan", False,
-                                              f"scan stopped after {failed_in_a_row} refusals in a row")
-                log.warning("candidate scan stopped after %d refusals in a row; the rest wait for the next cycle",
-                            failed_in_a_row)
+        while queue:
+            inst = queue.popleft()
+            if scan and (failed_in_a_row >= SCAN_GIVE_UP_AFTER
+                         or self._monotonic() - started > SCAN_BUDGET_SECONDS):
+                why = (f"{failed_in_a_row} refusals in a row" if failed_in_a_row >= SCAN_GIVE_UP_AFTER
+                       else f"the {SCAN_BUDGET_SECONDS}-second budget")
+                left = len(queue) + 1
+                self.ledger.record_data_check(now, book, "*", "scan", False, f"scan stopped after {why}; {left} left")
+                log.warning("candidate scan stopped after %s; %d stocks wait for the next cycle", why, left)
                 break
-            scanned += 1
+            tries[inst.symbol] = tries.get(inst.symbol, 0) + 1
+            if tries[inst.symbol] == 1:
+                scanned += 1
             problem = None
             closed: list = []
             try:
                 if intraday:
                     closed = closed_candles(source.intraday_candles(inst, now), now)
                     problem = self.guard.check_candles(closed, now) if real else None
-                quote = source.quote(inst, now)
+                quote = batch[inst.symbol] if batch is not None else source.quote(inst, now)
                 if real and quote.ts and (now - quote.ts).total_seconds() > self.s.stale_after_seconds:
                     problem = problem or "stale quote"
             except DataUnavailable:
                 if required:
                     raise
-                self.ledger.record_data_check(now, book, inst.symbol, "fetch", False, "unavailable")
                 failed_in_a_row += 1
+                if scan and tries[inst.symbol] < SCAN_TRIES:
+                    queue.append(inst)  # refusals are random: try once more at the end
+                    continue
+                self.ledger.record_data_check(now, book, inst.symbol, "fetch", False, "unavailable")
                 continue
             failed_in_a_row = 0
             if problem:
@@ -606,6 +653,19 @@ class Engine:
         if hasattr(source, "patient"):
             source.patient = True
         return quotes, candles
+
+    def _batch_quotes(self, source: MarketData, instruments: Sequence[Instrument], now: datetime,
+                      book: str) -> Optional[Dict[str, Quote]]:
+        """All candidates' quotes in one go, or None (then they are asked one at a time)."""
+        many = getattr(source, "quotes", None)
+        if many is None or not instruments:
+            return None
+        try:
+            return many(instruments, now)
+        except DataUnavailable as exc:
+            self.ledger.record_data_check(now, book, "*", "fetch", False, f"batch quotes: {exc}")
+            log.warning("batch quotes failed (%s); asking one stock at a time", exc)
+            return None
 
     def _daily(self, source: MarketData, inst: Instrument, now: datetime, days: int) -> List[Candle]:
         """Closed daily candles before today, cached for the day. [] if unavailable."""

@@ -10,6 +10,8 @@ Compliance items handled here (spec: go-live checklist):
 - small caps are bought with limit orders (set by the engine)
 - market data is throttled under Angel One's limits (candles: 1 a second, 35 a minute, as
   measured), and a rate-limit refusal is retried after 5 and then 30 seconds
+- quotes for many stocks come 50 to a request (getMarketData FULL), so the whole universe
+  is priced in two requests instead of 76
 - delivery (CNC) orders for core and swing, intraday (MIS) for intraday
 - no consent flag for surveillance stocks: those are excluded, not traded
 
@@ -23,7 +25,7 @@ import logging
 import os
 import time
 from datetime import date, datetime
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 
 from axon.broker.base import DataRateLimiter, RateLimiter
 from axon.clock import IST
@@ -171,22 +173,49 @@ class AngelOneClient:
                 continue
             return resp
 
+    QUOTE_BATCH = 50  # getMarketData takes up to 50 tokens per request
+
+    @staticmethod
+    def _full_quote(symbol: str, row: dict, now: datetime) -> Quote:
+        ts = now
+        feed = row.get("exchFeedTime")
+        if feed:
+            try:
+                ts = datetime.strptime(feed, "%d-%b-%Y %H:%M:%S").replace(tzinfo=IST)
+            except ValueError:
+                pass
+        return Quote(symbol, float(row.get("ltp") or 0), ts, upper_circuit=_num(row.get("upperCircuit")),
+                     lower_circuit=_num(row.get("lowerCircuit")), vwap=_num(row.get("avgPrice")))
+
+    def get_quotes(self, instruments: Sequence[Instrument], patient: bool = True) -> Dict[str, Quote]:
+        """Quotes for many stocks, 50 to a request. Stocks Angel One does not return are left out."""
+        api = self.api()
+        now = datetime.now(IST)
+        by_token = {str(i.token): i for i in instruments}
+        unique = list(by_token.values())
+        out: Dict[str, Quote] = {}
+        for k in range(0, len(unique), self.QUOTE_BATCH):
+            request: Dict[str, List[str]] = {}
+            for inst in unique[k:k + self.QUOTE_BATCH]:
+                request.setdefault(inst.exchange, []).append(str(inst.token))
+            resp = self._call(self.quote_rate, lambda request=request: api.getMarketData("FULL", request), patient)
+            if not (isinstance(resp, dict) and resp.get("status")):
+                raise AngelOneError(f"quotes failed: {resp.get('message') if isinstance(resp, dict) else resp}")
+            for row in (resp.get("data") or {}).get("fetched") or []:
+                inst = by_token.get(str(row.get("symbolToken")))
+                if inst is not None:
+                    q = self._full_quote(inst.symbol, row, now)
+                    if q.price > 0:
+                        out[inst.symbol] = q
+        return out
+
     def get_quote(self, instrument: Instrument) -> Quote:
         api = self.api()
         now = datetime.now(IST)
         resp = self._call(self.quote_rate, lambda: api.getMarketData("FULL", {instrument.exchange: [instrument.token]}))
         fetched = (resp or {}).get("data", {}).get("fetched", []) if isinstance(resp, dict) else []
         if fetched:
-            row = fetched[0]
-            ts = now
-            feed = row.get("exchFeedTime")
-            if feed:
-                try:
-                    ts = datetime.strptime(feed, "%d-%b-%Y %H:%M:%S").replace(tzinfo=IST)
-                except ValueError:
-                    pass
-            return Quote(instrument.symbol, float(row.get("ltp") or 0), ts,
-                         upper_circuit=_num(row.get("upperCircuit")), lower_circuit=_num(row.get("lowerCircuit")))
+            return self._full_quote(instrument.symbol, fetched[0], now)
         resp = self._call(self.quote_rate, lambda: api.ltpData(instrument.exchange, instrument.symbol, instrument.token))
         if isinstance(resp, dict) and resp.get("status"):
             return Quote(instrument.symbol, float(resp["data"]["ltp"]), now)

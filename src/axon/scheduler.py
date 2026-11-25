@@ -180,12 +180,12 @@ class Scheduler:
                     if self.axon.calendar.in_session(now) or self.axon.calendar.in_session(last):
                         self.axon.alerter.send(f"Axon was paused for {gap:.0f} minutes ({last:%H:%M} to {now:%H:%M}): "
                                                f"the PC was asleep or in standby. Trading resumes now.", now)
-                last = now
                 try:
                     self.tick(now)
                 except Exception as exc:  # noqa: BLE001 - keep the loop alive; health check watches it
                     log.exception("scheduler tick failed")
                     self.axon.alerter.send(f"Scheduler error: {exc}", now, key=f"tick:{now:%Y-%m-%d %H}")
+                last = self.clock()  # the gap is measured from the end of the work, not its start
                 if not self.axon.calendar.is_trading_day(now.date()):
                     reason = self.axon.calendar.closed_reason(now.date())
                     log.info("no trading on %s (%s); stopping until the next start", now.date(), reason)

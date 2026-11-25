@@ -280,7 +280,22 @@ def test_closed_weekday_sends_one_telegram_line(system):
 def test_a_pause_in_market_hours_is_reported(system):
     from axon.scheduler import Scheduler
 
-    times = iter([at(10, 40), at(10, 40, ) + timedelta(seconds=20), at(11, 6), at(15, 50)])
+    # each tick reads the clock at its start and end
+    times = iter([at(10, 40), at(10, 40), at(10, 40) + timedelta(seconds=20), at(10, 40) + timedelta(seconds=20),
+                  at(11, 6), at(11, 6), at(15, 50), at(15, 50)])
     sched = Scheduler(system, clock=lambda: next(times), sleep=lambda s: None)
     assert sched.run_day() == "done"
     assert any("Axon was paused for 26 minutes" in m for m in system.sent)
+
+
+def test_a_long_cycle_is_not_reported_as_a_pause(system):
+    """The 15:15 swing decision can take minutes; that is work, not the PC sleeping."""
+    from axon.scheduler import Scheduler
+
+    from datetime import time
+
+    times = iter([at(15, 15), at(15, 19), at(15, 19) + timedelta(seconds=20), at(15, 19) + timedelta(seconds=20)])
+    sched = Scheduler(system, clock=lambda: next(times), sleep=lambda s: None)
+    sched.tick = lambda now: None  # stands in for a cycle that took 4 minutes
+    assert sched.run_day(stop_at=time(15, 19)) == "done"
+    assert not any("paused" in m for m in system.sent)

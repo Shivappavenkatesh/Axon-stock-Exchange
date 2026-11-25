@@ -347,32 +347,66 @@ def test_f14_health_fails_when_the_loop_stops(system):
     assert not check(system.ledger, system.calendar, now)[0]
 
 
-def test_f5_refused_candidates_are_skipped_without_retries_and_the_scan_stops(system):
-    """A broker that keeps refusing must not stall a cycle: candidates are skipped at once,
-    and after 3 refusals in a row the scan waits for the next cycle."""
+def test_f5_a_broker_refusing_everything_stops_the_scan(system):
+    """A broker that keeps refusing must not stall a cycle: after 6 refusals in a row the
+    scan waits for the next cycle."""
+    from axon.engine import SCAN_GIVE_UP_AFTER
+    from axon.market_data import DataUnavailable
+
+    calls = []
+
+    def refusing(inst, now):
+        calls.append(inst.symbol)
+        raise DataUnavailable("Access denied because of exceeding access rate")
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    system.data.intraday_candles = refusing
+    system.engine.run_cycle(at(10, 20))
+    assert len(calls) == SCAN_GIVE_UP_AFTER == 6, "scan stopped after 6 refusals in a row"
+    assert any(d["check_name"] == "scan" for d in system.ledger.data_checks(MONDAY.date()))
+
+
+def test_f5_a_randomly_refused_candidate_is_tried_once_more(system):
+    """Angel One refuses about 1 in 4 candle requests at random; the stock is asked again
+    at the end of the queue instead of being lost for the cycle."""
     from axon.market_data import DataUnavailable
 
     calls = []
     original = system.data.intraday_candles
 
-    def refusing(inst, now):
+    def flaky(inst, now):
         calls.append(inst.symbol)
-        if inst.symbol != "AAA-EQ":
+        if calls.count(inst.symbol) == 1 and inst.symbol in {"AAA-EQ", "CCC-EQ"}:
             raise DataUnavailable("Access denied because of exceeding access rate")
         return original(inst, now)
 
     for sym in SYMBOLS:
         system.data.set_climb(sym)
-    system.data.intraday_candles = refusing
-    system.engine.universe = [i for i in system.engine.universe if i.symbol != "AAA-EQ"] + \
-        [i for i in system.engine.universe if i.symbol == "AAA-EQ"]
-    system.engine.run_cycle(at(10, 20))
-    assert len(calls) == 3, "scan stopped after 3 refusals in a row"
-    assert any(d["check_name"] == "scan" for d in system.ledger.data_checks(MONDAY.date()))
+    system.data.intraday_candles = flaky
+    _, candles = system.engine._load(system.data, system.engine.candidates(Part.INTRADAY), at(10, 20),
+                                     required=False, book="paper", intraday=True)
+    assert set(candles) == set(SYMBOLS) and len(calls) == len(SYMBOLS) + 2
 
 
-def test_f5_each_scan_starts_where_the_last_stopped(system):
+def test_f5_the_scan_stops_on_its_time_budget(system):
+    from axon.engine import SCAN_BUDGET_SECONDS
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    clock = iter(range(0, 10_000, 100))  # every reading 100 s later: the budget runs out fast
+    system.engine._monotonic = lambda: next(clock)
+    _, candles = system.engine._load(system.data, system.engine.candidates(Part.INTRADAY), at(10, 20),
+                                     required=False, book="paper", intraday=True)
+    assert 0 < len(candles) < len(SYMBOLS) and SCAN_BUDGET_SECONDS == 150
+    assert any("budget" in d["detail"] for d in system.ledger.data_checks(MONDAY.date()))
+
+
+def test_f5_each_scan_starts_where_the_last_stopped(system, monkeypatch):
+    import axon.engine
     from axon.market_data import DataUnavailable
+
+    monkeypatch.setattr(axon.engine, "SCAN_GIVE_UP_AFTER", 2)  # so a scan stops before reaching every stock
 
     seen = []
 
@@ -380,6 +414,9 @@ def test_f5_each_scan_starts_where_the_last_stopped(system):
         seen.append(inst.symbol)
         raise DataUnavailable("exceeding access rate")
 
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    system.data.quotes = None  # rotation is for sources without batch quotes (ranked by strength otherwise)
     system.data.intraday_candles = refusing
     system.engine.run_cycle(at(10, 20))
     first = list(seen)

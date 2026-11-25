@@ -81,6 +81,7 @@ class Quote:
     ts: datetime  # when the price was observed (IST, timezone-aware)
     upper_circuit: Optional[float] = None
     lower_circuit: Optional[float] = None
+    vwap: Optional[float] = None  # the day's average traded price, when the source gives it
 
 
 @dataclass

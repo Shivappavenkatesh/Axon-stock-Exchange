@@ -24,6 +24,9 @@ class DataUnavailable(Exception):
 class MarketData(Protocol):
     def quote(self, instrument: Instrument, now: datetime) -> Quote: ...
 
+    # optional: `quotes(instruments, now) -> {symbol: Quote}` prices many stocks in one go;
+    # sources without it are asked one stock at a time
+
     def intraday_candles(self, instrument: Instrument, now: datetime) -> List[Candle]: ...
 
     def daily_candles(self, instrument: Instrument, now: datetime, days: int) -> List[Candle]: ...
@@ -101,6 +104,13 @@ class BrokerMarketData:
     def __init__(self, client):
         self.client = client
         self.patient = True  # the engine sets False while scanning candidates (no retries)
+
+    def quotes(self, instruments: Sequence[Instrument], now: datetime) -> Dict[str, Quote]:
+        """Many quotes in a few requests (retried when refused: there are only a few)."""
+        try:
+            return self.client.get_quotes(instruments, patient=True)
+        except Exception as exc:  # noqa: BLE001
+            raise DataUnavailable(f"quotes failed: {exc}") from exc
 
     def quote(self, instrument: Instrument, now: datetime) -> Quote:
         try:
