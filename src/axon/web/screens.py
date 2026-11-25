@@ -132,7 +132,9 @@ def _value_chart(ledger, settings, book, now, key: str) -> None:
     line = alt.Chart(series).mark_line(color=ui.PROFIT, strokeWidth=2).encode(
         x=alt.X("ts:T", title=None), y=y,
         tooltip=[alt.Tooltip("ts:T", title="time"), alt.Tooltip("value:Q", format=".3f", title="value/unit")])
-    rules = alt.Chart(bands).mark_rule(strokeDash=[4, 4]).encode(y="y:Q", color=alt.Color("c:N", scale=None))
+    # rules span the chart with their own data (no time column), labels sit at the latest time
+    rules = alt.Chart(bands[["y", "c"]]).mark_rule(strokeDash=[4, 4]).encode(y="y:Q",
+                                                                              color=alt.Color("c:N", scale=None))
     labels = alt.Chart(bands).mark_text(align="right", dx=-2, dy=-8, fontSize=12, font="JetBrains Mono").encode(
         y="y:Q", x="ts:T", text="label:N", color=alt.Color("c:N", scale=None))
     st.altair_chart(_chart(alt.layer(line, rules, labels).properties(height=240)), width="stretch")
@@ -285,8 +287,9 @@ def trades_screen() -> None:
                     color=alt.Color("Stock:N", title=None),
                     tooltip=["Stock", alt.Tooltip("ts:T", title="time"), "price",
                              alt.Tooltip("change:Q", format="+.2f", title="% since buy")])
-                zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color=ui.FAINT).encode(y="y:Q")
-                st.altair_chart(_chart(alt.layer(line, zero).properties(height=260)), width="stretch")
+                # one layer: a colour legend on a layered chart errors in Streamlit's first, empty draw;
+                # the 0.0 gridline marks the buy price
+                st.altair_chart(_chart(line.properties(height=260)), width="stretch")
     elif view == "Today":
         _html(ui.card("Cycle timeline · today", ui.feed(views.feed(ledger, book, now, limit=40))))
     else:

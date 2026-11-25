@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from axon.broker.angel_one import AngelOneClient
 from axon.models import Instrument, Part
-from tests.conftest import MONDAY, SYMBOLS, at
+from tests.conftest import SYMBOLS, at
 
 
 def test_candles_are_fetched_only_for_stocks_near_their_vwap(system):
