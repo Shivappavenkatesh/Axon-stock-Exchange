@@ -3,7 +3,8 @@
 Read-only by design: it reads the ledger that the trading loop writes (prices are refreshed
 by Axon every cycle), places no orders, changes no modes and opens no broker connection,
 so it cannot use up Angel One's request limits. The kill switch stays in Telegram (/kill)
-and the main dashboard. It listens on 127.0.0.1 only.
+and the main dashboard. It listens on 127.0.0.1 only; your phone reaches it through
+Tailscale (`tailscale serve`), which only your own signed-in devices can use.
 
   python -m axon monitor        # http://127.0.0.1:8501
 """
@@ -110,6 +111,12 @@ def page() -> None:
             parts = ["all"] + sorted({h["part"] for h in held})
             pick = st.radio("Part", parts, horizontal=True, key="part_filter")
             rows = [h for h in held if pick == "all" or h["part"] == pick]
+            # compact first: five columns fit a phone screen without sideways scrolling
+            short = pd.DataFrame([{"Stock": h["symbol"], "LTP": h["ltp"], "Current": h["value"], "P&L": h["pnl"],
+                                   "P&L %": h["pnl_pct"]} for h in rows])
+            st.dataframe(short.style.map(_colour, subset=["P&L", "P&L %"]).format({
+                "LTP": "{:,.2f}", "Current": "₹{:,.0f}", "P&L": "₹{:+,.0f}", "P&L %": "{:+.2f}%"}, na_rep="—"),
+                hide_index=True, width="stretch")
             df = pd.DataFrame([{
                 "Stock": h["symbol"], "Part": h["part"], "Qty": h["quantity"], "Avg": h["avg_price"],
                 "LTP": h["ltp"], "Invested": h["invested"], "Current": h["value"], "P&L": h["pnl"],
@@ -120,7 +127,8 @@ def page() -> None:
                 "Avg": "{:,.2f}", "LTP": "{:,.2f}", "Invested": "₹{:,.0f}", "Current": "₹{:,.0f}",
                 "P&L": "₹{:+,.0f}", "P&L %": "{:+.2f}%", "Stop": "{:,.2f}", "Target": "{:,.2f}",
                 "To stop %": "{:+.1f}%", "To target %": "{:+.1f}%"}, na_rep="—")
-            st.dataframe(styled, hide_index=True, width="stretch")
+            with st.expander("All details: part, quantity, average, stop, target, days, why"):
+                st.dataframe(styled, hide_index=True, width="stretch")
             t = pd.DataFrame(rows)
             st.caption(f"Invested {_inr(t['invested'].sum())} · current {_inr(t['value'].sum())} · "
                        f"P&L {_inr(t['pnl'].sum())}. P&L is current value minus invested; charges are in "
