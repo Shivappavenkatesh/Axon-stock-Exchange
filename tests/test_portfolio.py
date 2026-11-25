@@ -217,6 +217,9 @@ def test_foundation_tokens_switch_to_the_mobile_scale():
     assert ui.TYPE_DESKTOP["h1"] == 48 and ui.TYPE_MOBILE["h1"] == 32 and ui.TYPE_MOBILE["body"] == 16
     assert "--s-xl:24px" in ui.CSS and "--s-xl:16px" in ui.CSS and "max-width:640px" in ui.CSS
     assert "11px" not in ui.CSS and "10.5px" not in ui.CSS, "no text under body-sm"
+    assert ui.RADIUS == {"0": 0, "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "full": 999}
+    assert "--r-lg:16px" in ui.CSS and "--radius" not in ui.CSS and "99px;" not in ui.CSS.replace("999px", "")
+    assert "--gutter:var(--s-lg)" in ui.CSS, "one gap between cards everywhere"
 
 
 def test_indian_number_format():

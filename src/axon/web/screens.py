@@ -64,6 +64,7 @@ def _tabs(active: str) -> None:
 
 
 def _chart(c: alt.Chart) -> alt.Chart:
+    c = c.properties(padding={"left": 12, "right": 4, "top": 8, "bottom": 4})  # axis labels stay inside the card
     return (c.configure(background="transparent", font="DM Sans")
             .configure_view(stroke=None)
             .configure_axis(labelColor=ui.MUTED, titleColor=ui.MUTED, gridColor=ui.LINE, domainColor=ui.LINE,
@@ -99,8 +100,8 @@ def _ctx():
 
 
 def _hub_link(title: str, note: str, href: str, colour: str = ui.PROFIT) -> str:
-    return (f'<a href="{href}" target="_self" style="text-decoration:none;color:inherit">'
-            f'<div class="ax-card" style="padding:var(--s-md) var(--s-lg)"><div class="ax-row"><div>'
+    return (f'<a href="{href}" target="_self" style="text-decoration:none;color:inherit;display:block;height:100%">'
+            f'<div class="ax-card" style="height:100%;justify-content:center"><div class="ax-row"><div>'
             f'<div class="ax-h">{ui.esc(title)}</div><div class="ax-note">{ui.esc(note)}</div></div>'
             f'<span style="color:{colour};font:700 var(--t-h5) var(--mono)" aria-hidden="true">›</span></div></div></a>')
 
@@ -160,7 +161,8 @@ def mission_control() -> None:
     late = now.time() >= pd.Timestamp("15:35").time()
     _html(
         '<div class="ax-only-phone">'
-        f'<div class="ax-row" style="margin-bottom:var(--s-xs)"><div><div class="ax-sub">{now:%a %d %b · %H:%M}</div>'
+        '<div class="ax-stack">'
+        f'<div class="ax-row"><div><div class="ax-sub">{now:%a %d %b · %H:%M}</div>'
         f'<div class="ax-title">{_greeting(now)}</div></div>{ui.chip(book.upper())}</div>'
         + ui.orb(*orb_args[:4], orb_args[4], eyebrow=f"{book.upper()} BOOK VALUE")
         + ui.tiles([(f"{p['part'].title()} {p['target_pct']:g}%", ui.lakh(p["value"]), p["mode"],
@@ -169,26 +171,26 @@ def mission_control() -> None:
                   + f'<div class="ax-note">{ui.esc(eng["market"])} · '
                   + (f'last cycle {eng["cycle"].astimezone(IST):%H:%M}' if eng["cycle"] else "no cycle yet") + "</div>",
                   right=f'<span class="ax-mono" style="color:{ui.PROFIT if eng["running"] else ui.MUTED};'
-                        f'font-weight:700">{nxt_text}</span>', style="margin-top:var(--s-md)")
+                        f'font-weight:700">{nxt_text}</span>')
         + ui.card(f"Drawdown {sf['drawdown']:.1f}%", ui.bar(dd_pct, ui.PROFIT if sf["level"] == 0 else ui.BRAKE)
-                  + f'<div class="ax-row ax-mono" style="margin-top:var(--s-xs);font-size:var(--t-body-sm)">'
+                  + f'<div class="ax-row ax-mono" style="font-size:var(--t-body-sm)">'
                     f'<span style="color:{ui.MUTED}">0%</span><span style="color:{ui.BRAKE}">'
                     f'−{dd_rungs.halve_risk_at:g}</span><span style="color:{ui.BRAKE}">−{dd_rungs.no_new_entries_at:g}'
                     f'</span><span style="color:{ui.LOSS}">−{dd_rungs.close_satellites_at:g} lock</span></div>',
                   right=f'<span class="ax-mono" style="color:{ui.PROFIT if sf["level"] == 0 else ui.BRAKE};'
                         f'font-weight:700">{"no brake" if sf["level"] == 0 else "brake on"}</span>',
-                  style="margin-top:var(--s-md)")
-        + '<div style="margin-top:var(--s-md)" class="ax-stack">'
-        + (_hub_link("Evening wrap", "How today went, in one screen", "/wrap") if late
-           else _hub_link("Morning brief", "Is it a green-light day?", "/brief"))
-        + _hub_link("Open positions", f"{s['positions']} on their rails", "/trades", ui.CORE)
+)
+        + ui.grid([
+            _hub_link("Evening wrap", "How today went, in one screen", "/wrap") if late
+            else _hub_link("Morning brief", "Is it a green-light day?", "/brief"),
+            _hub_link("Open positions", f"{s['positions']} on their rails", "/trades", ui.CORE)])
         + "</div></div>")
 
     # ---- web: W1 Mission control
     with _web("mission"):
         pills = [ui.mode_pill(p["part"], p["mode"]) for p in parts] + [_kill_pill(ledger.kill_switch())]
         _html(ui.header("Mission control", _sub_line(eng, now), pills))
-        left, mid, right = st.columns([1.15, 2.3, 1.05], gap="medium")
+        left, mid, right = st.columns([1.15, 2.3, 1.05])
         with left, _box("book"):
             _html(ui.title_block(f"{book.title()} book", right=ui.chip(book.upper())) + ui.orb(*orb_args)
                   + ui.legend([(f"{p['part'].title()} {p['target_pct']:g}%", ui.PART_COLOUR[p["part"]],
@@ -206,7 +208,7 @@ def mission_control() -> None:
                 ("Intraday trades left", f"{t['trades_left']} of {t['trades_limit']}", "daily limit", ui.TEXT),
                 ("Costs", ui.inr(t["costs_actual"]), f"expected {ui.inr(t['costs_expected'])}", ui.BRAKE),
             ]))
-        pos_col, feed_col = st.columns([2.3, 1.05], gap="medium")
+        pos_col, feed_col = st.columns([2.3, 1.05])
         with pos_col, _box("positions"):
             rows = views.positions(ledger, book, now)
             _html(ui.title_block("Open positions · on rails", right='<span class="ax-sub">stop ← entry │ → target'
@@ -235,10 +237,10 @@ def brief_screen() -> None:
     _html(ui.header("Morning brief", f"{now:%A %d %B} · {book} book", [ui.chip(book.upper())]))
     filt = "".join(f'<div class="ax-note">{ui.esc(k.title())}: {ui.esc(v)}</div>' for k, v in b["filters"].items())
     _html(f'<div class="ax-hero"><div class="ax-eyebrow">Today</div><div class="ax-title" style="color:{colour};'
-          f'margin:var(--s-3xs) 0 var(--s-xs)">{ui.esc(b["verdict"])}</div>'
+          f'margin:var(--s-xs) 0">{ui.esc(b["verdict"])}</div>'
           f'<div class="ax-body">Axon decides on its own: the core at 10:00, intraday 09:30–13:00, swing at 15:15. '
           f'Nothing here needs you; /kill in Telegram stops new trades.</div>{filt}</div>')
-    a, c = st.columns([1, 1.2], gap="medium")
+    a, c = st.columns([1, 1.2])
     with a:
         _html(ui.card("Pre-flight", ui.checklist(b["checks"])))
         _html(ui.card("Modes", ui.legend([(f"{p['part'].title()} {p['target_pct']:g}%", ui.PART_COLOUR[p["part"]],
@@ -268,10 +270,7 @@ def trades_screen() -> None:
     if view == "Live":
         if not rows:
             st.info("No open positions.")
-        cols = st.columns(2, gap="medium")
-        for i, r in enumerate(rows):
-            with cols[i % 2]:
-                _html(ui.position_card(r, link=f"/replay?id={r['id']}"))
+        _html(ui.grid([ui.position_card(r, link=f"/replay?id={r['id']}") for r in rows]))
         marks = pd.DataFrame(ledger.mark_history(book, since=now - timedelta(days=7)))
         if not marks.empty and rows:
             with _box("moves"):
@@ -327,7 +326,7 @@ def replay_screen() -> None:
         st.warning("That trade is not in the ledger.")
         return
     status = "open" if x["open"] else f"closed {x['exit_ts'][5:16].replace('T', ' ')}"
-    centre, side = st.columns([2.1, 1.2], gap="medium")
+    centre, side = st.columns([2.1, 1.2])
     with centre:
         with _box("replay_chart"):
             head = (f'<div class="ax-row"><div><div class="ax-title" style="font-size:var(--t-h5)">{ui.esc(x["symbol"])}'
@@ -369,7 +368,7 @@ def replay_screen() -> None:
             plan.append((True, "Target", f"{x['target']:,.2f}"))
         if not x["open"]:
             plan.append((True, f"Sold: {x['exit_reason']}", f"{(x['exit_price'] or 0):,.2f}"))
-        _html(ui.card("Why it bought", ui.checklist(why) + ('<div class="ax-eyebrow" style="margin-top:var(--s-sm)">'
+        _html(ui.card("Why it bought", ui.checklist(why) + ('<div class="ax-eyebrow">'
                                                              'Exit plan</div>' + ui.checklist(plan) if plan else "")))
         totals = [("Total costs", f"{ui.inr(x['costs_actual'], 2)}"),
                   ("Gross P&L" if not x["open"] else "Open P&L", ui.inr(x["gross"], 2, sign=True)),
@@ -388,14 +387,14 @@ def safety_screen() -> None:
     _html(ui.header("Safety", "Everything that can stop Axon, in one place.", [ui.chip(book.upper())]))
     kill = sf["kill"]
     if kill.get("active"):
-        _html(f'<div class="ax-pill alarm" style="padding:var(--s-md) var(--s-lg)">● Kill switch is ON since '
+        _html(ui.banner(f'● Kill switch is ON since '
               f'{ui.esc(str(kill.get("ts", ""))[:16].replace("T", " "))}: no new entries. Stops and exits still run. '
-              f'Send /resume in Telegram to clear.</div>')
+              f'Send /resume in Telegram to clear.', alarm=True))
     else:
-        _html('<div class="ax-pill" style="padding:var(--s-md) var(--s-lg);justify-content:space-between;flex-wrap:'
-              'wrap"><span>Kill switch is <b style="color:var(--profit)">OFF</b>: Axon may enter trades</span>'
-              '<span class="ax-mono" style="color:var(--loss)">send /kill in Telegram to stop all new trades</span></div>')
-    a, b = st.columns([1.4, 1], gap="medium")
+        _html(ui.banner('<span>Kill switch is <b style="color:var(--profit)">OFF</b>: Axon may enter trades</span>'
+                        '<span class="ax-mono" style="color:var(--loss)">send /kill in Telegram to stop all new trades'
+                        '</span>'))
+    a, b = st.columns([1.4, 1])
     with a:
         _html(ui.card("Brake ladder", ui.ladder(sf["rungs"]),
                       right=f'<span class="ax-sub">peak {(sf["peak"] or 100):.2f}</span>'))
@@ -403,7 +402,7 @@ def safety_screen() -> None:
         used = sf["day_used_pct"]
         colour = ui.LOSS if used >= 100 else ui.BRAKE if used > 0 else ui.PROFIT
         _html(ui.card("Intraday daily stop", ui.bar(used, colour)
-                      + f'<div class="ax-note" style="margin-top:var(--s-sm)">Stops new intraday buys for the day at '
+                      + f'<div class="ax-note">Stops new intraday buys for the day at '
                         f'a {settings.intraday.daily_loss_stop_pct:g}% loss. Resets tomorrow.'
                       + (" <b style='color:var(--loss)'>Stopped for today.</b>" if sf["halted"] else "") + "</div>",
                       right=f'<span class="ax-sub">{ui.inr(sf["day_loss"])} / −{ui.inr(sf["day_limit"])}</span>'))
@@ -416,13 +415,13 @@ def safety_screen() -> None:
 def modes_screen() -> None:
     ledger, settings, cal, now, book = _ctx()
     _html(ui.header("Modes", "Each part runs on its own. Going live needs every check below.", [ui.chip(book.upper())]))
-    cols = st.columns(3, gap="medium")
+    cols = st.columns(3)
     for col, m in zip(cols, views.modes_gate(ledger, settings, now)):
         with col:
             ready = ("Ready for LIVE" if m["ready"] else "Not ready for LIVE")
             _html(ui.card(f"{m['part'].title()} · {m['target_pct']:g}%",
                           ui.bar(min(100.0, m["days"] / settings.paper_run_days * 100), ui.PART_COLOUR[m["part"]])
-                          + f'<div class="ax-note" style="margin:var(--s-xs) 0 var(--s-sm)">{m["days"]} of '
+                          + f'<div class="ax-note">{m["days"]} of '
                             f'{settings.paper_run_days} days on paper · {ready}</div>' + ui.checklist(m["checks"]),
                           right=ui.chip(m["mode"], ui.MODE_COLOUR.get(m["mode"], ui.MUTED))))
     _html(ui.card("Changing a mode", '<div class="ax-body">Modes change only on the PC, never from this page: '
@@ -450,13 +449,13 @@ def wrap_screen() -> None:
     made = w["day_pnl"]
     vs = (f" · Nifty 50 {ui.pct(w['nifty_day_pct'])}" if w["nifty_day_pct"] is not None else "")
     _html(f'<div class="ax-hero"><div class="ax-eyebrow">{"You made" if made >= 0 else "Today"}</div>'
-          f'<div class="ax-display" style="color:{ui.tone(made)};margin:var(--s-3xs) 0">{ui.inr(made, sign=True)}</div>'
+          f'<div class="ax-display" style="color:{ui.tone(made)};margin:var(--s-xs) 0">{ui.inr(made, sign=True)}</div>'
           f'<div class="ax-body">{ui.pct(w["day_pct"])} on the book{ui.esc(vs)} · value {ui.inr(w["value"])}</div></div>')
     _html(ui.tiles([("Realised", ui.inr(w["realised"], sign=True), f"{w['closed']} closed", ui.tone(w["realised"])),
                     ("Open P&L", ui.inr(w["open_pnl"], sign=True), "on holdings", ui.tone(w["open_pnl"])),
                     ("Costs", ui.inr(w["costs_actual"]), f"expected {ui.inr(w['costs_expected'])}", ui.BRAKE),
                     ("Orders", str(len(w["fills"])), "filled today", ui.TEXT)], min_width=150))
-    a, b = st.columns([1.2, 1], gap="medium")
+    a, b = st.columns([1.2, 1])
     with a:
         fills = [{"time": o["ts"][11:16], "title": f"{o['side']} {o['filled_quantity'] or o['quantity']:,} "
                                                    f"{o['symbol'].replace('-EQ', '')} @ {(o['fill_price'] or 0):,.2f}",
@@ -485,13 +484,13 @@ def income_screen() -> None:
                     [ui.chip(book.upper())]))
     due = inc["payout"] > 0
     _html(f'<div class="ax-hero"><div class="ax-eyebrow">Net profit so far (swing + intraday, after costs and tax)'
-          f'</div><div class="ax-display" style="color:{ui.tone(inc["net"])};margin:var(--s-3xs) 0">'
+          f'</div><div class="ax-display" style="color:{ui.tone(inc["net"])};margin:var(--s-xs) 0">'
           f'{ui.inr(inc["net"], sign=True)}</div><div class="ax-body">'
           + (f'Payout if the month ended today: <b>{ui.inr(inc["payout"])}</b>; {ui.inr(inc["reinvest"])} stays invested.'
              if due else ui.esc(inc["reason"].capitalize() + ".")) + "</div></div>")
-    a, b = st.columns([1, 1], gap="medium")
+    a, b = st.columns([1, 1])
     with a:
-        _html(ui.card("Daily moves this month", '<div class="ax-heat" style="margin-bottom:var(--s-xs)">'
+        _html(ui.card("Daily moves this month", '<div class="ax-heat">'
                       + "".join(f'<div style="color:{ui.MUTED};aspect-ratio:auto">{d}</div>' for d in "MTWTFSS")
                       + "</div>" + ui.heatmap(inc["grid"]),
                       note=f"{inc['up_days']} of {inc['trading_days']} trading days up"))
@@ -510,13 +509,10 @@ def income_screen() -> None:
 def reports_screen() -> None:
     ledger, settings, cal, now, book = _ctx()
     _html(ui.header("Reports", "Briefs, wraps, alerts, performance and allocation.", [ui.chip(book.upper())]))
-    a, b, c, d = st.columns(4, gap="small")
-    for col, (t, n, h) in zip((a, b, c, d), [("Morning brief", "Is it a green-light day?", "/brief"),
-                                             ("Evening wrap", "How today went", "/wrap"),
-                                             ("Alerts", "Everything Axon told you", "/alerts"),
-                                             ("Income", "Month-end payout", "/income")]):
-        with col:
-            _html(_hub_link(t, n, h))
+    _html(ui.grid([_hub_link(t, n, h) for t, n, h in [("Morning brief", "Is it a green-light day?", "/brief"),
+                                                       ("Evening wrap", "How today went", "/wrap"),
+                                                       ("Alerts", "Everything Axon told you", "/alerts"),
+                                                       ("Income", "Month-end payout", "/income")]], four=True))
     tab_perf, tab_alloc, tab_orders = st.tabs(["Performance", "Allocation", "Orders"])
     with tab_perf:
         perf = performance(ledger, book)
@@ -532,7 +528,7 @@ def reports_screen() -> None:
                     color=alt.Color("series:N", title=None, scale=alt.Scale(range=[ui.PROFIT, ui.CORE])))
                     .properties(height=260)), width="stretch")
     with tab_alloc:
-        c1, c2 = st.columns(2, gap="medium")
+        c1, c2 = st.columns(2)
         parts_df = pd.DataFrame(by_part(ledger, book, now, settings.capital_split))
         alloc = parts_df.melt(id_vars="part", value_vars=["target_pct", "actual_pct"], var_name="kind",
                               value_name="pct")
@@ -574,7 +570,7 @@ def reports_screen() -> None:
 def me_screen() -> None:
     ledger, settings, cal, now, book = _ctx()
     _html(ui.header("Me", "Your book, your rules and how this monitor is reached.", [ui.chip(book.upper())]))
-    a, b = st.columns([1, 1], gap="medium")
+    a, b = st.columns([1, 1])
     with a:
         _html(ui.card("", ui.kv_list([("Modes and the go-live gate", "open"), ("Income", "open"),
                                       ("Alerts", "open")], links=["/modes", "/income", "/alerts"])))
@@ -590,10 +586,10 @@ def me_screen() -> None:
              else "not set"),
         ])))
     with b:
-        _html(ui.card("This monitor", '<div class="ax-body">Read-only: it shows what Axon does and cannot place '
-                      'orders or change anything. Your phone reaches it through Tailscale, which only your own '
-                      'signed-in devices can use. Rules change in <span class="ax-mono">.env</span> on the PC.</div>'))
         st.selectbox("Book shown", ["paper", "live", "test"], key="book_me",
                      index=["paper", "live", "test"].index(book),
                      on_change=lambda: st.session_state.update(book=st.session_state["book_me"]))
+        _html(ui.card("This monitor", '<div class="ax-body">Read-only: it shows what Axon does and cannot place '
+                      'orders or change anything. Your phone reaches it through Tailscale, which only your own '
+                      'signed-in devices can use. Rules change in <span class="ax-mono">.env</span> on the PC.</div>'))
     _tabs("me")

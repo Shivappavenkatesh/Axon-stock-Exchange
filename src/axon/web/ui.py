@@ -51,6 +51,11 @@ TYPE_DESKTOP = {"display-1": 96, "display-2": 64, "h1": 48, "h2": 40, "h3": 32, 
                 "body-md": 18, "body": 16, "body-sm": 14}
 TYPE_MOBILE = {"display-1": 48, "display-2": 40, "h1": 32, "h2": 28, "h3": 24, "h4": 22, "h5": 20, "h6": 18,
                "body-md": 18, "body": 16, "body-sm": 14}
+RADIUS = {"0": 0, "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "full": 999}
+# where each step is used (deck: "Steps and use")
+#   0    table cells            xs  menu items, ladder rows, calendar cells (small inner elements)
+#   sm   tooltips, dropdowns    md  inputs, selects, compact cards: tiles, strip, bands, receipt, tables
+#   lg   cards, expanders       xl  hero panels only      full  chips, tags, tab bar, progress bars
 MOBILE_MAX = 640
 
 FONTS_URL = ("https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700"
@@ -59,6 +64,9 @@ FONTS_URL = ("https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,4
 
 def _vars(space: dict, type_: dict) -> str:
     return " ".join([f"--s-{k}:{v}px;" for k, v in space.items()] + [f"--t-{k}:{v}px;" for k, v in type_.items()])
+
+
+RADIUS_VARS = " ".join(f"--r-{k}:{v}px;" for k, v in RADIUS.items())
 
 
 def esc(value) -> str:
@@ -108,28 +116,43 @@ CSS = f"""
   --ink:{INK}; --surface:{SURFACE}; --raised:{RAISED}; --line:{LINE}; --text:{TEXT}; --muted:{MUTED};
   --faint:{FAINT}; --profit:{PROFIT}; --core:{CORE}; --swing:{SWING}; --brake:{BRAKE}; --loss:{LOSS};
   --head:'Space Grotesk',system-ui,sans-serif; --body:'DM Sans',system-ui,sans-serif;
-  --mono:'JetBrains Mono',ui-monospace,monospace; --radius:20px; --radius-sm:12px;
+  --mono:'JetBrains Mono',ui-monospace,monospace; {RADIUS_VARS}
   {_vars(SPACE_DESKTOP, TYPE_DESKTOP)}
+  --gutter:var(--s-lg);   /* one gap between every card, row and column: 20 px desktop, 16 px phone */
+  --inset:var(--s-lg);    /* padding inside every card */
+  --stack:var(--s-sm);    /* gap between items inside a card */
 }}
-@media (max-width:{MOBILE_MAX}px) {{ :root {{ {_vars(SPACE_MOBILE, TYPE_MOBILE)} --radius:18px; }} }}
+@media (max-width:{MOBILE_MAX}px) {{ :root {{ {_vars(SPACE_MOBILE, TYPE_MOBILE)} }} }}
 
 html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ background:var(--ink); color:var(--text);
   font-family:var(--body); font-size:var(--t-body); }}
 [data-testid="stHeader"] {{ background:transparent; }}
 [data-testid="stToolbar"], [data-testid="stDecoration"], #MainMenu, footer {{ display:none !important; }}
 [data-testid="stSidebar"] {{ background:var(--surface); border-right:1px solid var(--line); }}
-[data-testid="stSidebarNav"] a {{ border-radius:var(--radius-sm); padding:var(--s-sm) var(--s-sm); }}
+[data-testid="stSidebarNav"] a {{ border-radius:var(--r-xs); padding:var(--s-xs) var(--s-sm); }}
 [data-testid="stSidebarNav"] a[aria-current="page"] {{ background:rgba(184,242,92,.12); }}
 [data-testid="stSidebarNav"] a span {{ color:var(--muted); font-size:var(--t-body-sm); font-weight:500; }}
 [data-testid="stSidebarNav"] a[aria-current="page"] span {{ color:var(--text); }}
 [data-testid="stSidebarNavSeparator"] {{ border-color:var(--line); }}
 .block-container {{ padding:var(--s-xxl) var(--s-xxl) var(--s-5xl); max-width:1520px; }}
-[data-testid="stVerticalBlock"] {{ gap:var(--s-md); }}
-[data-testid="stHorizontalBlock"] {{ gap:var(--s-lg); }}
-[data-testid="stExpander"] {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); }}
-[data-testid="stDataFrame"] {{ border:1px solid var(--line); border-radius:14px; overflow:hidden; }}
-[class*="st-key-card"] {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius);
-  padding:var(--s-lg); }}
+[data-testid="stMain"] [data-testid="stVerticalBlock"] {{ gap:var(--gutter) !important; }}
+[data-testid="stHorizontalBlock"] {{ gap:var(--gutter) !important; align-items:stretch !important; }}
+/* equal heights: every column fills the row, and its last card fills the column */
+[data-testid="stColumn"] > [data-testid="stVerticalBlock"] {{ height:100%; }}
+[data-testid="stColumn"] > [data-testid="stVerticalBlock"] > :last-child {{ flex:1 1 auto; }}
+[data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:last-child
+  :is([data-testid="stMarkdown"], [data-testid="stMarkdown"] > div, [data-testid="stMarkdownContainer"]) {{ height:100%; }}
+[data-testid="stColumn"] [data-testid="stMarkdownContainer"] > .ax-card:last-child {{ height:100%; }}
+[data-testid="stMarkdownContainer"] > :last-child {{ margin-bottom:0; }}
+[data-testid="stExpander"] {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); }}
+[data-testid="stExpander"] details {{ border-radius:var(--r-lg); }}
+[data-testid="stDataFrame"] {{ border:1px solid var(--line); border-radius:var(--r-md); overflow:hidden; }}
+[data-testid="stAlert"] > div {{ background:var(--surface) !important; border:1px solid var(--line);
+  border-radius:var(--r-md); color:var(--muted) !important; padding:var(--s-sm) var(--s-md); }}
+[data-testid="stAlert"] p {{ color:var(--muted); font-size:var(--t-body-sm); }}
+[data-testid="stTabs"] [data-baseweb="tab-highlight"] {{ border-radius:var(--r-full); }}
+[class*="st-key-card"] {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg);
+  padding:var(--inset); gap:var(--stack) !important; }}
 :focus-visible {{ outline:2px solid var(--profit) !important; outline-offset:2px; }}
 
 /* type roles (foundation headings; body and label stay level) */
@@ -146,23 +169,34 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-sub {{ font:500 var(--t-body-sm) var(--mono); color:var(--muted); margin-top:var(--s-3xs); }}
 
 /* layout pieces */
-.ax-head {{ display:flex; justify-content:space-between; align-items:flex-end; gap:var(--s-md); flex-wrap:wrap;
-  margin-bottom:var(--s-xs); }}
+.ax-head {{ display:flex; justify-content:space-between; align-items:flex-end; gap:var(--s-md); flex-wrap:wrap; }}
 .ax-pills {{ display:flex; gap:var(--s-xs); flex-wrap:wrap; align-items:center; }}
-.ax-pill {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-sm);
-  padding:var(--s-xs) var(--s-sm); display:flex; gap:var(--s-xs); align-items:center;
+.ax-pill {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-full);
+  padding:var(--s-xs) var(--s-md); display:flex; gap:var(--s-xs); align-items:center;
   font:500 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-pill b {{ font:700 var(--t-body-sm) var(--mono); }}
 .ax-pill.alarm {{ background:rgba(255,107,107,.12); border-color:var(--loss); color:var(--loss); font-weight:600; }}
+.ax-banner {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--inset);
+  display:flex; justify-content:space-between; align-items:center; gap:var(--stack); flex-wrap:wrap;
+  font:500 var(--t-body-sm) var(--body); color:var(--muted); }}
+.ax-banner.alarm {{ background:rgba(255,107,107,.12); border-color:var(--loss); color:var(--loss); font-weight:600; }}
 .ax-row {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-sm); }}
-.ax-stack {{ display:grid; gap:var(--s-sm); }}
-.ax-card {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:var(--s-lg); }}
+.ax-stack {{ display:grid; gap:var(--gutter); }}
+.ax-grid {{ display:grid; gap:var(--gutter); grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));
+  align-items:stretch; }}
+.ax-grid.four {{ grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr)); }}
+.ax-grid > * {{ height:100%; }}
+.ax-card {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--inset);
+  display:flex; flex-direction:column; gap:var(--stack); }}
+.ax-card > .ax-card-body {{ flex:1 1 auto; display:flex; flex-direction:column; gap:var(--stack); }}
 .ax-chip {{ display:inline-flex; align-items:center; gap:var(--s-xxs); padding:var(--s-3xs) var(--s-sm);
-  border-radius:99px; font:700 var(--t-body-sm) var(--mono); letter-spacing:.04em; text-transform:uppercase;
+  border-radius:var(--r-full); font:700 var(--t-body-sm) var(--mono); letter-spacing:.04em; text-transform:uppercase;
   white-space:nowrap; }}
 .ax-chip i {{ width:6px; height:6px; border-radius:50%; display:inline-block; }}
-.ax-link {{ color:var(--profit); text-decoration:none; font:600 var(--t-body-sm) var(--body); }}
-.ax-link:hover {{ text-decoration:underline; }}
+[data-testid="stMarkdownContainer"] a.ax-link {{ color:var(--profit); text-decoration:none;
+  font:600 var(--t-body-sm) var(--body); }}
+[data-testid="stMarkdownContainer"] a.ax-link:hover {{ text-decoration:underline; }}
+[data-testid="stMarkdownContainer"] a:has(> .ax-card) {{ color:inherit; text-decoration:none; }}
 
 .ax-orb {{ display:flex; justify-content:center; margin:var(--s-sm) 0 var(--s-xs); }}
 .ax-orb svg {{ width:220px; height:220px; max-width:100%; }}
@@ -173,14 +207,14 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-dot {{ width:8px; height:8px; border-radius:50%; display:inline-block; flex:none; }}
 
 .ax-tiles {{ display:grid; gap:var(--s-sm); }}
-.ax-tile {{ background:var(--ink); border:1px solid var(--line); border-radius:var(--radius-sm);
-  padding:var(--s-sm) var(--s-md); min-width:0; }}
+.ax-tile {{ background:var(--ink); border:1px solid var(--line); border-radius:var(--r-md);
+  padding:var(--s-sm) var(--s-md); min-width:0; height:100%; }}
 .ax-tile .l {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-tile .v {{ font:700 var(--t-h6) var(--mono); margin:var(--s-3xs) 0; overflow-wrap:anywhere; }}
 .ax-tile .s {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 
-.ax-strip {{ display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:var(--s-sm); }}
-.ax-strip > div {{ background:var(--surface); border:1px solid var(--line); border-radius:14px;
+.ax-strip {{ display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:var(--stack); }}
+.ax-strip > div {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-md);
   padding:var(--s-sm) var(--s-md); }}
 .ax-strip .l {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-strip .v {{ font:700 var(--t-body-sm) var(--mono); margin-top:var(--s-3xs); }}
@@ -195,12 +229,11 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-pos .n {{ font:700 var(--t-body-sm) var(--mono); }}
 .ax-pos svg {{ width:100%; height:26px; display:block; }}
 
-.ax-band {{ background:rgba(184,242,92,.06); border:1px solid var(--line); border-radius:14px;
-  padding:var(--s-sm) var(--s-md); display:flex; gap:var(--s-sm); align-items:center; flex-wrap:wrap;
-  margin-top:var(--s-xs); }}
+.ax-band {{ background:rgba(184,242,92,.06); border:1px solid var(--line); border-radius:var(--r-md);
+  padding:var(--s-sm) var(--s-md); display:flex; gap:var(--s-sm); align-items:center; flex-wrap:wrap; }}
 .ax-band b {{ font:600 var(--t-body-sm) var(--body); }}
-.ax-bar {{ flex:1; min-width:120px; height:8px; background:var(--raised); border-radius:99px; overflow:hidden; }}
-.ax-bar > div {{ height:100%; border-radius:99px; }}
+.ax-bar {{ flex:1; min-width:120px; height:8px; background:var(--raised); border-radius:var(--r-full); overflow:hidden; }}
+.ax-bar > div {{ height:100%; border-radius:var(--r-full); }}
 
 .ax-feed {{ display:grid; }}
 .ax-feed > div {{ display:grid; grid-template-columns:52px 12px 1fr; gap:var(--s-sm); padding:var(--s-xs) 0; }}
@@ -211,21 +244,28 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-ecg svg {{ width:100%; height:36px; display:block; }}
 
 .ax-ladder > div {{ display:grid; grid-template-columns:4px 72px 1fr; gap:var(--s-md); align-items:center;
-  padding:var(--s-xs) var(--s-sm); border-radius:var(--radius-sm); }}
+  padding:var(--s-xs) var(--s-sm); border-radius:var(--r-xs); }}
 .ax-ladder .k {{ width:4px; height:22px; border-radius:4px; }}
 .ax-ladder .p {{ font:700 var(--t-body-sm) var(--mono); }}
 .ax-ladder .x {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-ladder .here {{ background:rgba(184,242,92,.10); }}
 .ax-ladder .here .x {{ color:var(--text); font-weight:600; }}
 
-.ax-poscard {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius);
-  padding:var(--s-md) var(--s-lg); margin-bottom:var(--s-sm); }}
+.ax-poscard {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg);
+  padding:var(--inset); display:flex; flex-direction:column; gap:var(--stack); }}
+.ax-poscard .foot {{ margin-top:auto; }}
 .ax-poscard .sym {{ font:700 var(--t-h6) var(--head); }}
 .ax-poscard .px {{ font:700 var(--t-h6) var(--mono); }}
 .ax-poscard .sub {{ font:500 var(--t-body-sm) var(--mono); color:var(--muted); }}
-.ax-poscard svg {{ width:100%; height:26px; display:block; margin:var(--s-sm) 0 var(--s-xxs); }}
-.ax-poscard .lv {{ display:flex; justify-content:space-between; gap:var(--s-xs); flex-wrap:wrap;
+.ax-poscard svg {{ width:100%; height:26px; display:block; }}
+.ax-poscard .lv {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--s-xs);
   font:500 var(--t-body-sm) var(--mono); }}
+.ax-poscard .lv span {{ display:flex; flex-direction:column; }}
+.ax-poscard .lv span:nth-child(2) {{ text-align:center; align-items:center; }}
+.ax-poscard .lv span:nth-child(3) {{ text-align:right; align-items:flex-end; }}
+.ax-poscard .lv small {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
+.ax-poscard .foot .sub {{ min-width:0; }}
+a.ax-link {{ white-space:nowrap; }}
 
 .ax-list > a, .ax-list > div {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-sm);
   padding:var(--s-sm) 0; border-bottom:1px solid var(--line); text-decoration:none; color:var(--text); }}
@@ -239,7 +279,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-check .i {{ font:700 var(--t-body) var(--mono); text-align:center; }}
 .ax-check .r {{ font:600 var(--t-body-sm) var(--mono); }}
 
-.ax-receipt {{ background:#ECEDE6; color:#14161C; border-radius:14px; padding:var(--s-md) var(--s-lg);
+.ax-receipt {{ background:#ECEDE6; color:#14161C; border-radius:var(--r-md); padding:var(--inset);
   font:500 var(--t-body-sm) var(--mono); }}
 .ax-receipt .row {{ display:flex; justify-content:space-between; padding:var(--s-3xs) 0; }}
 .ax-receipt .row span:nth-child(2) {{ color:#5B6170; margin-left:auto; margin-right:var(--s-md); }}
@@ -247,10 +287,10 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-receipt .hd {{ letter-spacing:.06em; text-transform:uppercase; color:#5B6170; margin-bottom:var(--s-xs); }}
 
 .ax-heat {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:var(--s-xxs); }}
-.ax-heat > div {{ aspect-ratio:1; border-radius:6px; display:flex; align-items:flex-end; justify-content:flex-end;
+.ax-heat > div {{ aspect-ratio:1; border-radius:var(--r-xs); display:flex; align-items:flex-end; justify-content:flex-end;
   padding:3px 5px; font:500 var(--t-body-sm) var(--mono); }}
 
-.ax-hero {{ border-radius:var(--radius); padding:var(--s-xl); border:1px solid var(--line);
+.ax-hero {{ border-radius:var(--r-xl); padding:var(--s-xl); border:1px solid var(--line);
   background:radial-gradient(120% 120% at 0% 0%, rgba(184,242,92,.14), transparent 55%), var(--surface); }}
 
 /* phone: bottom tab bar (03 Pulse … 10 Income) */
@@ -265,10 +305,11 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
   .ax-pos {{ grid-template-columns:1.3fr 1fr 1fr; }}
   .ax-pos .rail, .ax-pos .q {{ display:none; }}
   .ax-head {{ align-items:flex-start; }}
+  .ax-strip {{ gap:var(--s-xs); }}
   .ax-tabbar {{ display:grid; grid-template-columns:repeat(5,1fr); position:fixed; z-index:1000; left:16px;
     right:16px; bottom:16px; background:rgba(23,28,42,.94); backdrop-filter:blur(12px); border:1px solid var(--line);
-    border-radius:28px; padding:6px; box-shadow:0 12px 32px rgba(0,0,0,.45); }}
-  .ax-tabbar a {{ display:flex; flex-direction:column; align-items:center; gap:2px; padding:8px 0; border-radius:22px;
+    border-radius:var(--r-full); padding:6px; box-shadow:0 12px 32px rgba(0,0,0,.45); }}
+  .ax-tabbar a {{ display:flex; flex-direction:column; align-items:center; gap:2px; padding:8px 0; border-radius:var(--r-full);
     color:var(--muted); text-decoration:none; font:500 var(--t-body-sm) var(--body); min-height:44px; }}
   .ax-tabbar a.on {{ background:rgba(184,242,92,.14); color:var(--profit); }}
   .ax-tabbar svg {{ width:22px; height:22px; }}
@@ -296,14 +337,14 @@ def chip(text: str, colour: str = PROFIT) -> str:
 def card(title: str, body: str, right: str = "", note: str = "", cls: str = "", style: str = "") -> str:
     head = ""
     if title:
-        head = (f'<div class="ax-row" style="margin-bottom:var(--s-sm)"><div><div class="ax-h">{esc(title)}</div>'
+        head = (f'<div class="ax-row"><div><div class="ax-h">{esc(title)}</div>'
                 + (f'<div class="ax-note">{esc(note)}</div>' if note else "") + f"</div>{right}</div>")
-    return f'<div class="ax-card {cls}" style="{style}">{head}{body}</div>'
+    return f'<div class="ax-card {cls}" style="{style}">{head}<div class="ax-card-body">{body}</div></div>'
 
 
 def title_block(title: str, note: str = "", right: str = "") -> str:
     """The title row inside a Streamlit-held card."""
-    return (f'<div class="ax-row" style="margin-bottom:var(--s-xs)"><div><div class="ax-h">{esc(title)}</div>'
+    return (f'<div class="ax-row"><div><div class="ax-h">{esc(title)}</div>'
             + (f'<div class="ax-note">{esc(note)}</div>' if note else "") + f"</div>{right}</div>")
 
 
@@ -408,12 +449,16 @@ def positions_table(rows: Sequence[dict]) -> str:
 
 
 def position_card(r: dict, link: str = "") -> str:
-    """04 Trades: one open position as a card on its rail."""
-    levels = ""
-    if r["stop"] and r["target"]:
-        levels = (f'<div class="lv"><span style="color:{LOSS}">stop {r["stop"]:,.2f}</span>'
-                  f'<span style="color:{MUTED}">│ entry {r["avg_price"]:,.2f}</span>'
-                  f'<span style="color:{PROFIT}">target {r["target"]:,.2f}</span></div>')
+    """04 Trades: one open position as a card on its rail. Every card has the same rows, so
+    cards side by side line up (a core holding has no stop or target and says so)."""
+    def lv(label: str, value: str, colour: str) -> str:
+        return f'<span style="color:{colour}"><small>{label}</small>{value}</span>'
+
+    has = bool(r["stop"] and r["target"])
+    levels = ('<div class="lv">'
+              + lv("stop", f"{r['stop']:,.2f}" if has else "none", LOSS if has else MUTED)
+              + lv("entry", f"{r['avg_price']:,.2f}", TEXT)
+              + lv("target", f"{r['target']:,.2f}" if has else "long-term", PROFIT if has else MUTED) + "</div>")
     foot = f'<a class="ax-link" href="{esc(link)}" target="_self">X-ray ›</a>' if link else ""
     return (f'<div class="ax-poscard"><div class="ax-row"><div><div class="sym">{esc(r["symbol"])}</div>'
             f'<div class="sub">{r["quantity"]:,} @ {r["avg_price"]:,.2f} · {esc(r["part"])}</div></div>'
@@ -421,8 +466,7 @@ def position_card(r: dict, link: str = "") -> str:
             f'<div class="sub" style="color:{tone(r["pnl"])}">{inr(r["pnl"], sign=True)} '
             f'&nbsp;{pct(r["pnl_pct"])}</div></div></div>'
             f'{rail(r["stop"], r["avg_price"], r["ltp"], r["target"])}{levels}'
-            f'<div class="ax-row" style="margin-top:var(--s-xs)"><span class="sub">{esc(r["sub"])}</span>{foot}</div>'
-            f'</div>')
+            f'<div class="ax-row foot"><span class="sub">{esc(r["sub"])}</span>{foot}</div></div>')
 
 
 def band(label: str, pct_: float, text: str, colour: str = PROFIT) -> str:
@@ -510,9 +554,9 @@ def heatmap(days: Sequence[Tuple[str, Optional[float]]]) -> str:
 
 def engine_card(lines: List[str], healthy: bool) -> str:
     colour = PROFIT if healthy else LOSS
-    body = "".join(f'<div class="ax-mono" style="color:{MUTED};font-size:var(--t-body-sm);margin-top:var(--s-xxs)">'
+    body = "".join(f'<div class="ax-mono" style="color:{MUTED};font-size:var(--t-body-sm)">'
                    f'{esc(x)}</div>' for x in lines)
-    return (f'<div class="ax-card" style="background:{INK};padding:var(--s-md);border-radius:16px">'
+    return (f'<div class="ax-card" style="background:{INK};padding:var(--s-md)">'
             f'{chip("ENGINE HEALTHY" if healthy else "ENGINE STOPPED", colour)}{body}</div>')
 
 
@@ -539,3 +583,12 @@ def tabbar(active: str) -> str:
         f'{"aria-current=page" if key == active else ""}><svg viewBox="0 0 24 24" aria-hidden="true">{_ICONS[key]}'
         f'</svg>{label}</a>' for key, label, href in TABS)
     return f'<nav class="ax-tabbar" aria-label="Main">{links}</nav>'
+
+
+def grid(items: Sequence[str], four: bool = False) -> str:
+    """Cards in a wrapping grid: every card in a row gets the row's height."""
+    return f'<div class="ax-grid{" four" if four else ""}">{"".join(items)}</div>'
+
+
+def banner(text_html: str, alarm: bool = False) -> str:
+    return f'<div class="ax-banner{" alarm" if alarm else ""}">{text_html}</div>'
