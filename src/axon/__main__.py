@@ -10,6 +10,7 @@
   python -m axon history download|check  owned daily price history (data/history.sqlite3)
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
+  python -m axon monitor                 read-only Streamlit monitor on 127.0.0.1:8501
   python -m axon health                  exit 1 if the trading loop has stopped
   python -m axon status                  modes, money, brakes
   python -m axon cycle                   run one trading cycle now (testing)
@@ -86,6 +87,8 @@ def main(argv=None) -> int:
     sp = sub.add_parser("preflight")
     sp.add_argument("--offline", action="store_true", help="skip the Angel One connection checks")
     sub.add_parser("web")
+    sp = sub.add_parser("monitor", help="read-only Streamlit monitor on 127.0.0.1:8501")
+    sp.add_argument("--port", type=int, default=8501)
     sub.add_parser("health")
     sub.add_parser("status")
     sub.add_parser("cycle")
@@ -125,6 +128,8 @@ def main(argv=None) -> int:
 
         print(generate_password_hash(getpass.getpass("New dashboard password: ")))
         return 0
+    if args.cmd == "monitor":
+        return _monitor(args.port)
     if args.cmd == "web":
         from axon.web.app import main as web_main
 
@@ -222,6 +227,19 @@ def main(argv=None) -> int:
             print(f"payout of {d.payout:,.2f} recorded")
         return 0
     return 1
+
+
+def _monitor(port: int) -> int:
+    """Run the read-only Streamlit monitor, on this PC only."""
+    import subprocess
+
+    app = Path(__file__).resolve().parent / "web" / "monitor.py"
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.address=127.0.0.1",
+           f"--server.port={port}", "--server.headless=true", "--browser.gatherUsageStats=false",
+           "--global.developmentMode=false"]
+    logging.getLogger("axon").info("monitor on http://127.0.0.1:%d", port)
+    return subprocess.call(cmd, env=env)
 
 
 RUN_LOCK_PORT = 47811

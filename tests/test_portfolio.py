@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -119,3 +120,27 @@ def test_tax_nets_losses_within_each_financial_year(system):
     assert estimated_tax(led, "paper", rates) == pytest.approx(fy25 + fy26)
     per_trade_sum = sum(r["est_tax"] for r in led._q("SELECT est_tax FROM tax_events"))
     assert estimated_tax(led, "paper", rates) < per_trade_sum
+
+
+def test_held_prices_are_kept_as_history_for_the_monitor(system):
+    _buy(system.ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0))
+    system.ledger.update_marks({"AAA-EQ": 101.0, "ZZZ-EQ": 5.0}, book="paper", ts=at(10, 5))
+    system.ledger.update_marks({"AAA-EQ": 102.5}, book="paper", ts=at(10, 10))
+    hist = system.ledger.mark_history("paper")
+    assert [(h["symbol"], h["price"]) for h in hist] == [("AAA-EQ", 101.0), ("AAA-EQ", 102.5)], \
+        "only held stocks are kept"
+
+
+def test_monitor_page_renders_read_only(system, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    _buy(system.ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0), stop=95, target=110)
+    system.ledger.update_marks({"AAA-EQ": 104.0}, book="paper", ts=at(10, 5))
+    system.ledger.close()
+    monkeypatch.setenv("AXON_DB_PATH", str(system.settings.db_path))
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "src/axon/web/monitor.py"), default_timeout=60)
+    app.run()
+    assert not app.exception, app.exception
+    assert any("Axon monitor" in m.value for m in app.markdown)
+    assert [m.label for m in app.metric][:2] == ["Current value", "Invested now"]
+    assert not app.button, "no buttons: the monitor cannot trade or change modes"

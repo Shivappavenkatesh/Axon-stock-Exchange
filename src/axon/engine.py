@@ -106,6 +106,7 @@ class Engine:
         if not self.calendar.in_session(now):
             return CycleResult(now.isoformat(), "outside session")
         result = CycleResult(now.isoformat(), "ok")
+        self._mark_all_holdings(now)
         for part, mode in self.ledger.modes().items():
             if mode is Mode.OFF or part not in IMPLEMENTED_PARTS or part not in self.strategies:
                 continue
@@ -126,6 +127,27 @@ class Engine:
             for line in p.entries + p.exits:
                 log.info("  %s", line)
         return result
+
+    def _mark_all_holdings(self, now: datetime) -> None:
+        """Fresh prices for every open position, every cycle. Each part also prices what it
+        needs, but the core decides only once a day, so without this its holdings (60% of
+        the book) would keep their 10:00 prices, and the book value and the brakes with them."""
+        books = {}
+        for mode in self.ledger.modes().values():
+            if mode is not Mode.OFF:
+                books.setdefault(mode.book, mode)
+        for book, mode in books.items():
+            held = self.ledger.open_positions(book)
+            if not held:
+                continue
+            try:
+                quotes, _ = self._load(self.data_for_mode(mode), [self._instrument_for(p) for p in held], now,
+                                       required=False, book=book, intraday=False)
+            except Exception as exc:  # noqa: BLE001 - parts price their own holdings anyway
+                log.warning("could not refresh holding prices for %s: %s", book, exc)
+                continue
+            if quotes:
+                self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
 
     def _log_once_per_day(self, now: datetime, kind: str, message: str) -> None:
         if not any(e["ts"][:10] == now.date().isoformat() for e in self.ledger.events(kind)):
@@ -188,7 +210,7 @@ class Engine:
         view = MarketView(now=now, quotes=quotes, intraday=candles, daily=daily, decision=decision)
 
         # 3. marks and brakes
-        self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book)
+        self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
         brakes = self.risk.evaluate_brakes(book, now)
         res.brakes = brakes.describe()
         if brakes.level > 0:
@@ -338,7 +360,7 @@ class Engine:
                               f"No orders placed; it retries next cycle.", now, key=f"data:{book}:core:{now.date()}")
             return res
         quotes.update(c_quotes)
-        self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book)
+        self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
         self.risk.evaluate_brakes(book, now)  # snapshot only: brakes never act on the core
 
         # quarterly screen: record, then sell only after two failed quarters in a row

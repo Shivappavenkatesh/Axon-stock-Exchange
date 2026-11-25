@@ -526,3 +526,13 @@ def test_a_restart_does_not_refresh_liquidity_again(swing):
     swing.data.daily_candles = lambda inst, now, days: calls.append(inst.symbol) or []
     assert swing.engine.refresh_liquidity(Mode.PAPER, at(10, 30)) == len(SYMBOLS)
     assert calls == [], "today's figures are stored, so a restarted Axon goes straight to trading"
+
+
+def test_core_holdings_are_repriced_every_cycle_not_only_at_10(core):
+    core.engine.run_cycle(at(10, 0))
+    nifty = holdings(core)["NIFTYETF-EQ"]
+    assert nifty.last_price == pytest.approx(100.0, rel=0.01)
+    core.data.price_override["NIFTYETF-EQ"] = 90.0  # the market falls after the core's decision
+    core.engine.run_cycle(at(11, 0))
+    assert holdings(core)["NIFTYETF-EQ"].last_price == 90.0, "book value and brakes see the fall"
+    assert core.ledger.nav("paper") < 10_000_000 - 250_000

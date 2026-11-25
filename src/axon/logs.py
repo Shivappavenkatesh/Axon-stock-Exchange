@@ -20,7 +20,8 @@ from pathlib import Path
 
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 KEEP_DAYS = 90
-FILE_FOR = {"run": "axon-run.log", "web": "axon-web.log", "backtest": "axon-backtest.log",
+FILE_FOR = {"run": "axon-run.log", "web": "axon-web.log", "monitor": "axon-monitor.log",
+            "backtest": "axon-backtest.log",
             "history": "axon-backtest.log"}
 
 

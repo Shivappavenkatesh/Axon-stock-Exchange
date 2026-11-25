@@ -100,6 +100,10 @@ CREATE TABLE IF NOT EXISTS core_state (
     book TEXT PRIMARY KEY, crash_stage INTEGER NOT NULL DEFAULT 0, nifty_peak REAL NOT NULL DEFAULT 0,
     last_rebalance TEXT, updated_ts TEXT
 );
+CREATE TABLE IF NOT EXISTS marks (
+    ts TEXT NOT NULL, book TEXT NOT NULL, symbol TEXT NOT NULL, price REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_marks ON marks(book, symbol, ts);
 CREATE TABLE IF NOT EXISTS benchmark (
     day TEXT PRIMARY KEY, close REAL NOT NULL
 );
@@ -368,14 +372,28 @@ class Ledger:
             conn.execute("UPDATE books SET cash=cash-?, updated_ts=? WHERE book=?",
                          (quantity * price + costs, _iso(ts), r["book"]))
 
-    def update_marks(self, prices: Dict[str, float], book: Optional[str] = None) -> None:
+    def update_marks(self, prices: Dict[str, float], book: Optional[str] = None,
+                     ts: Optional[datetime] = None) -> None:
+        """Latest price for open positions; with `ts`, also kept as price history for
+        held stocks (the monitoring dashboard charts it)."""
         with self.tx() as conn:
             for symbol, price in prices.items():
                 if book:
-                    conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=? AND book=?",
-                                 (price, symbol, book))
+                    cur = conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=? AND book=?",
+                                       (price, symbol, book))
                 else:
-                    conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=?", (price, symbol))
+                    cur = conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=?",
+                                       (price, symbol))
+                if ts is not None and book and cur.rowcount:
+                    conn.execute("INSERT INTO marks(ts, book, symbol, price) VALUES (?,?,?,?)",
+                                 (_iso(ts), book, symbol, price))
+
+    def mark_history(self, book: str, since: Optional[datetime] = None) -> List[dict]:
+        sql, args = "SELECT ts, symbol, price FROM marks WHERE book=?", [book]
+        if since:
+            sql += " AND ts>=?"
+            args.append(_iso(since))
+        return [dict(r) for r in self._q(sql + " ORDER BY ts", tuple(args))]
 
     def update_position_meta(self, position_id: int, **changes) -> None:
         with self.tx() as conn:

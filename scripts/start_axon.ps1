@@ -7,7 +7,8 @@
 # What it does:
 #   1. Preflight, retried every 2 minutes for up to 30 minutes (a brief Angel One outage
 #      must not cost the day). If it still fails, a Telegram alert says why.
-#   2. Starts the dashboard if a dashboard login is set and it is not already running.
+#   2. Starts the dashboard if a dashboard login is set, and the read-only Streamlit
+#      monitor (http://127.0.0.1:8501), unless they are already running.
 #   3. Runs the trading scheduler for the day. It exits by itself after 15:50, or at once
 #      on weekends and NSE holidays, so the PC can sleep at night.
 #   4. Restarts the scheduler after a crash (with a Telegram alert), but never after the
@@ -66,6 +67,14 @@ $webUp = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction Silentl
 if (-not $NoWeb -and $hasLogin -and -not $webUp) {
     Start-Process -WindowStyle Hidden -FilePath "python" -ArgumentList "-m", "axon", "web" -WorkingDirectory $repo
     Write-Log "dashboard started: http://127.0.0.1:8080"
+}
+
+# the read-only Streamlit monitor (http://127.0.0.1:8501), if not already running
+$monUp = Get-NetTCPConnection -LocalPort 8501 -State Listen -ErrorAction SilentlyContinue
+if (-not $NoWeb -and -not $monUp) {
+    $monLog = Join-Path $repo "logs\axon-monitor.out.log"
+    Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/c", "python -m axon monitor >> `"$monLog`" 2>&1" -WorkingDirectory $repo
+    Write-Log "monitor started: http://127.0.0.1:8501"
 }
 
 # 3-4. the trading day, restarted after a crash
