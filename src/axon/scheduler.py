@@ -26,7 +26,8 @@ from axon.risk import RiskEngine
 log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
-STOP_AT = time(15, 50)  # the day's work is done after the 15:35 post-close step
+STOP_AT = time(15, 50)
+PAUSE_ALERT_SECONDS = 180  # ticks are 20 s apart; a longer gap means the process was frozen  # the day's work is done after the 15:35 post-close step
 BRIEF_AT = time(9, 0)
 POST_CLOSE_AT = time(15, 35)
 
@@ -169,9 +170,17 @@ class Scheduler:
 
         log.info("Axon scheduler started")
         keep_awake()  # Windows would otherwise sleep after a few idle minutes and stop trading
+        last: Optional[datetime] = None
         try:
             while True:
                 now = self.clock()
+                if last is not None and (now - last).total_seconds() > PAUSE_ALERT_SECONDS:
+                    gap = (now - last).total_seconds() / 60
+                    log.warning("Axon was paused for %.0f minutes (PC asleep or in standby)", gap)
+                    if self.axon.calendar.in_session(now) or self.axon.calendar.in_session(last):
+                        self.axon.alerter.send(f"Axon was paused for {gap:.0f} minutes ({last:%H:%M} to {now:%H:%M}): "
+                                               f"the PC was asleep or in standby. Trading resumes now.", now)
+                last = now
                 try:
                     self.tick(now)
                 except Exception as exc:  # noqa: BLE001 - keep the loop alive; health check watches it

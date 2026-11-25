@@ -275,3 +275,12 @@ def test_closed_weekday_sends_one_telegram_line(system):
     assert len(notes) == 1 and "market closed" in notes[0] and "Next trading day Wed 25 Nov" in notes[0]
     Scheduler(system, clock=lambda: t, sleep=lambda s: None).run_day()
     assert len([m for m in system.sent if m.startswith("Axon checked in")]) == 1, "once a day only"
+
+
+def test_a_pause_in_market_hours_is_reported(system):
+    from axon.scheduler import Scheduler
+
+    times = iter([at(10, 40), at(10, 40, ) + timedelta(seconds=20), at(11, 6), at(15, 50)])
+    sched = Scheduler(system, clock=lambda: next(times), sleep=lambda s: None)
+    assert sched.run_day() == "done"
+    assert any("Axon was paused for 26 minutes" in m for m in system.sent)
