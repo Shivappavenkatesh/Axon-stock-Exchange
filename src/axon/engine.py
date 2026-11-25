@@ -146,7 +146,9 @@ class Engine:
         self.ledger.beat("cycle", now, ", ".join(f"{p.part}:{p.status}" for p in result.parts))
         # one line per cycle for the monitor's live cycle feed
         self.ledger.log_event(now, "cycle", json.dumps({p.part: {"status": p.status, "entries": len(p.entries),
-                                                                 "exits": len(p.exits)} for p in result.parts}))
+                                                                 "exits": len(p.exits), "filter": p.market_filter,
+                                                                 "skipped": p.skipped[:5]}
+                                                        for p in result.parts}))
         for p in result.parts:
             log.info("cycle %s %s/%s: %s; entries %d, exits %d%s", now.strftime("%H:%M"), p.part, p.mode, p.status,
                      len(p.entries), len(p.exits), f"; {p.market_filter}" if p.market_filter else "")

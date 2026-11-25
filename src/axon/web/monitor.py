@@ -1,4 +1,5 @@
-"""Axon monitor (Streamlit), styled on the "Axon — Experience Mockups" Figma artboards.
+"""Axon monitor (Streamlit): the shell. Design: "Axon — Experience Mockups" plus the spacing and
+heading foundation (see ui.py). Screens live in screens.py.
 
 Read-only by design: it reads the ledger that the trading loop writes (prices are refreshed
 by Axon every cycle), places no orders, changes no modes and opens no broker connection,
@@ -8,13 +9,18 @@ which only your own signed-in devices can use.
 
   python -m axon monitor        # http://127.0.0.1:8501
 
-Screens (one code path for web and phone; columns stack under 640 px):
-  Mission control   W1 on the web, 03 Pulse on a phone: book orb, value per unit with brake
-                    bands, today, positions on rails, live cycle feed, status strip
-  Trades            04 Trades: live positions on rails, today's timeline, history, price moves
-  Safety            06 Safety: kill switch state, brake ladder, intraday daily stop, checks
-  Reports           performance against the Nifty 50, allocation, orders, alerts
-Later (designed, not built yet): Trade replay (W2), Modes and the go-live gate, Income.
+Pages (URL)            web (sidebar)              phone (tab bar: Pulse · Trades · Safety · Reports · Me)
+  /                    W1 Mission control         03 Pulse
+  /brief               Morning brief              02 Morning brief
+  /wrap                Evening wrap               09 Evening wrap
+  /trades              Trades                     04 Trades (rails)
+  /replay?id=N         W2 Trade replay            05 Trade X-ray
+  /safety              Safety                     06 Safety
+  /modes               Modes                      07 Modes and the go-live gate
+  /alerts              Alerts                     08 Alerts inbox
+  /reports             Reports                    Reports hub
+  /income              Income                     10 Month-end income
+  /me                  Settings                   Me
 """
 
 from __future__ import annotations
@@ -30,37 +36,47 @@ if str(SRC) not in sys.path:
 
 from axon.clock import IST, now_ist  # noqa: E402
 from axon.config import load_settings  # noqa: E402
-from axon.web import ui, views  # noqa: E402
-from axon.web.screens import (REFRESH, STATIC, _calendar, _html, _ledger, mission_control,  # noqa: E402
-                              reports_screen, safety_screen, trades_screen)
+from axon.web import screens, ui, views  # noqa: E402
 
-st.set_page_config(page_title="Axon", page_icon=str(STATIC / "axon-mark.svg"), layout="wide",
+st.set_page_config(page_title="Axon", page_icon=str(screens.STATIC / "axon-mark.svg"), layout="wide",
                    initial_sidebar_state="auto")
 st.markdown(ui.CSS, unsafe_allow_html=True)
 
 
-# ---------------------------------------------------------------------- shell
 def _sidebar() -> None:
-    ledger, settings, cal, now = _ledger(), load_settings(), _calendar(), now_ist()
+    ledger, settings, cal, now = screens._ledger(), load_settings(), screens._calendar(), now_ist()
     with st.sidebar:
         eng = views.engine(ledger, cal, now, settings.cycle_minutes)
         lines = [f"Heartbeat {eng['alive'].astimezone(IST):%H:%M:%S}" if eng["alive"] else "No heartbeat yet",
                  f"Last cycle {eng['cycle'].astimezone(IST):%d %b %H:%M}" if eng["cycle"] else "No cycle yet",
                  "LIVE blocked · paper only" if not settings.static_ip else f"Static IP {settings.static_ip}",
-                 f"Updated {now:%H:%M:%S} · every {REFRESH}"]
-        _html(ui.engine_card(lines, eng["running"]))
+                 f"Updated {now:%H:%M:%S}"]
+        st.markdown(ui.engine_card(lines, eng["running"]), unsafe_allow_html=True)
         st.selectbox("Book", ["paper", "live", "test"], key="book",
                      index=["paper", "live", "test"].index(views.active_book(ledger)))
-        st.caption("Axon monitor · read-only. Orders come only from Axon's rules; the kill switch is /kill "
-                   "in Telegram.")
 
 
-st.logo(str(STATIC / "axon-mark.svg"), size="large")
+st.logo(str(screens.STATIC / "axon-mark.svg"), size="large")
 _sidebar()
-page = st.navigation([
-    st.Page(mission_control, title="Mission control", icon=":material/monitor_heart:", default=True),
-    st.Page(trades_screen, title="Trades", icon=":material/view_list:", url_path="trades"),
-    st.Page(safety_screen, title="Safety", icon=":material/shield:", url_path="safety"),
-    st.Page(reports_screen, title="Reports", icon=":material/description:", url_path="reports"),
-])
+page = st.navigation({
+    "Today": [
+        st.Page(screens.mission_control, title="Mission control", icon=":material/monitor_heart:", default=True),
+        st.Page(screens.brief_screen, title="Morning brief", icon=":material/wb_sunny:", url_path="brief"),
+        st.Page(screens.wrap_screen, title="Evening wrap", icon=":material/bedtime:", url_path="wrap"),
+    ],
+    "Trading": [
+        st.Page(screens.trades_screen, title="Trades", icon=":material/view_list:", url_path="trades"),
+        st.Page(screens.replay_screen, title="Trade replay", icon=":material/play_arrow:", url_path="replay"),
+    ],
+    "Safety": [
+        st.Page(screens.safety_screen, title="Safety", icon=":material/shield:", url_path="safety"),
+        st.Page(screens.modes_screen, title="Modes", icon=":material/tune:", url_path="modes"),
+        st.Page(screens.alerts_screen, title="Alerts", icon=":material/notifications:", url_path="alerts"),
+    ],
+    "Money": [
+        st.Page(screens.reports_screen, title="Reports", icon=":material/description:", url_path="reports"),
+        st.Page(screens.income_screen, title="Income", icon=":material/payments:", url_path="income"),
+        st.Page(screens.me_screen, title="Settings", icon=":material/settings:", url_path="me"),
+    ],
+})
 page.run()

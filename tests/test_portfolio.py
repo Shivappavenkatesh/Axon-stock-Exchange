@@ -146,8 +146,12 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
     assert "Mission control" in text and "Open positions" in text and ">AAA<" in text
     assert "Kill switch off" in text, "kill switch state is shown, not a button"
     assert not app.button, "no buttons: the monitor cannot trade or change modes"
+    assert "ax-tabbar" in text and 'href="/trades"' in text, "phone tab bar"
     for screen, marker in [("trades_screen", "Trades"), ("safety_screen", "Brake ladder"),
-                           ("reports_screen", "Reports")]:
+                           ("reports_screen", "Reports"), ("brief_screen", "Pre-flight"),
+                           ("wrap_screen", "Evening wrap"), ("replay_screen", "Receipt"),
+                           ("modes_screen", "Going live"), ("alerts_screen", "Alerts"),
+                           ("income_screen", "The rule"), ("me_screen", "Rules in force")]:
         app = AppTest.from_function(_render_screen, args=(screen,), default_timeout=60)
         app.run()
         assert not app.exception, (screen, app.exception)
@@ -179,6 +183,40 @@ def test_monitor_views_feed_today_and_safety(system):
     assert [r[3] for r in sf["rungs"]].count(True) == 1, "one 'you are here' rung"
     eng = views.engine(system.ledger, system.calendar, now)
     assert eng["number"] == 11 and eng["market"] == "market open"
+
+
+def test_monitor_views_for_the_phone_journey(system):
+    from axon.web import views
+
+    s = system.settings
+    pid = _buy(system.ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0), stop=95, target=110)
+    system.ledger.close_position(pid, ts=at(11, 0), price=110.0, costs=10.0, reason="target hit")
+    system.ledger.record_alert(at(11, 0), "SELL 10 AAA-EQ @ 110.00 (swing, paper): target hit")
+    system.ledger.record_alert(at(11, 5), "Brake (paper): -8% halve risk")
+    now = at(12, 0)
+    b = views.brief(system.ledger, s, system.calendar, "paper", now)
+    assert b["verdict"] in ("Green light.", "Amber: check the items marked !")
+    states = {p["time"]: p["state"] for p in b["plan"]}
+    assert states["09:15"] == "done" and states["15:15"] == "next" or states["15:15"] in ("next", "later")
+    x = views.xray(system.ledger, pid)
+    assert x["symbol"] == "AAA" and not x["open"] and x["exit_reason"] == "target hit"
+    assert [i["id"] for i in views.trade_list(system.ledger, "paper", now)] == [pid]
+    gate = {g["part"]: g for g in views.modes_gate(system.ledger, s, now)}
+    assert not gate["intraday"]["ready"] and any("Pass test" in c[1] for c in gate["intraday"]["checks"])
+    kinds = [a["kind"] for a in views.alerts(system.ledger)]
+    assert "Trades" in kinds and "Safety" in kinds
+    assert [a["kind"] for a in views.alerts(system.ledger, "Safety")] == ["Safety"]
+    inc = views.income(system.ledger, s, "paper", now)
+    assert inc["net"] == pytest.approx(100 - 10 - 10 - x["tax"], abs=0.01) and len(inc["grid"]) >= 30
+
+
+def test_foundation_tokens_switch_to_the_mobile_scale():
+    from axon.web import ui
+
+    assert ui.SPACE_DESKTOP["xl"] == 24 and ui.SPACE_MOBILE["xl"] == 16
+    assert ui.TYPE_DESKTOP["h1"] == 48 and ui.TYPE_MOBILE["h1"] == 32 and ui.TYPE_MOBILE["body"] == 16
+    assert "--s-xl:24px" in ui.CSS and "--s-xl:16px" in ui.CSS and "max-width:640px" in ui.CSS
+    assert "11px" not in ui.CSS and "10.5px" not in ui.CSS, "no text under body-sm"
 
 
 def test_indian_number_format():

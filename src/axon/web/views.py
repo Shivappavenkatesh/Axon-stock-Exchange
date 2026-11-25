@@ -209,3 +209,240 @@ def safety(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict
         "day_used_pct": round(-loss / limit * 100, 1) if limit else 0.0,
         "halted": ledger.is_halted(book, Part.INTRADAY, day),
     }
+
+
+# ---------------------------------------------------------------------- 02 morning brief
+def _last_cycle(ledger: Ledger) -> Optional[dict]:
+    rows = ledger._q("SELECT ts, detail FROM events WHERE kind='cycle' ORDER BY id DESC LIMIT 1")
+    if not rows:
+        return None
+    try:
+        return {"ts": rows[0]["ts"], "parts": json.loads(rows[0]["detail"])}
+    except ValueError:
+        return None
+
+
+def day_plan(ledger: Ledger, settings: Settings, calendar: TradingCalendar, book: str, now: datetime) -> List[dict]:
+    """Today's schedule and where the day is: done, now, next, later."""
+    day = now.astimezone(IST).date()
+    trading = calendar.is_trading_day(day)
+
+    def decided(part: Part) -> bool:
+        last = ledger.last_beat(f"decision:{part.value}:{book}")
+        return bool(last and last.astimezone(IST).date() == day)
+
+    i = settings.intraday
+    steps = [
+        ("08:30", "Axon starts and checks Angel One and the data", None),
+        ("09:15", "Market opens; a cycle every 5 minutes", None),
+        (i.entry_start, "Intraday entries open (VWAP rules)", None),
+        ("10:00", "Core decision: invest, hold or rebalance", Part.CORE),
+        (i.entry_end, "Intraday entries close", None),
+        (i.forced_exit, "Every intraday position is closed", None),
+        ("15:15", "Swing decision on the near-close price", Part.SWING),
+        ("15:30", "Market closes", None),
+        ("15:35", "Daily report, Nifty close, broker logout", None),
+    ]
+    t = now.astimezone(IST).strftime("%H:%M")
+    out, next_marked = [], False
+    for at, text, part in steps:
+        if not trading:
+            state = "closed"
+        elif part is not None and decided(part):
+            state = "done"
+        elif at <= t and part is None:
+            state = "done"
+        elif at <= t:
+            state = "pending"  # a decision whose time has come but is not recorded yet
+        elif not next_marked:
+            state, next_marked = "next", True
+        else:
+            state = "later"
+        out.append({"time": at, "text": text, "state": state})
+    return out
+
+
+def brief(ledger: Ledger, settings: Settings, calendar: TradingCalendar, book: str, now: datetime) -> dict:
+    eng = engine(ledger, calendar, now, settings.cycle_minutes)
+    sf = safety(ledger, settings, book, now)
+    day = now.astimezone(IST).date()
+    trading = calendar.is_trading_day(day)
+    last = _last_cycle(ledger)
+    filters = {k: v.get("filter") for k, v in (last or {}).get("parts", {}).items() if v.get("filter")}
+    kill = bool(sf["kill"].get("active"))
+    clock_now = now.astimezone(IST).time()
+    early, done = clock_now < time(8, 30), clock_now >= time(15, 50)  # Axon runs 08:30 to 15:50
+    checks = [
+        (trading, "Market day", "open today" if trading else (calendar.closed_reason(day) or "closed")),
+        (eng["running"] or not trading or early or done, "Axon running",
+         "running" if eng["running"] else "starts 08:30" if early else "finished for the day" if done
+         else "not running"),
+        (not kill, "Kill switch", "off" if not kill else "ON: no new entries"),
+        (sf["level"] == 0, "Brakes", "none" if sf["level"] == 0 else sf["brakes"]),
+        (not sf["halted"], "Intraday daily stop", "not hit" if not sf["halted"] else "hit today"),
+        (calendar.has_year(day.year + 1) or day.month < 12, f"NSE holidays {day.year + 1}",
+         "loaded" if calendar.has_year(day.year + 1) else "add in December"),
+    ]
+    ok = all(c[0] for c in checks)
+    verdict = ("Market closed today." if not trading else "Green light." if ok
+               else "Amber: check the items marked !")
+    return {"verdict": verdict, "green": ok and trading, "checks": checks, "filters": filters,
+            "plan": day_plan(ledger, settings, calendar, book, now), "modes": parts(ledger, settings, book, now)}
+
+
+# ---------------------------------------------------------------------- 09 evening wrap
+def wrap(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict:
+    from axon.report import build_daily_report, render_markdown
+
+    day = now.astimezone(IST).date()
+    s = summary(ledger, book, now)
+    t = today(ledger, settings, book, now)
+    nifty = ledger.benchmark_series()
+    days = sorted(nifty)
+    nifty_day = None
+    if len(days) >= 2 and days[-1] == day.isoformat():
+        nifty_day = (nifty[days[-1]] / nifty[days[-2]] - 1) * 100
+    held = holdings(ledger, book, now)
+    movers = sorted(held, key=lambda h: h["pnl_pct"] or 0)
+    report = build_daily_report(ledger, day, settings.monthly_income)
+    fills = [o for o in ledger.orders(book, day=day) if o["status"] == "FILLED"]
+    return {
+        "day": day, "day_pnl": s["today_pnl"], "day_pct": s["today_pct"], "value": s["value"],
+        "realised": t["realised"], "closed": t["closed"], "open_pnl": t["open_pnl"],
+        "costs_actual": t["costs_actual"], "costs_expected": t["costs_expected"], "fills": fills,
+        "nifty_day_pct": nifty_day, "best": movers[-1] if movers else None, "worst": movers[0] if movers else None,
+        "markdown": render_markdown(report), "probation": probation(ledger, book),
+    }
+
+
+# ---------------------------------------------------------------------- 05 trade X-ray / W2 replay
+def trade_list(ledger: Ledger, book: str, now: datetime, limit: int = 40) -> List[dict]:
+    """Open positions first, then closed ones, newest first."""
+    out = []
+    for h in holdings(ledger, book, now):
+        out.append({"id": h["id"], "label": f"{h['symbol']} · {h['part']} · open", "symbol": h["symbol"],
+                    "pnl": h["pnl"], "open": True})
+    for c in reversed(ledger.closed_positions(book)):
+        if len(out) >= limit:
+            break
+        out.append({"id": c["id"], "label": f"{c['symbol'].replace('-EQ', '')} · {c['part']} · closed "
+                                            f"{(c['exit_ts'] or '')[8:10]}/{(c['exit_ts'] or '')[5:7]}",
+                    "symbol": c["symbol"].replace("-EQ", ""), "pnl": c["realized_pnl"] or 0.0, "open": False})
+    return out
+
+
+def xray(ledger: Ledger, position_id: int) -> Optional[dict]:
+    rows = ledger._q("SELECT * FROM positions WHERE id=?", (position_id,))
+    if not rows:
+        return None
+    p = dict(rows[0])
+    meta = json.loads(p.get("meta") or "{}")
+    orders_ = [dict(o) for o in ledger._q("SELECT * FROM orders WHERE position_id=? ORDER BY ts", (position_id,))]
+    is_open = p["status"] == "open"
+    qty = meta.get("original_quantity") or p["quantity"]
+    last = p.get("last_price") or p["entry_price"]
+    filled = [o for o in orders_ if o["status"] == "FILLED"]
+    costs_exp = sum(o["expected_cost"] or 0.0 for o in filled)
+    costs_act = sum(o["actual_cost"] or 0.0 for o in filled)
+    if is_open:
+        gross = (last - p["entry_price"]) * p["quantity"] + float(p.get("realized_partial") or 0)
+        net = gross - costs_act
+    else:
+        net = p["realized_pnl"] or 0.0
+        gross = net + costs_act
+    tax = ledger.tax_for_position(position_id)
+    since = datetime.fromisoformat(p["entry_ts"]) - timedelta(hours=1)
+    marks = [m for m in ledger.mark_history(p["book"], since=since) if m["symbol"] == p["symbol"]]
+    receipt_rows = [(f"{o['side'].title()} {o['filled_quantity'] or o['quantity']:,} @ "
+                     f"{(o['fill_price'] or o['reference_price'] or 0):,.2f}",
+                     f"{o['expected_cost'] or 0:,.2f}", f"{o['actual_cost'] or 0:,.2f}") for o in filled]
+    return {
+        "id": position_id, "symbol": p["symbol"].replace("-EQ", ""), "part": p["part"], "book": p["book"],
+        "open": is_open, "quantity": qty, "entry_price": p["entry_price"], "entry_ts": p["entry_ts"],
+        "exit_price": p["exit_price"], "exit_ts": p["exit_ts"], "exit_reason": p["exit_reason"] or "",
+        "stop": p["stop"], "target": p["target"], "last": last, "why": meta.get("reason", ""),
+        "sector": meta.get("sector", ""), "gross": round(gross, 2), "costs_expected": round(costs_exp, 2),
+        "costs_actual": round(costs_act, 2), "tax": round(tax, 2), "net": round(net, 2),
+        "kept": round(net - tax, 2), "receipt": receipt_rows, "marks": marks,
+    }
+
+
+# ---------------------------------------------------------------------- 07 modes and the go-live gate
+def modes_gate(ledger: Ledger, settings: Settings, now: datetime) -> List[dict]:
+    out = []
+    modes = ledger.modes()
+    brakes = RiskEngine(settings, ledger).current_brakes("paper")
+    kill = bool(ledger.kill_switch().get("active"))
+    for part in Part:
+        first = ledger.first_activity("paper", part)
+        days = (now.date() - first.astimezone(IST).date()).days if first else 0
+        checks = [(days >= settings.paper_run_days, f"{settings.paper_run_days} days on paper",
+                   f"{days} of {settings.paper_run_days}")]
+        if part is not Part.CORE:
+            t = pass_test(ledger, part, "paper")
+            checks.append((t.passed, "Pass test: profit after costs and tax", f"{t.trades} of {t.required} trades"))
+        checks += [(bool(settings.static_ip), "Static IP registered with Angel One",
+                    "set" if settings.static_ip else "not set"),
+                   (bool(settings.algo_id), "Algo ID on every order", "set" if settings.algo_id else "not set"),
+                   (not kill, "Kill switch off", "off" if not kill else "ON"),
+                   (brakes.level == 0, "No brake on the paper book", "clear" if brakes.level == 0 else "brake on")]
+        out.append({"part": part.value, "mode": modes[part].value.upper(), "target_pct": settings.capital_split[part],
+                    "checks": checks, "ready": all(c[0] for c in checks), "days": days})
+    return out
+
+
+# ---------------------------------------------------------------------- 08 alerts inbox
+ALERT_KINDS = {"Trades": ("buy ", "sell ", "target hit", "stop-loss", "trail"),
+               "Safety": ("brake", "kill", "halt", "loss limit", "daily stop", "paused", "stopped for the day"),
+               "System": ()}
+
+
+def alert_kind(message: str) -> str:
+    m = message.lower()
+    for kind, words in ALERT_KINDS.items():
+        if any(m.startswith(w) or f" {w}" in m for w in words):
+            return kind
+    return "System"
+
+
+def alerts(ledger: Ledger, kind: str = "All", limit: int = 100) -> List[dict]:
+    colour = {"Trades": ui.PROFIT, "Safety": ui.LOSS, "System": ui.CORE}
+    out = []
+    for a in ledger.alerts(limit):
+        k = alert_kind(a["message"])
+        if kind != "All" and k != kind:
+            continue
+        ts = a["ts"]
+        msg = a["message"]
+        out.append({"ts": ts, "time": f"{ts[8:10]}/{ts[5:7]} {ts[11:16]}", "title": msg[:90],
+                    "sub": (msg[90:] + " · " if len(msg) > 90 else "") + k, "colour": colour[k], "kind": k})
+    return out
+
+
+# ---------------------------------------------------------------------- 10 month-end income
+def income(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict:
+    import calendar as _cal
+
+    from axon.income import month_end_income, savings_line
+    from axon.ledger import START_NAV_PER_UNIT
+
+    month = now.strftime("%Y-%m")
+    dec = month_end_income(ledger, book, month)
+    rows = ledger._q("SELECT substr(ts,1,10) AS d, nav_per_unit AS v, MAX(ts) FROM nav_history WHERE book=? "
+                     "GROUP BY substr(ts,1,10) ORDER BY d", (book,))
+    prev, by_day = START_NAV_PER_UNIT, {}
+    for r in rows:
+        v = float(r["v"])
+        if r["d"].startswith(month):
+            by_day[int(r["d"][8:10])] = (v / prev - 1) * 100
+        prev = v
+    lead = datetime(now.year, now.month, 1).weekday()  # Monday first
+    n = _cal.monthrange(now.year, now.month)[1]
+    grid = [("", None)] * lead + [(str(i), by_day.get(i)) for i in range(1, n + 1)]
+    payouts = ledger._q("SELECT ts, amount, note FROM cash_flows WHERE book=? AND kind='payout' ORDER BY ts DESC",
+                        (book,))
+    return {"month": month, "month_name": now.strftime("%B %Y"), "net": round(dec.net_profit, 2),
+            "payout": dec.payout, "reinvest": dec.reinvest, "reason": dec.reason,
+            "savings": savings_line(ledger, settings.monthly_income, month), "grid": grid,
+            "trading_days": len(by_day), "up_days": sum(1 for v in by_day.values() if v > 0),
+            "payouts": [dict(p) for p in payouts]}
