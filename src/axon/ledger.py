@@ -547,11 +547,16 @@ class Ledger:
         with self.tx() as conn:
             conn.execute("INSERT INTO events(ts, kind, detail) VALUES (?,?,?)", (_iso(ts), kind, detail))
 
-    def events(self, kind: Optional[str] = None) -> List[dict]:
-        sql, args = "SELECT * FROM events", ()
+    def events(self, kind: Optional[str] = None, since: Optional[datetime] = None) -> List[dict]:
+        where, args = [], []
         if kind:
-            sql, args = sql + " WHERE kind=?", (kind,)
-        return [dict(r) for r in self._q(sql + " ORDER BY id", args)]
+            where.append("kind=?")
+            args.append(kind)
+        if since:
+            where.append("ts>=?")
+            args.append(_iso(since))
+        sql = "SELECT * FROM events" + (" WHERE " + " AND ".join(where) if where else "")
+        return [dict(r) for r in self._q(sql + " ORDER BY id", tuple(args))]
 
     # ------------------------------------------------------------------ savings and activity
     def deposits(self, book: str, month: str) -> float:

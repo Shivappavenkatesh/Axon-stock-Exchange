@@ -138,9 +138,51 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
     system.ledger.update_marks({"AAA-EQ": 104.0}, book="paper", ts=at(10, 5))
     system.ledger.close()
     monkeypatch.setenv("AXON_DB_PATH", str(system.settings.db_path))
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "src/axon/web/monitor.py"), default_timeout=60)
+    path = Path(__file__).resolve().parents[1] / "src/axon/web/monitor.py"
+    app = AppTest.from_file(str(path), default_timeout=60)
     app.run()
     assert not app.exception, app.exception
-    assert any("Axon monitor" in m.value for m in app.markdown)
-    assert [m.label for m in app.metric][:2] == ["Current value", "Invested now"]
+    text = " ".join(m.value for m in app.markdown)
+    assert "Mission control" in text and "Open positions" in text and ">AAA<" in text
+    assert "Kill switch off" in text, "kill switch state is shown, not a button"
     assert not app.button, "no buttons: the monitor cannot trade or change modes"
+    for screen, marker in [("trades_screen", "Trades"), ("safety_screen", "Brake ladder"),
+                           ("reports_screen", "Reports")]:
+        app = AppTest.from_function(_render_screen, args=(screen,), default_timeout=60)
+        app.run()
+        assert not app.exception, (screen, app.exception)
+        assert any(marker in m.value for m in app.markdown), screen
+        assert not app.button, screen
+
+
+def _render_screen(name):
+    from axon.web import screens
+
+    getattr(screens, name)()
+
+
+def test_monitor_views_feed_today_and_safety(system):
+    from axon.web import views
+
+    s = system.settings
+    _buy(system.ledger, "AAA-EQ", Part.INTRADAY, 10, 100.0, at(10, 0), stop=95, target=110)
+    system.ledger.update_marks({"AAA-EQ": 98.0}, book="paper", ts=at(10, 5))
+    system.ledger.log_event(at(10, 5), "cycle", '{"intraday": {"status": "ok", "entries": 1, "exits": 0}}')
+    system.ledger.log_event(at(10, 5), "cost_test", "BBB-EQ: round trip 700 > 20% of risk 1300")
+    now = at(10, 7)
+    t = views.today(system.ledger, s, "paper", now)
+    assert t["open_pnl"] == -20 and t["positions"] == 1
+    titles = [i["title"] for i in views.feed(system.ledger, "paper", now)]
+    assert "Cycle · all parts ok" in titles and "Skipped 1: cost test" in titles
+    sf = views.safety(system.ledger, s, "paper", now)
+    assert sf["day_loss"] == -20 and sf["day_limit"] == pytest.approx(10_000, rel=0.01)
+    assert [r[3] for r in sf["rungs"]].count(True) == 1, "one 'you are here' rung"
+    eng = views.engine(system.ledger, system.calendar, now)
+    assert eng["number"] == 11 and eng["market"] == "market open"
+
+
+def test_indian_number_format():
+    from axon.web.ui import inr, lakh
+
+    assert inr(1024860) == "₹10,24,860" and inr(-230) == "−₹230" and inr(612, sign=True) == "+₹612"
+    assert inr(99923110.6) == "₹9,99,23,111" and lakh(614916) == "₹6.15L" and lakh(1.2e7) == "₹1.20Cr"

@@ -17,6 +17,7 @@ Every fill is recorded as a position, with its costs and estimated tax.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -143,6 +144,9 @@ class Engine:
                                   key=f"error:{part.value}:{now:%Y-%m-%d %H}")
                 result.parts.append(PartResult(part.value, mode.value, status=f"error: {exc}"))
         self.ledger.beat("cycle", now, ", ".join(f"{p.part}:{p.status}" for p in result.parts))
+        # one line per cycle for the monitor's live cycle feed
+        self.ledger.log_event(now, "cycle", json.dumps({p.part: {"status": p.status, "entries": len(p.entries),
+                                                                 "exits": len(p.exits)} for p in result.parts}))
         for p in result.parts:
             log.info("cycle %s %s/%s: %s; entries %d, exits %d%s", now.strftime("%H:%M"), p.part, p.mode, p.status,
                      len(p.entries), len(p.exits), f"; {p.market_filter}" if p.market_filter else "")
