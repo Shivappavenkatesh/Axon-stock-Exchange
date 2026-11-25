@@ -153,9 +153,10 @@ class AngelOneClient:
 
     RETRY_PAUSES = (5.0, 30.0)
 
-    def _call(self, limiter: DataRateLimiter, fn):
-        """One throttled data call. A rate-limit refusal is retried after 5, then 30 seconds."""
-        pauses = list(self.RETRY_PAUSES)
+    def _call(self, limiter: DataRateLimiter, fn, patient: bool = True):
+        """One throttled data call. A rate-limit refusal is retried after 5, then 30 seconds,
+        unless `patient` is False (scanning candidates: a refused stock is just skipped)."""
+        pauses = list(self.RETRY_PAUSES) if patient else []
         while True:
             limiter.wait()
             try:
@@ -191,7 +192,8 @@ class AngelOneClient:
             return Quote(instrument.symbol, float(resp["data"]["ltp"]), now)
         raise AngelOneError(f"no quote for {instrument.symbol}: {resp}")
 
-    def get_candles(self, instrument: Instrument, interval: str, start: datetime, end: datetime) -> List[Candle]:
+    def get_candles(self, instrument: Instrument, interval: str, start: datetime, end: datetime,
+                    patient: bool = True) -> List[Candle]:
         params = {
             "exchange": instrument.exchange,
             "symboltoken": instrument.token,
@@ -200,7 +202,7 @@ class AngelOneClient:
             "todate": end.astimezone(IST).strftime("%Y-%m-%d %H:%M"),
         }
         api = self.api()
-        resp = self._call(self.candle_rate, lambda: api.getCandleData(params))
+        resp = self._call(self.candle_rate, lambda: api.getCandleData(params), patient)
         if not (isinstance(resp, dict) and resp.get("status")):
             raise AngelOneError(f"candles failed for {instrument.symbol}: {resp}")
         return parse_candles(resp.get("data") or [])

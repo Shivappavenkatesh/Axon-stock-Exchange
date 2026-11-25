@@ -19,7 +19,7 @@ from axon.report import build_daily_report, monthly_review
 from axon.strategies.core import (CoreAssets, Fundamentals, StockCandidate, class_drift, failed_twice,
                                   passes_screen, plan_core)
 from axon.strategies.swing_trend import SwingTrendStrategy
-from tests.conftest import CORE_ETFS, FUNDAMENTALS_HEADER, MONDAY, at
+from tests.conftest import CORE_ETFS, FUNDAMENTALS_HEADER, MONDAY, SYMBOLS, at
 
 WEDNESDAY = MONDAY + timedelta(days=2)  # Tuesday 24 Nov is a holiday
 
@@ -494,7 +494,11 @@ def test_daily_history_loaded_at_the_refresh_is_reused_at_the_decision(swing):
         return original(inst, now, days)
 
     swing.data.daily_candles = counting
+    from datetime import timedelta as _td
+
     from axon.models import Mode
+    with swing.ledger.tx() as conn:  # a normal first refresh of the day: only yesterday's figures stored
+        conn.execute("UPDATE adtv SET day=?", ((MONDAY.date() - _td(days=3)).isoformat(),))
     swing.engine.refresh_liquidity(Mode.PAPER, at(8, 45))
     fetched = len(calls)
     swing.engine.run_cycle(at(15, 15))
@@ -513,3 +517,12 @@ def test_research_settings_can_be_switched_individually(system):
     near = SwingTrendStrategy(SwingRules(near_high_pct=0.5), system.calendar)
     assert near.evaluate(inst, daily, price) is None, "the pullback put the price over 0.5% under its high"
     assert SwingTrendStrategy(SwingRules(near_high_pct=10), system.calendar).evaluate(inst, daily, price)
+
+
+def test_a_restart_does_not_refresh_liquidity_again(swing):
+    from axon.models import Mode
+
+    calls = []
+    swing.data.daily_candles = lambda inst, now, days: calls.append(inst.symbol) or []
+    assert swing.engine.refresh_liquidity(Mode.PAPER, at(10, 30)) == len(SYMBOLS)
+    assert calls == [], "today's figures are stored, so a restarted Axon goes straight to trading"

@@ -345,3 +345,44 @@ def test_f14_health_fails_when_the_loop_stops(system):
     assert not ok and "10 minutes" in msg
     system.ledger.beat("alive", now - timedelta(minutes=20))
     assert not check(system.ledger, system.calendar, now)[0]
+
+
+def test_f5_refused_candidates_are_skipped_without_retries_and_the_scan_stops(system):
+    """A broker that keeps refusing must not stall a cycle: candidates are skipped at once,
+    and after 3 refusals in a row the scan waits for the next cycle."""
+    from axon.market_data import DataUnavailable
+
+    calls = []
+    original = system.data.intraday_candles
+
+    def refusing(inst, now):
+        calls.append(inst.symbol)
+        if inst.symbol != "AAA-EQ":
+            raise DataUnavailable("Access denied because of exceeding access rate")
+        return original(inst, now)
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    system.data.intraday_candles = refusing
+    system.engine.universe = [i for i in system.engine.universe if i.symbol != "AAA-EQ"] + \
+        [i for i in system.engine.universe if i.symbol == "AAA-EQ"]
+    system.engine.run_cycle(at(10, 20))
+    assert len(calls) == 3, "scan stopped after 3 refusals in a row"
+    assert any(d["check_name"] == "scan" for d in system.ledger.data_checks(MONDAY.date()))
+
+
+def test_f5_each_scan_starts_where_the_last_stopped(system):
+    from axon.market_data import DataUnavailable
+
+    seen = []
+
+    def refusing(inst, now):
+        seen.append(inst.symbol)
+        raise DataUnavailable("exceeding access rate")
+
+    system.data.intraday_candles = refusing
+    system.engine.run_cycle(at(10, 20))
+    first = list(seen)
+    seen.clear()
+    system.engine.run_cycle(at(10, 25))
+    assert first and seen and seen[0] != first[0], "the second scan starts on a different stock"

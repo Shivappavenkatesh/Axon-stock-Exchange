@@ -42,6 +42,9 @@ from axon.universe import adtv_from_daily, eligible, tier_for
 
 log = logging.getLogger(__name__)
 
+REFRESH_GIVE_UP_AFTER = 5  # consecutive history refusals before the pre-open refresh stops
+SCAN_GIVE_UP_AFTER = 3     # consecutive refusals before a cycle stops scanning candidates
+
 
 @dataclass
 class PartResult:
@@ -91,6 +94,7 @@ class Engine:
         self.core_assets = core_assets if core_assets is not None else load_core_assets(settings.core_assets_file)
         self._sectors = {i.symbol: i.sector for i in self.universe}
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
+        self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -532,7 +536,24 @@ class Engine:
         quotes: Dict[str, Quote] = {}
         candles: Dict[str, list] = {}
         real = getattr(source, "is_real", True)
+        failed_in_a_row = 0
+        if hasattr(source, "patient"):
+            source.patient = required  # held positions retry; candidates are skipped when refused
+        scan = intraday and not required  # the 5-minute history scan is what Angel One refuses
+        if scan and instruments:
+            # start each scan where the last one stopped, so a broker refusing requests early in
+            # the list cannot hide the same stocks every cycle
+            k = self._scan_offset % len(instruments)
+            instruments = list(instruments[k:]) + list(instruments[:k])
+        scanned = 0
         for inst in instruments:
+            if scan and failed_in_a_row >= SCAN_GIVE_UP_AFTER:
+                self.ledger.record_data_check(now, book, "*", "scan", False,
+                                              f"scan stopped after {failed_in_a_row} refusals in a row")
+                log.warning("candidate scan stopped after %d refusals in a row; the rest wait for the next cycle",
+                            failed_in_a_row)
+                break
+            scanned += 1
             problem = None
             closed: list = []
             try:
@@ -546,7 +567,9 @@ class Engine:
                 if required:
                     raise
                 self.ledger.record_data_check(now, book, inst.symbol, "fetch", False, "unavailable")
+                failed_in_a_row += 1
                 continue
+            failed_in_a_row = 0
             if problem:
                 self.ledger.record_data_check(now, book, inst.symbol, "candles" if intraday else "quote", False,
                                               problem)
@@ -556,6 +579,10 @@ class Engine:
             quotes[inst.symbol] = quote
             if intraday:
                 candles[inst.symbol] = closed
+        if scan and scanned:
+            self._scan_offset += scanned
+        if hasattr(source, "patient"):
+            source.patient = True
         return quotes, candles
 
     def _daily(self, source: MarketData, inst: Instrument, now: datetime, days: int) -> List[Candle]:
@@ -576,13 +603,24 @@ class Engine:
                     days: int) -> Dict[str, List[Candle]]:
         out: Dict[str, List[Candle]] = {}
         real = getattr(source, "is_real", True)
-        for inst in instruments:
-            daily = self._daily(source, inst, now, days)
-            problem = self.guard.check_daily(daily, now, days) if real else (None if daily else "no daily candles")
-            if problem:
-                self.ledger.record_data_check(now, book, inst.symbol, "daily", False, problem)
-                continue
-            out[inst.symbol] = daily
+        failed_in_a_row = 0
+        if hasattr(source, "patient"):
+            source.patient = False  # history the 08:45 refresh did not cache: skip refused stocks
+        try:
+            for inst in instruments:
+                if failed_in_a_row >= REFRESH_GIVE_UP_AFTER:
+                    log.warning("daily history load stopped after %d refusals in a row", failed_in_a_row)
+                    break
+                daily = self._daily(source, inst, now, days)
+                failed_in_a_row = 0 if daily else failed_in_a_row + 1
+                problem = self.guard.check_daily(daily, now, days) if real else (None if daily else "no daily candles")
+                if problem:
+                    self.ledger.record_data_check(now, book, inst.symbol, "daily", False, problem)
+                    continue
+                out[inst.symbol] = daily
+        finally:
+            if hasattr(source, "patient"):
+                source.patient = True
         return out
 
     def _probe_exchange(self, source: MarketData, now: datetime) -> None:
@@ -760,9 +798,15 @@ class Engine:
         the 15:15 decision reads it from the day's cache."""
         source = self.data_for_mode(mode)
         swing_on = self.ledger.get_mode(Part.SWING) is mode and Part.SWING in self.strategies
+        done_today = sum(1 for i in self.universe if self.ledger.latest_adtv_day(i.symbol) == now.date())
+        if self.universe and done_today >= 0.8 * len(self.universe):
+            # a restart: today's liquidity is already stored; swing loads its history at 15:15
+            log.info("liquidity already refreshed today for %d stocks; skipping", done_today)
+            return done_today
         days = self.s.swing.daily_history_days if swing_on else 25
         done = 0
         seen = set()
+        failed_in_a_row = 0
         for inst in self.universe + list(self.core_assets.by_role().values()):
             if inst.symbol in seen or (getattr(source, "is_real", True) and not inst.token):
                 continue
@@ -770,7 +814,18 @@ class Engine:
             daily = self._daily(source, inst, now, days)
             if not daily:
                 self.ledger.record_data_check(now, mode.book, inst.symbol, "adtv", False, "daily candles unavailable")
+                failed_in_a_row += 1
+                if failed_in_a_row >= REFRESH_GIVE_UP_AFTER:
+                    # the broker is refusing history; keep the last good liquidity figures rather
+                    # than hold up the trading day (each refusal costs up to 35 s of retries)
+                    log.warning("liquidity refresh stopped after %d failures in a row; using the last "
+                                "stored figures", failed_in_a_row)
+                    self.alerter.send(f"Liquidity refresh stopped: Angel One refused {failed_in_a_row} price-history "
+                                      f"requests in a row. Trading continues on the last stored figures.", now,
+                                      key=f"refresh-stop:{now.date()}")
+                    break
                 continue
+            failed_in_a_row = 0
             value = adtv_from_daily(daily)
             if value is not None:
                 self.ledger.save_adtv(inst.symbol, now.date(), value)

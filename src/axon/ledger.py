@@ -593,6 +593,10 @@ class Ledger:
             conn.execute("INSERT OR REPLACE INTO adtv(symbol, day, value) VALUES (?,?,?)",
                          (symbol, day.isoformat(), value))
 
+    def latest_adtv_day(self, symbol: str) -> Optional[date]:
+        rows = self._q("SELECT MAX(day) AS d FROM adtv WHERE symbol=?", (symbol,))
+        return date.fromisoformat(rows[0]["d"]) if rows and rows[0]["d"] else None
+
     def latest_adtv(self, symbol: str) -> Optional[float]:
         rows = self._q("SELECT value FROM adtv WHERE symbol=? ORDER BY day DESC LIMIT 1", (symbol,))
         return float(rows[0]["value"]) if rows else None

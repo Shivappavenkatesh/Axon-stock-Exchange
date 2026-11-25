@@ -100,6 +100,7 @@ class BrokerMarketData:
 
     def __init__(self, client):
         self.client = client
+        self.patient = True  # the engine sets False while scanning candidates (no retries)
 
     def quote(self, instrument: Instrument, now: datetime) -> Quote:
         try:
@@ -113,13 +114,14 @@ class BrokerMarketData:
     def intraday_candles(self, instrument: Instrument, now: datetime) -> List[Candle]:
         try:
             return self.client.get_candles(instrument, "FIVE_MINUTE", now.replace(hour=9, minute=15, second=0,
-                                                                                  microsecond=0), now)
+                                                                                  microsecond=0), now, patient=self.patient)
         except Exception as exc:  # noqa: BLE001
             raise DataUnavailable(f"candles failed for {instrument.symbol}: {exc}") from exc
 
     def daily_candles(self, instrument: Instrument, now: datetime, days: int) -> List[Candle]:
         try:
-            return self.client.get_candles(instrument, "ONE_DAY", now - timedelta(days=int(days * 1.6) + 5), now)[-days:]
+            return self.client.get_candles(instrument, "ONE_DAY", now - timedelta(days=int(days * 1.6) + 5), now,
+                                           patient=self.patient)[-days:]
         except Exception as exc:  # noqa: BLE001
             raise DataUnavailable(f"daily candles failed for {instrument.symbol}: {exc}") from exc
 

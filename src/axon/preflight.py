@@ -100,7 +100,13 @@ def online_checks(axon, now: datetime) -> List[Check]:
             out.append(("PASS" if len(daily) >= 20 else "WARN", f"Daily candles {sample.symbol}",
                         f"{len(daily)} days"))
         except Exception as exc:  # noqa: BLE001
-            out.append(("FAIL", f"Daily candles {sample.symbol}", _clean(exc)))
+            text = _clean(exc)
+            # Angel One refuses some candle requests with a false rate-limit error; quotes
+            # still work and Axon retries and skips stocks during the day, so don't block it
+            limited = any(k in text.lower() for k in ("exceeding access rate", "too many requests", "ab1021"))
+            out.append(("WARN" if limited else "FAIL", f"Daily candles {sample.symbol}",
+                        ("Angel One rate-limited this request; Axon retries during the day. " if limited else "")
+                        + text))
     return out
 
 
