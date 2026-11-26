@@ -348,12 +348,12 @@ def test_f14_health_fails_when_the_loop_stops(system):
 
 
 def test_f5_a_broker_refusing_everything_stops_the_scan(system):
-    """A broker that keeps refusing must not stall a cycle: after 6 refusals in a row the
-    scan waits for the next cycle."""
-    from axon.engine import SCAN_GIVE_UP_AFTER
+    """A broker that keeps refusing must not stall a cycle: the scan pauses after every 3
+    refusals in a row and after 9 waits for the next cycle."""
+    from axon.engine import SCAN_GIVE_UP_AFTER, SCAN_PAUSE_AFTER, SCAN_PAUSE_SECONDS
     from axon.market_data import DataUnavailable
 
-    calls = []
+    calls, pauses = [], []
 
     def refusing(inst, now):
         calls.append(inst.symbol)
@@ -362,8 +362,13 @@ def test_f5_a_broker_refusing_everything_stops_the_scan(system):
     for sym in SYMBOLS:
         system.data.set_climb(sym)
     system.data.intraday_candles = refusing
+    system.engine._sleep = pauses.append
+    many = system.engine.candidates(Part.INTRADAY) * 3
+    system.engine.candidates = lambda part: many
     system.engine.run_cycle(at(10, 20))
-    assert len(calls) == SCAN_GIVE_UP_AFTER == 6, "scan stopped after 6 refusals in a row"
+    assert (SCAN_PAUSE_AFTER, SCAN_GIVE_UP_AFTER) == (3, 9)
+    assert len(calls) == SCAN_GIVE_UP_AFTER, "scan stopped after 9 refusals in a row"
+    assert pauses == [SCAN_PAUSE_SECONDS] * 2
     assert any(d["check_name"] == "scan" for d in system.ledger.data_checks(MONDAY.date()))
 
 

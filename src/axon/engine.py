@@ -46,13 +46,31 @@ from axon.universe import adtv_from_daily, eligible, tier_for
 log = logging.getLogger(__name__)
 
 REFRESH_GIVE_UP_AFTER = 5  # consecutive history refusals before the pre-open refresh stops
-# Angel One refuses about 1 in 4 candle requests at random, even well under its rate limits
-# (measured 25 Nov 2026: 10 of 40, never more than 2 in a row). So a refused candidate is tried
-# once more at the back of the queue, and the scan stops on a time budget, leaving the rest of
-# the 5-minute cycle free. Many refusals in a row mean the broker is refusing everything.
-SCAN_GIVE_UP_AFTER = 6     # consecutive refusals before a cycle stops scanning candidates
+# Angel One refuses candle requests well under its documented limits ("Access denied because of
+# exceeding access rate"). Off-hours (25 Nov 2026) about 1 in 4 at random; in market hours
+# (26 Nov 2026) in runs, sometimes after only 2 requests. So a refused candidate is tried once
+# more at the back of the queue, every few refusals in a row the scan pauses to let the broker's
+# window clear, and the scan stops on a time budget, leaving the rest of the 5-minute cycle free.
+# Held positions never wait on candles: their exits run on the quote (see IntradayVwapStrategy).
+SCAN_PAUSE_AFTER = 3       # refusals in a row before the scan pauses
+SCAN_PAUSE_SECONDS = 15.0  # length of that pause
+SCAN_GIVE_UP_AFTER = 9     # refusals in a row (after two pauses) before a cycle stops scanning
 SCAN_TRIES = 2             # attempts per candidate per cycle
 SCAN_BUDGET_SECONDS = 150  # time a cycle may spend fetching candidate candles
+# A buy squeezed by the sleeve's remaining room to under this share of its planned size is skipped:
+# a token position (26 Nov 2026: 1 HEROMOTOCO share) adds costs and a slot, not exposure.
+MIN_SHARE_OF_PLAN = 0.5
+
+
+def _refusal(exc: Exception) -> str:
+    """A short, readable reason for a failed data request."""
+    text = str(exc)
+    low = text.lower()
+    if "exceeding access rate" in low or "too many requests" in low or "ab1021" in low:
+        return "refused by Angel One (exceeding access rate)"
+    if "timed out" in low or "max retries" in low:
+        return "no answer from Angel One (timeout)"
+    return text[:160]
 # Intraday entries need the price above VWAP. One batch of quotes gives every stock's price and
 # the day's average traded price (the exchange's VWAP), so 5-minute candles - the requests Angel
 # One refuses - are fetched only for stocks at or near their VWAP. The margin keeps stocks whose
@@ -118,6 +136,7 @@ class Engine:
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
         self._monotonic = time.monotonic  # replaceable in tests
+        self._sleep = time.sleep
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -620,12 +639,27 @@ class Engine:
                 why = (f"{failed_in_a_row} refusals in a row" if failed_in_a_row >= SCAN_GIVE_UP_AFTER
                        else f"the {SCAN_BUDGET_SECONDS}-second budget")
                 left = len(queue) + 1
-                self.ledger.record_data_check(now, book, "*", "scan", False, f"scan stopped after {why}; {left} left")
-                log.warning("candidate scan stopped after %s; %d stocks wait for the next cycle", why, left)
+                stats = self._request_stats(source)
+                self.ledger.record_data_check(now, book, "*", "scan", False,
+                                              f"scan stopped after {why}; {left} left" + (f"; {stats}" if stats else ""))
+                log.warning("candidate scan stopped after %s; %d stocks wait for the next cycle (%s)", why, left,
+                            stats or "no request count")
                 break
             tries[inst.symbol] = tries.get(inst.symbol, 0) + 1
             if tries[inst.symbol] == 1:
                 scanned += 1
+            if required and intraday:
+                # a held position: the quote is required, its candles are not - stop, target and the
+                # forced exit run on the price, and the VWAP trail falls back to the quote's VWAP
+                quote = source.quote(inst, now)
+                if real and quote.ts and (now - quote.ts).total_seconds() > self.s.stale_after_seconds:
+                    self.ledger.record_data_check(now, book, inst.symbol, "quote", False, "stale quote")
+                    raise DataUnavailable(f"{inst.symbol}: stale quote")
+                quotes[inst.symbol] = quote
+                got = self._held_candles(source, inst, now, book, real)
+                if got is not None:
+                    candles[inst.symbol] = got
+                continue
             problem = None
             closed: list = []
             try:
@@ -635,14 +669,19 @@ class Engine:
                 quote = batch[inst.symbol] if batch is not None else source.quote(inst, now)
                 if real and quote.ts and (now - quote.ts).total_seconds() > self.s.stale_after_seconds:
                     problem = problem or "stale quote"
-            except DataUnavailable:
+            except DataUnavailable as exc:
                 if required:
                     raise
                 failed_in_a_row += 1
+                if scan and failed_in_a_row % SCAN_PAUSE_AFTER == 0 and failed_in_a_row < SCAN_GIVE_UP_AFTER:
+                    log.info("candidate scan: %d refusals in a row (%s); pausing %.0f s",
+                             failed_in_a_row, self._request_stats(source), SCAN_PAUSE_SECONDS)
+                    self._sleep(SCAN_PAUSE_SECONDS)
                 if scan and tries[inst.symbol] < SCAN_TRIES:
                     queue.append(inst)  # refusals are random: try once more at the end
                     continue
-                self.ledger.record_data_check(now, book, inst.symbol, "fetch", False, "unavailable")
+                self.ledger.record_data_check(now, book, inst.symbol, "fetch", False,
+                                              f"{_refusal(exc)}; {self._request_stats(source)}".rstrip("; "))
                 continue
             failed_in_a_row = 0
             if problem:
@@ -659,6 +698,34 @@ class Engine:
         if hasattr(source, "patient"):
             source.patient = True
         return quotes, candles
+
+    @staticmethod
+    def _request_stats(source: MarketData) -> str:
+        stats = getattr(source, "request_stats", None)
+        return stats() if callable(stats) else ""
+
+    def _held_candles(self, source: MarketData, inst: Instrument, now: datetime, book: str,
+                      real: bool) -> Optional[list]:
+        """A held position's closed candles, or None when the broker refuses them (no retries:
+        the exit check must not wait half a minute for history it can do without)."""
+        patient = getattr(source, "patient", None)
+        if patient is not None:
+            source.patient = False
+        try:
+            closed = closed_candles(source.intraday_candles(inst, now), now)
+            problem = self.guard.check_candles(closed, now) if real else None
+        except DataUnavailable as exc:
+            problem = _refusal(exc)
+        finally:
+            if patient is not None:
+                source.patient = patient
+        if problem is None:
+            return closed
+        stats = self._request_stats(source)
+        self.ledger.record_data_check(now, book, inst.symbol, "fetch", False,
+                                      f"held: {problem}; exits checked on the quote" + (f"; {stats}" if stats else ""))
+        log.warning("%s: candles unavailable (%s); exits checked on the quote", inst.symbol, problem)
+        return None
 
     def _batch_quotes(self, source: MarketData, instruments: Sequence[Instrument], now: datetime,
                       book: str) -> Optional[Dict[str, Quote]]:
@@ -777,6 +844,9 @@ class Engine:
         qty = min(qty, math.floor(room / signal.price)) if signal.price > 0 else 0
         if qty < 1:
             return f"skip {sym}: size rounds to zero ({size.limited_by})"
+        if qty < size.quantity * MIN_SHARE_OF_PLAN:
+            return (f"skip {sym}: {signal.part.value} money nearly all in use "
+                    f"(room for {qty} of {size.quantity} shares)")
         planned_risk = qty * (signal.price - signal.stop)
         costs = self._cost_model(book)
         product = OrderIntent(signal.part, mode, signal.instrument, Side.BUY, qty, signal.price).product

@@ -105,6 +105,10 @@ class BrokerMarketData:
         self.client = client
         self.patient = True  # the engine sets False while scanning candidates (no retries)
 
+    def request_stats(self) -> str:
+        stats = getattr(self.client, "history_stats", None)
+        return stats() if callable(stats) else ""
+
     def quotes(self, instruments: Sequence[Instrument], now: datetime) -> Dict[str, Quote]:
         """Many quotes in a few requests (retried when refused: there are only a few)."""
         try:

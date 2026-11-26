@@ -63,6 +63,7 @@ class FakeData:
         self.vwap_override: Dict[str, float] = {}
         self.batch_calls = 0
         self.candle_requests: List[str] = []
+        self.refuse_candles: set = set()   # symbols whose candles the "broker" refuses ("*" = all)
 
     def set_climb(self, symbol: str, day: datetime = MONDAY, start: float = 1000.0, step: float = 2.0):
         self.candles[symbol] = climb(day, start, step)
@@ -71,6 +72,8 @@ class FakeData:
         if self.fail:
             raise DataUnavailable("simulated data login failure")
         self.candle_requests.append(inst.symbol)
+        if inst.symbol in self.refuse_candles or "*" in self.refuse_candles:
+            raise DataUnavailable(f"candles failed for {inst.symbol}: Access denied because of exceeding access rate")
         return [c for c in self.candles.get(inst.symbol, []) if c.start <= now]
 
     def quote(self, inst: Instrument, now: datetime) -> Quote:
@@ -79,7 +82,8 @@ class FakeData:
         if inst.symbol in {"NIFTY 50", "INDIA VIX"}:
             return Quote(inst.symbol, 24000.0 if inst.symbol == "NIFTY 50" else 14.0, now)
         if inst.symbol in self.price_override:
-            return Quote(inst.symbol, self.price_override[inst.symbol], now)
+            return Quote(inst.symbol, self.price_override[inst.symbol], now,
+                         vwap=self.vwap_override.get(inst.symbol))
         closed = [c for c in self.candles.get(inst.symbol, []) if c.start + timedelta(minutes=5) <= now]
         if not closed:
             raise DataUnavailable(f"no data for {inst.symbol}")
@@ -169,6 +173,7 @@ def system(tmp_settings):
     sent: list = []
     ax = build(tmp_settings, alert_sender=sent.append, real_data=data, live_broker=live)
     ax.engine._filter_override = lambda part, now: FilterState(True, "test: filter open")
+    ax.engine._sleep = lambda seconds: None  # the scan's refusal pauses are instant in tests
     ax.ledger.record_cash_flow("paper", "deposit", 1_000_000, MONDAY.replace(hour=8))
     for sym in SYMBOLS:
         ax.ledger.save_adtv(sym, MONDAY.date(), 1e10)  # tier A

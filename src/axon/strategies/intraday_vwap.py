@@ -6,7 +6,8 @@ Entry (9:30 AM - 1:00 PM, tier A only):
   - bounce: the previous candle closed at or below VWAP and the latest closed higher
     without making a lower low.
 Stop 1.5 x ATR (5-minute) below entry. Target 2 x ATR above entry.
-Trail: exit when a closed candle finishes below VWAP.
+Trail: exit when a closed candle finishes below VWAP (if the broker refuses the candles, when the
+price is below the exchange's VWAP in the quote).
 Forced exit: everything closed by 2:45 PM.
 
 Ranking uses only today's prices (finding 9: no bonus for past results).
@@ -14,7 +15,7 @@ Ranking uses only today's prices (finding 9: no bonus for past results).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional, Sequence
 
 from axon.clock import IST, parse_hhmm
@@ -22,6 +23,9 @@ from axon.config import IntradayRules
 from axon.indicators import atr, vwap_series
 from axon.models import Candle, ExitRequest, Instrument, Part, Position, Signal
 from axon.strategies.base import MarketView
+
+
+CANDLE_MINUTES = 5
 
 
 class IntradayVwapStrategy:
@@ -58,13 +62,18 @@ class IntradayVwapStrategy:
                 out.append(ExitRequest(pos.id, f"stop-loss hit ({price:.2f} <= {pos.stop:.2f})"))
             elif pos.target is not None and price >= pos.target:
                 out.append(ExitRequest(pos.id, f"target hit ({price:.2f} >= {pos.target:.2f})"))
-            else:
-                candles = view.intraday.get(pos.symbol) or []
+            elif pos.symbol in view.intraday:
+                candles = view.intraday[pos.symbol] or []
                 after_entry = [c for c in candles if c.start >= pos.entry_ts]
                 if after_entry:
                     vwap = vwap_series(candles)[-1]
                     if candles[-1].close < vwap:
                         out.append(ExitRequest(pos.id, f"closed below VWAP ({candles[-1].close:.2f} < {vwap:.2f})"))
+            elif quote.vwap and view.now - pos.entry_ts >= timedelta(minutes=CANDLE_MINUTES) and price < quote.vwap:
+                # no candles this cycle (the broker refused them): the trail uses the exchange's
+                # VWAP from the quote, once a full candle has passed since entry, as the candle rule does
+                out.append(ExitRequest(pos.id, f"below VWAP on the quote ({price:.2f} < {quote.vwap:.2f}; "
+                                               f"candles unavailable)"))
         return out
 
     # ------------------------------------------------------------------ entries

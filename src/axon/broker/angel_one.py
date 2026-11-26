@@ -24,8 +24,9 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections import deque
 from datetime import date, datetime
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Deque, Dict, List, Optional, Sequence
 
 from axon.broker.base import DataRateLimiter, RateLimiter
 from axon.clock import IST
@@ -89,6 +90,9 @@ class AngelOneClient:
         # 22 Nov 2026) it refuses after about 40 in a minute, so Axon stays at 35.
         self.candle_rate = DataRateLimiter(per_second=1.0, per_minute=35)
         self.quote_rate = DataRateLimiter(per_second=5.0, per_minute=280)
+        self._history_calls: Deque[float] = deque()  # monotonic times of candle requests sent today
+        self._history_day: Optional[date] = None
+        self._history_today = 0
         self._connect_factory = connect_factory
         self._public_ip_lookup = public_ip_lookup or _lookup_public_ip
         self._api = None
@@ -231,10 +235,33 @@ class AngelOneClient:
             "todate": end.astimezone(IST).strftime("%Y-%m-%d %H:%M"),
         }
         api = self.api()
-        resp = self._call(self.candle_rate, lambda: api.getCandleData(params), patient)
+
+        def send():
+            self._note_history_call()
+            return api.getCandleData(params)
+
+        resp = self._call(self.candle_rate, send, patient)
         if not (isinstance(resp, dict) and resp.get("status")):
             raise AngelOneError(f"candles failed for {instrument.symbol}: {resp}")
         return parse_candles(resp.get("data") or [])
+
+    def _note_history_call(self) -> None:
+        now = time.monotonic()
+        today = datetime.now(IST).date()
+        if self._history_day != today:
+            self._history_day, self._history_today = today, 0
+            self._history_calls.clear()
+        self._history_today += 1
+        self._history_calls.append(now)
+        while self._history_calls and now - self._history_calls[0] > 3600:
+            self._history_calls.popleft()
+
+    def history_stats(self) -> str:
+        """How many price-history requests Axon sent: the evidence for which Angel One limit trips."""
+        now = time.monotonic()
+        minute = sum(1 for t in self._history_calls if now - t <= 60)
+        hour = sum(1 for t in self._history_calls if now - t <= 3600)
+        return f"history requests: {minute} in the last minute, {hour} in the last hour, {self._history_today} today"
 
     # ------------------------------------------------------------------ orders
     def place(self, intent: OrderIntent, quote: Quote) -> OrderResult:

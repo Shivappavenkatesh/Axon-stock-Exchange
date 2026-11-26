@@ -7,13 +7,15 @@ rotated at midnight and kept for 90 days.
   logs/axon-cli.log       every other command (deposits, mode changes, preflight, ...)
 
 Older days are renamed with their date (axon-run.log.2026-11-23). AXON_LOG_DIR moves the folder;
-AXON_LOG_LEVEL sets the level (default INFO). Secrets are never logged.
+AXON_LOG_LEVEL sets the level (default INFO). Secrets are masked in every line, including the
+broker library's own log (it prints request headers with the session token and API key).
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
@@ -23,6 +25,36 @@ KEEP_DAYS = 90
 FILE_FOR = {"run": "axon-run.log", "web": "axon-web.log", "monitor": "axon-monitor.log",
             "backtest": "axon-backtest.log",
             "history": "axon-backtest.log"}
+
+# (pattern, replacement): Telegram bot tokens in URLs, bearer and JWT session tokens, and the
+# Angel One header values (API key, MAC address, IPs)
+SECRETS = [
+    (re.compile(r"bot\d{6,}:[A-Za-z0-9_-]{20,}"), "bot<hidden>"),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._-]+"), "Bearer <hidden>"),
+    (re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]+"), "<hidden token>"),
+    (re.compile(r"('(?:X-PrivateKey|Authorization|X-MACAddress|X-ClientPublicIP|X-ClientLocalIP|"
+                r"jwtToken|refreshToken|feedToken|password|totp)'\s*:\s*)'[^']*'", re.I), r"\g<1>'<hidden>'"),
+]
+
+
+def redact(text: str) -> str:
+    for pattern, repl in SECRETS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+class RedactingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
+
+
+class RedactFilter(logging.Filter):
+    """For loggers whose handlers Axon does not own (the SmartAPI library's logzero logger)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact(record.getMessage())
+        record.args = None
+        return True
 
 
 def setup_logging(command: str) -> Path:
@@ -37,7 +69,7 @@ def setup_logging(command: str) -> Path:
         if getattr(h, "_axon", False):
             root.removeHandler(h)
             h.close()
-    formatter = logging.Formatter(FORMAT)
+    formatter = RedactingFormatter(FORMAT)
     file_handler = TimedRotatingFileHandler(path, when="midnight", backupCount=KEEP_DAYS, encoding="utf-8",
                                             delay=True)
     file_handler.setFormatter(formatter)
@@ -49,4 +81,7 @@ def setup_logging(command: str) -> Path:
     root.addHandler(console)
     for noisy in ("urllib3", "werkzeug"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    broker = logging.getLogger("logzero_default")  # SmartAPI logs through logzero to stderr
+    if not any(isinstance(f, RedactFilter) for f in broker.filters):
+        broker.addFilter(RedactFilter())
     return path
