@@ -34,6 +34,7 @@ class Axon:
     stream_enabled: bool = False      # the live feed (settings.live_stream, and real Angel One data)
     _stream: Optional[object] = None
     _market: Optional[object] = None
+    orb_planner: Optional[object] = None  # the opening-range setups, when intraday runs that strategy
 
     def angel(self):
         """One Angel One client (one API key), created only when PAPER or LIVE needs it."""
@@ -99,17 +100,27 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
             return live_broker if live_broker is not None else holder["axon"].angel()
         return paper_broker
 
+    universe = load_universe(settings.universe_file)
+    orb_planner = None
+    if settings.intraday_strategy == "orb":
+        from axon.intraday_history import IntradayStore, default_path
+        from axon.strategies.orb import OpeningRangeBreakoutStrategy, OrbPlanner
+
+        orb_planner = OrbPlanner(IntradayStore(default_path()), settings.orb, universe)
+        intraday_strategy = OpeningRangeBreakoutStrategy(settings.orb, orb_planner.setups)
+    else:
+        intraday_strategy = IntradayVwapStrategy(settings.intraday)
     engine = Engine(
         settings=settings, ledger=ledger, calendar=calendar,
-        strategies={Part.INTRADAY: IntradayVwapStrategy(settings.intraday),
+        strategies={Part.INTRADAY: intraday_strategy,
                     Part.SWING: SwingTrendStrategy(settings.swing, calendar),
                     Part.CORE: "core"},  # the core is planned by Engine._run_core (strategies/core.py)
         data_for_mode=data_for_mode, broker_for_mode=broker_for_mode, alerter=alerter,
-        universe=load_universe(settings.universe_file),
+        universe=universe,
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
     )
     axon = Axon(settings, ledger, calendar, alerter, engine,
-                stream_enabled=settings.live_stream and real_data is None)
+                stream_enabled=settings.live_stream and real_data is None, orb_planner=orb_planner)
     holder["axon"] = axon
     return axon

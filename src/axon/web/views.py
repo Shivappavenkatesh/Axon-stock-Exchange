@@ -225,8 +225,10 @@ def bar_check_tile(ledger: Ledger) -> tuple:
         return label, f"{day:%d %b}: nothing compared", ui.BRAKE
     worst = max(r.get("close_diff_pct", 0), r.get("high_miss_pct", 0), r.get("low_miss_pct", 0))
     colour = ui.PROFIT if worst < 0.1 else ui.BRAKE
+    opening = r.get("open_volume_ratio")
     return label, (f"{day:%d %b}: {r['bars']} bars · close ±{r['close_diff_pct']:.2f}% · "
-                   f"high/low −{max(r['high_miss_pct'], r['low_miss_pct']):.2f}%"), colour
+                   f"high/low −{max(r['high_miss_pct'], r['low_miss_pct']):.2f}%"
+                   + (f" · 09:15 volume ×{opening:.2f}" if opening is not None else "")), colour
 
 
 # ---------------------------------------------------------------------- safety
@@ -270,6 +272,20 @@ def _last_cycle(ledger: Ledger) -> Optional[dict]:
         return None
 
 
+def intraday_rules(settings: Settings) -> dict:
+    """The intraday strategy in force (AXON_INTRADAY_STRATEGY): its name, times and rule line."""
+    if settings.intraday_strategy == "orb":
+        o = settings.orb
+        return {"name": "Opening-range breakout", "short": "opening-range breakout",
+                "entry_start": "09:20", "entry_end": o.entry_end, "forced_exit": o.forced_exit,
+                "rule": (f"top {o.top} stocks in play (opening volume ≥ {o.min_rvol:g}× their 14-day average); "
+                         f"buy above the 09:15 candle's high; stop {o.stop_atr:g}× ATR; held to {o.forced_exit}")}
+    i = settings.intraday
+    return {"name": "VWAP momentum", "short": "VWAP rules", "entry_start": i.entry_start,
+            "entry_end": i.entry_end, "forced_exit": i.forced_exit,
+            "rule": f"above VWAP; stop {i.stop_atr:g}× ATR, target {i.target_atr:g}× ATR; closed by {i.forced_exit}"}
+
+
 def day_plan(ledger: Ledger, settings: Settings, calendar: TradingCalendar, book: str, now: datetime) -> List[dict]:
     """Today's schedule and where the day is: done, now, next, later."""
     day = now.astimezone(IST).date()
@@ -279,19 +295,20 @@ def day_plan(ledger: Ledger, settings: Settings, calendar: TradingCalendar, book
         last = ledger.last_beat(f"decision:{part.value}:{book}")
         return bool(last and last.astimezone(IST).date() == day)
 
-    i = settings.intraday
+    i = intraday_rules(settings)
     steps = [
         ("08:30", "Axon starts and checks Angel One and the data", None),
         ("09:15", "Market opens; a cycle every 5 minutes", None),
-        (i.entry_start, "Intraday entries open (VWAP rules)", None),
+        (i["entry_start"], f"Intraday entries open ({i['short']})", None),
         ("10:00", "Core decision: invest, hold or rebalance", Part.CORE),
-        (i.entry_end, "Intraday entries close", None),
-        (i.forced_exit, "Every intraday position is closed", None),
+        (i["entry_end"], "Intraday entries close", None),
+        (i["forced_exit"], "Every intraday position is closed", None),
         ("15:15", "Swing decision on the near-close price", Part.SWING),
         ("15:30", "Market closes", None),
         ("15:35", "Daily report, Nifty close, broker logout", None),
     ]
     t = now.astimezone(IST).strftime("%H:%M")
+    steps.sort(key=lambda x: x[0])  # the strategies' times differ (ORB closes at 15:15, with swing)
     out, next_marked = [], False
     for at, text, part in steps:
         if not trading:

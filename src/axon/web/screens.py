@@ -235,12 +235,14 @@ def mission_control() -> None:
 def brief_screen() -> None:
     ledger, settings, cal, now, book = _ctx()
     b = views.brief(ledger, settings, cal, book, now)
+    ir = views.intraday_rules(settings)
     colour = ui.PROFIT if b["green"] else ui.BRAKE
     _html(ui.header("Morning brief", f"{now:%A %d %B} · {book} book", [ui.chip(book.upper())]))
     filt = "".join(f'<div class="ax-note">{ui.esc(k.title())}: {ui.esc(v)}</div>' for k, v in b["filters"].items())
     _html(f'<div class="ax-hero"><div class="ax-eyebrow">Today</div><div class="ax-title" style="color:{colour};'
           f'margin:var(--s-xs) 0">{ui.esc(b["verdict"])}</div>'
-          f'<div class="ax-body">Axon decides on its own: the core at 10:00, intraday 09:30–13:00, swing at 15:15. '
+          f'<div class="ax-body">Axon decides on its own: the core at 10:00, intraday {ir["entry_start"]}–'
+          f'{ir["entry_end"]} ({ui.esc(ir["short"])}), swing at 15:15. '
           f'Nothing here needs you; /kill in Telegram stops new trades.</div>{filt}</div>')
     a, c = st.columns([1, 1.2])
     with a:
@@ -582,6 +584,8 @@ def me_screen() -> None:
         _html(ui.card("Rules in force", ui.kv_list([
             ("Capital split core / swing / intraday", f"{split}%"),
             ("Brakes", f"−{b_.halve_risk_at:g} / −{b_.no_new_entries_at:g} / −{b_.close_satellites_at:g}%"),
+            ("Intraday strategy", views.intraday_rules(settings)["name"]),
+            ("Intraday rule", views.intraday_rules(settings)["rule"]),
             ("Intraday", f"{settings.intraday.max_trades_per_day} trades a day, stop at "
                          f"{settings.intraday.daily_loss_stop_pct:g}% loss"),
             ("Paper run before LIVE", f"{settings.paper_run_days} days"),

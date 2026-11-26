@@ -16,6 +16,7 @@ class MarketView:
     intraday  closed 5-minute candles for today
     daily     closed daily candles before today (today's price is the quote)
     decision  True on the part's once-a-day decision cycle (swing and core)
+    candidates  every candidate symbol this cycle, including those whose data did not load
     """
 
     now: datetime
@@ -23,6 +24,7 @@ class MarketView:
     intraday: Dict[str, List[Candle]]
     daily: Dict[str, List[Candle]] = field(default_factory=dict)
     decision: bool = False
+    candidates: Sequence[str] = ()
 
 
 class Strategy(Protocol):

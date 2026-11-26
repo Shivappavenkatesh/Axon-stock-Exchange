@@ -429,6 +429,13 @@ class Ledger:
             args.append(part.value)
         return [dict(r) for r in self._q(sql + " ORDER BY id", tuple(args))]
 
+    def symbols_entered_today(self, book: str, part: Part, day: date) -> set:
+        rows = self._q(
+            "SELECT DISTINCT symbol FROM orders WHERE book=? AND part=? AND side='BUY' AND status='FILLED' AND substr(ts,1,10)=?",
+            (book, part.value, day.isoformat()),
+        )
+        return {r["symbol"] for r in rows}
+
     def entries_today(self, book: str, part: Part, day: date) -> int:
         rows = self._q(
             "SELECT COUNT(*) AS n FROM orders WHERE book=? AND part=? AND side='BUY' AND status='FILLED' AND substr(ts,1,10)=?",

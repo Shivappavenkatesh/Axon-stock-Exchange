@@ -8,6 +8,8 @@
   python -m axon setup-telegram          connect a Telegram bot (written to .env)
   python -m axon setup-angel             Angel One API key, PIN and TOTP secret, login-tested (written to .env)
   python -m axon history download|check  owned daily price history (data/history.sqlite3)
+  python -m axon intraday download|check  owned 5-minute history for intraday research (data/intraday.sqlite3)
+  python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
   python -m axon monitor                 read-only Streamlit monitor on 127.0.0.1:8501
@@ -77,6 +79,14 @@ def main(argv=None) -> int:
     sp = sub.add_parser("history", help="owned daily price history for research")
     sp.add_argument("action", choices=["download", "check"])
     sp.add_argument("--years", type=float, default=10.0)
+    sp = sub.add_parser("intraday", help="owned 5-minute history for intraday research")
+    sp.add_argument("action", choices=["download", "check"])
+    sp.add_argument("--since", default="2020-01-01")
+    sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
+    sp.add_argument("--start", default="")
+    sp.add_argument("--end", default="")
+    sp.add_argument("--stop-atr", default="")
+    sp.add_argument("--top", type=int, default=0)
     sp = sub.add_parser("backtest", help="replay history through the trading engine")
     sp.add_argument("--start", default="")
     sp.add_argument("--end", default="")
@@ -157,6 +167,10 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "history":
         return _history(axon, args)
+    if args.cmd == "intraday":
+        return _intraday(axon, args)
+    if args.cmd == "orb-backtest":
+        return _orb_backtest(axon, args)
     if args.cmd == "backtest":
         return _backtest(axon, args)
     if args.cmd == "preflight":
@@ -289,6 +303,50 @@ def _history(axon, args) -> int:
     for i in issues[:60]:
         print(f"  {i.kind:<8} {i.symbol:<16} {i.day}  {i.detail}")
     print(f"{len(issues)} issue(s)")
+    return 0
+
+
+def _intraday(axon, args) -> int:
+    from datetime import date
+
+    from axon.intraday_history import IntradayStore, default_path, download
+
+    store = IntradayStore(default_path())
+    if args.action == "download":
+        instruments = [i for i in axon.engine.universe if i.token]
+        log = logging.getLogger("axon.intraday_history")
+        start, end = date.fromisoformat(args.since), now_ist().date()
+        log.info("downloading 5-minute history for %d stocks from %s", len(instruments), start)
+        result = download(store, axon.angel(), instruments, start, end,
+                          progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
+        bad = {k: v for k, v in result.items() if not (v.startswith("ok") or v == "up to date")}
+        print(f"intraday history: {len(result) - len(bad)} of {len(instruments)} stocks complete in {store.path}")
+        for k, v in bad.items():
+            print(f"  {k}: {v}")
+        axon.logout()
+        return 1 if bad or len(result) < len(instruments) else 0
+    rows = store.summary()
+    for r in rows:
+        print(f"  {r['symbol']:<14} {r['first_day']} to {r['last_day']} (requested to {r['done_to']})")
+    print(f"{len(rows)} stocks in {store.path}")
+    return 0
+
+
+def _orb_backtest(axon, args) -> int:
+    from datetime import date
+
+    from axon.intraday_history import IntradayStore, default_path
+    from axon.orb_backtest import run_grid, save_report
+
+    store = IntradayStore(default_path())
+    stops = [float(x) for x in args.stop_atr.split(",") if x] or None
+    report = run_grid(store, axon.settings, [i for i in axon.engine.universe if i.token],
+                      start=date.fromisoformat(args.start) if args.start else None,
+                      end=date.fromisoformat(args.end) if args.end else None,
+                      stops=stops, top=args.top or None)
+    path = save_report(report, axon.settings.reports_dir)
+    print(report)
+    print(f"report saved: {path}")
     return 0
 
 

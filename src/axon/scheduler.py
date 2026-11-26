@@ -1,6 +1,7 @@
 """The daily routine. One loop, no external scheduler library.
 
-08:45  liquidity refresh (20-day ADTV) for every part that is switched on
+08:45  liquidity refresh (20-day ADTV) for every part that is switched on; with the
+       opening-range strategy, its 5-minute history is topped up (one request per stock)
 09:00  morning brief on Telegram
 09:05  live price feed on (5-minute bars built by Axon; started at once if Axon starts later)
 09:15-15:30  a trading cycle every 5 minutes
@@ -72,6 +73,13 @@ class Scheduler:
                     log.info("liquidity refreshed for %d stocks (%s)", n, mode.value)
                 except Exception as exc:  # noqa: BLE001
                     a.alerter.send(f"Liquidity refresh failed ({mode.value}): {exc}", now, key=f"adtv:{day}:{mode}")
+        if (t >= LIQUIDITY_AT and a.orb_planner is not None and a.ledger.get_mode(Part.INTRADAY) in (Mode.PAPER, Mode.LIVE)
+                and self._once(f"orb:{day}")):
+            try:
+                log.info(a.orb_planner.refresh(a.angel(), now))
+            except Exception as exc:  # noqa: BLE001 - the strategy uses the setups already stored
+                a.alerter.send(f"Opening-range setups not refreshed ({exc}); using stored history.", now,
+                               key=f"orb:{day}")
         if t >= BRIEF_AT and self._once(f"brief:{day}"):
             a.alerter.send(self.morning_brief(now), now, key=f"brief:{day}")
             self.payday_reminder(now)

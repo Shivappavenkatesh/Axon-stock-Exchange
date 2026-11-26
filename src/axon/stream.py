@@ -325,12 +325,13 @@ def audit(stream: PriceStream, base, instruments: Sequence[Instrument], now: dat
     Returns the evidence: bars compared, how far closes, highs and lows differ, volume ratio."""
     cov = stream.covered_from(now)
     out = {"stocks": 0, "bars": 0, "missing": 0, "close_diff_pct": 0.0, "high_miss_pct": 0.0,
-           "low_miss_pct": 0.0, "volume_ratio": None, "note": ""}
+           "low_miss_pct": 0.0, "volume_ratio": None, "open_volume_ratio": None, "note": ""}
     if cov is None:
         out["note"] = "feed not connected"
         return out
     picked = [i for i in instruments if stream.bars(i.token, now)][:sample]
     close_d, high_d, low_d, vol_feed, vol_hist = [], [], [], 0.0, 0.0
+    open_feed, open_hist = 0.0, 0.0  # the 09:15 candle: the opening-range strategy's relative volume
     for inst in picked:
         try:
             hist = closed_candles(base.intraday_candles(inst, now), now)
@@ -352,11 +353,15 @@ def audit(stream: PriceStream, base, instruments: Sequence[Instrument], now: dat
             low_d.append(max(0.0, f.low - h.low) / h.low * 100)
             vol_feed += f.volume
             vol_hist += h.volume
+            if h.start.astimezone(IST).time() == MARKET_OPEN:
+                open_feed += f.volume
+                open_hist += h.volume
     if out["bars"]:
         out["close_diff_pct"] = round(sum(close_d) / len(close_d), 4)
         out["high_miss_pct"] = round(sum(high_d) / len(high_d), 4)
         out["low_miss_pct"] = round(sum(low_d) / len(low_d), 4)
         out["volume_ratio"] = round(vol_feed / vol_hist, 3) if vol_hist else None
+        out["open_volume_ratio"] = round(open_feed / open_hist, 3) if open_hist else None
     return out
 
 
@@ -365,7 +370,8 @@ def audit_line(result: dict) -> str:
         return f"bar audit: nothing compared ({result.get('note') or 'no bars'})"
     return (f"bar audit: {result['bars']} bars of {result['stocks']} stocks vs Angel One candles; "
             f"close differs {result['close_diff_pct']:.3f}% on average, high missed by {result['high_miss_pct']:.3f}%, "
-            f"low by {result['low_miss_pct']:.3f}%, volume ratio {result['volume_ratio']}, "
+            f"low by {result['low_miss_pct']:.3f}%, volume ratio {result['volume_ratio']} "
+            f"(09:15 candle {result.get('open_volume_ratio')}), "
             f"{result['missing']} bars missing from the feed")
 
 

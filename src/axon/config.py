@@ -73,6 +73,21 @@ class IntradayRules:
 
 
 @dataclass(frozen=True)
+class OrbRules:
+    """5-minute opening-range breakout on stocks in play (Zarattini, Barbon and Aziz, 2024).
+    The paper's rules, with the session times moved to NSE. Sizing, the trade limit, the cost
+    test and the daily loss stop come from IntradayRules, as for every intraday strategy."""
+
+    lookback_days: int = 14         # relative volume and ATR: the previous 14 trading days
+    min_rvol: float = 1.0           # opening-range turnover at least the 14-day average
+    top: int = 5                    # most in play first; the paper's 20 of 7,000 stocks, scaled down
+    stop_atr: float = 0.10          # stop 10% of the 14-day ATR from the entry price
+    entry_end: str = "15:00"        # the paper allows a breakout at any time in the session
+    forced_exit: str = "15:15"      # held to the close; 15:15 is before Angel One's intraday square-off
+    gap_skip_pct: float = 25.0      # an overnight gap this large is a corporate action: skip 14 days
+
+
+@dataclass(frozen=True)
 class SwingRules:
     """Part 2: swing trend (spec rules)."""
 
@@ -206,6 +221,18 @@ class Settings:
     fundamentals_file: Path
     extra: dict = field(default_factory=dict)
     live_stream: bool = True         # 5-minute bars from Angel One's live feed (False: price history requests)
+    intraday_strategy: str = "vwap"  # "vwap" (VWAP momentum) or "orb" (opening-range breakout)
+    orb: OrbRules = field(default_factory=OrbRules)
+
+
+INTRADAY_STRATEGIES = ("vwap", "orb")
+
+
+def _intraday_strategy(value: str) -> str:
+    v = value.strip().lower()
+    if v not in INTRADAY_STRATEGIES:
+        raise ValueError(f"AXON_INTRADAY_STRATEGY must be one of {', '.join(INTRADAY_STRATEGIES)}, not {value!r}")
+    return v
 
 
 def load_settings() -> Settings:
@@ -248,6 +275,8 @@ def load_settings() -> Settings:
         cycle_minutes=_i("AXON_CYCLE_MINUTES", 5),
         stale_after_seconds=_i("AXON_STALE_AFTER_SECONDS", 600),
         live_stream=_b("AXON_STREAM", True),
+        intraday_strategy=_intraday_strategy(_s("AXON_INTRADAY_STRATEGY", "vwap")),
+        orb=OrbRules(stop_atr=_f("AXON_ORB_STOP_ATR", 0.10), top=_i("AXON_ORB_TOP", 5)),
         max_orders_per_second=rate,
         one_position_per_stock_across_parts=_b("AXON_ONE_POSITION_ACROSS_PARTS", True),
         restricted_symbols=restricted,

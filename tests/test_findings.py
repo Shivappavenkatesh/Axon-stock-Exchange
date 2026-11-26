@@ -328,10 +328,15 @@ def test_f13_one_web_server_one_trading_module_one_risk_engine():
     py = [p.relative_to(src).as_posix() for p in src.rglob("*.py")]
     assert [p for p in py if p.endswith("app.py") or "web_server" in p] == ["axon/web/app.py"]
     assert [p for p in py if p.endswith("risk.py") or "risk_engine" in p or "kill_switch" in p] == ["axon/risk.py"]
-    # one strategy module per part
+    # one strategy module per part, except intraday: two strategies, one active, chosen by
+    # AXON_INTRADAY_STRATEGY (every module is wired in context.py, none is dead code)
     assert sorted(p for p in py if p.startswith("axon/strategies/") and p.endswith(".py")
                   and not p.endswith(("__init__.py", "base.py"))) == [
-        "axon/strategies/core.py", "axon/strategies/intraday_vwap.py", "axon/strategies/swing_trend.py"]
+        "axon/strategies/core.py", "axon/strategies/intraday_vwap.py", "axon/strategies/orb.py",
+        "axon/strategies/swing_trend.py"]
+    wiring = (src / "axon" / "context.py").read_text(encoding="utf-8")
+    assert "IntradayVwapStrategy(" in wiring and "OpeningRangeBreakoutStrategy(" in wiring
+    assert wiring.count("Part.INTRADAY:") == 1, "one intraday strategy at a time"
 
 
 # 14 ------------------------------------------------------------------ health check

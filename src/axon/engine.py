@@ -233,6 +233,9 @@ class Engine:
         else:
             entry_possible = strategy.entry_window_open(now) and not self.ledger.is_halted(book, part, now.date())
         candidates = self.candidates(part) if entry_possible else []
+        if candidates and getattr(strategy, "once_per_day", False):
+            entered = self.ledger.symbols_entered_today(book, part, now.astimezone(IST).date())
+            candidates = [i for i in candidates if i.symbol not in entered]
 
         # 2. real prices, checked. The Nifty 50 quote doubles as the exchange-status check:
         #    no fresh index price means no trading this cycle.
@@ -240,8 +243,9 @@ class Engine:
             self._probe_exchange(source, now)
             held = [self._instrument_for(p) for p in positions]
             quotes, candles = self._load(source, held, now, required=True, book=book, intraday=not uses_daily)
+            screen = strategy.candle_screen(now) if hasattr(strategy, "candle_screen") else None
             c_quotes, c_candles = self._load(source, candidates, now, required=False, book=book,
-                                             intraday=not uses_daily)
+                                             intraday=not uses_daily, screen=screen)
         except DataUnavailable as exc:
             res.status = "skipped: no fresh data"
             self.ledger.record_data_check(now, book, "*", "fetch", False, str(exc))
@@ -254,7 +258,8 @@ class Engine:
         if decision:
             daily = self._load_daily(source, held + [i for i in candidates if i.symbol in c_quotes], now, book,
                                      strategy.history_needed())
-        view = MarketView(now=now, quotes=quotes, intraday=candles, daily=daily, decision=decision)
+        view = MarketView(now=now, quotes=quotes, intraday=candles, daily=daily, decision=decision,
+                          candidates=[i.symbol for i in candidates])
 
         # 3. marks and brakes
         self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
@@ -599,9 +604,11 @@ class Engine:
         return Instrument(p.symbol, p.token, p.exchange, self._sectors.get(p.symbol, p.meta.get("sector", "")))
 
     def _load(self, source: MarketData, instruments: Sequence[Instrument], now: datetime, *, required: bool,
-              book: str, intraday: bool = True):
+              book: str, intraday: bool = True, screen: Optional[Callable[[str, Quote], bool]] = None):
         """Quotes (and closed 5-minute candles when `intraday`). For held positions any
-        problem skips the cycle; for candidates the stock is just left out (and logged)."""
+        problem skips the cycle; for candidates the stock is just left out (and logged).
+        `screen` is the strategy's own choice of which candidates need candles; without one,
+        only stocks at or near their VWAP get them (the VWAP strategy's screen)."""
         quotes: Dict[str, Quote] = {}
         candles: Dict[str, list] = {}
         real = getattr(source, "is_real", True)
@@ -617,7 +624,10 @@ class Engine:
                 self.ledger.record_data_check(now, book, "*", "fetch", False,
                                               f"no quote for {len(missing)}: {', '.join(missing[:10])}")
             instruments = listed
-            if scan:
+            if scan and screen is not None:
+                instruments = [i for i in instruments if screen(i.symbol, batch[i.symbol])]
+                log.info("intraday screen: candles for %d of %d stocks", len(instruments), len(listed))
+            elif scan:
                 instruments = [i for i in instruments if _near_or_above_vwap(batch[i.symbol])]
                 # strongest first: if the budget runs out, the stocks left are the least likely to signal
                 instruments.sort(key=lambda i: -_above_vwap(batch[i.symbol]))
