@@ -31,6 +31,9 @@ class Axon:
     alerter: Alerter
     engine: Engine
     _angel: Optional[object] = None
+    stream_enabled: bool = False      # the live feed (settings.live_stream, and real Angel One data)
+    _stream: Optional[object] = None
+    _market: Optional[object] = None
 
     def angel(self):
         """One Angel One client (one API key), created only when PAPER or LIVE needs it."""
@@ -41,6 +44,33 @@ class Axon:
                                                   backup_static_ip=self.settings.backup_static_ip)
             self._angel.rate = RateLimiter(self.settings.max_orders_per_second)
         return self._angel
+
+    def market_data(self):
+        """The PAPER/LIVE data source: Angel One, with the live feed in front of the 5-minute history."""
+        if self._market is None:
+            base = BrokerMarketData(self.angel())
+            if self.stream_enabled:
+                from axon.stream import StreamingMarketData
+
+                base = StreamingMarketData(base, lambda: self._stream)
+            self._market = base
+        return self._market
+
+    def start_stream(self) -> bool:
+        """Start the live feed (idempotent). False when it is switched off."""
+        if not self.stream_enabled:
+            return False
+        if self._stream is None:
+            from axon.stream import PriceStream, angel_feed
+
+            tokens = [i.token for i in self.engine.universe if i.exchange == "NSE"]
+            self._stream = PriceStream(angel_feed(self.angel()), tokens)
+        self._stream.start()
+        return True
+
+    def stop_stream(self) -> None:
+        if self._stream is not None:
+            self._stream.stop()
 
     def logout(self) -> None:
         if self._angel is not None:
@@ -62,7 +92,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
             return test_source
         if real_data is not None:
             return real_data
-        return BrokerMarketData(holder["axon"].angel())
+        return holder["axon"].market_data()
 
     def broker_for_mode(mode: Mode):
         if mode is Mode.LIVE:
@@ -79,6 +109,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
     )
-    axon = Axon(settings, ledger, calendar, alerter, engine)
+    axon = Axon(settings, ledger, calendar, alerter, engine,
+                stream_enabled=settings.live_stream and real_data is None)
     holder["axon"] = axon
     return axon

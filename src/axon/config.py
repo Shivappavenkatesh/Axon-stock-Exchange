@@ -205,6 +205,7 @@ class Settings:
     core_assets_file: Path
     fundamentals_file: Path
     extra: dict = field(default_factory=dict)
+    live_stream: bool = True         # 5-minute bars from Angel One's live feed (False: price history requests)
 
 
 def load_settings() -> Settings:
@@ -246,6 +247,7 @@ def load_settings() -> Settings:
         paper_run_days=_i("AXON_PAPER_RUN_DAYS", 60),
         cycle_minutes=_i("AXON_CYCLE_MINUTES", 5),
         stale_after_seconds=_i("AXON_STALE_AFTER_SECONDS", 600),
+        live_stream=_b("AXON_STREAM", True),
         max_orders_per_second=rate,
         one_position_per_stock_across_parts=_b("AXON_ONE_POSITION_ACROSS_PARTS", True),
         restricted_symbols=restricted,

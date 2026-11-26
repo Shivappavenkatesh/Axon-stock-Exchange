@@ -543,6 +543,11 @@ class Ledger:
         rows = self._q("SELECT ts FROM heartbeat WHERE name=?", (name,))
         return datetime.fromisoformat(rows[0]["ts"]) if rows else None
 
+    def beat_detail(self, name: str) -> Optional[dict]:
+        """{'ts': datetime, 'detail': str} of a heartbeat, or None."""
+        rows = self._q("SELECT ts, detail FROM heartbeat WHERE name=?", (name,))
+        return {"ts": datetime.fromisoformat(rows[0]["ts"]), "detail": rows[0]["detail"] or ""} if rows else None
+
     def log_event(self, ts: datetime, kind: str, detail: str) -> None:
         with self.tx() as conn:
             conn.execute("INSERT INTO events(ts, kind, detail) VALUES (?,?,?)", (_iso(ts), kind, detail))

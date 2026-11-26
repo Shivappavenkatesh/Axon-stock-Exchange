@@ -213,7 +213,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-tile .v {{ font:700 var(--t-h6) var(--mono); margin:var(--s-3xs) 0; overflow-wrap:anywhere; }}
 .ax-tile .s {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 
-.ax-strip {{ display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:var(--stack); }}
+.ax-strip {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--stack); }}
 .ax-strip > div {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-md);
   padding:var(--s-sm) var(--s-md); }}
 .ax-strip .l {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
@@ -315,7 +315,7 @@ a.ax-link {{ white-space:nowrap; }}
   .ax-tabbar svg {{ width:22px; height:22px; }}
 }}
 @media (min-width:{MOBILE_MAX + 1}px) and (max-width:1100px) {{
-  .ax-strip {{ grid-template-columns:repeat(3,minmax(0,1fr)); }}
+  .ax-strip {{ grid-template-columns:repeat(4,minmax(0,1fr)); }}
 }}
 @media (prefers-reduced-motion: reduce) {{ * {{ animation:none !important; transition:none !important; }} }}
 </style>

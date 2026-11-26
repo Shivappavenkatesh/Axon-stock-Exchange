@@ -1,0 +1,373 @@
+"""Live prices from Angel One's feed, built into Axon's own 5-minute bars.
+
+Why: on 26 Nov 2026 Angel One refused most 5-minute price-history requests during market hours
+("Access denied because of exceeding access rate"), so the intraday scan saw a fraction of its
+stocks. One live-feed connection streams every stock in the universe; there is nothing to refuse.
+
+  BarBuilder            ticks -> 5-minute bars (open, high, low, close, volume); thread-safe
+  PriceStream           the connection: subscribes the universe in quote mode, reconnects with
+                        backoff, and knows from when its bars are complete (`covered_from`)
+  StreamingMarketData   the engine's data source: bars from the feed where they are complete;
+                        for the part of the day before the feed connected (a late start or a
+                        reconnect), one price-history request per stock, kept for the day.
+                        Quotes and daily history are unchanged (they were not being refused).
+
+The feed sends snapshots, not every trade, so a bar's high and low can miss a price traded
+between two snapshots. `audit()` compares a sample with Angel One's own candles after the
+close, so that difference is measured, not assumed.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from datetime import date, datetime, timedelta
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+from axon.clock import IST, MARKET_CLOSE, MARKET_OPEN, now_ist
+from axon.logs import redact
+from axon.market_data import closed_candles
+from axon.models import Candle, Instrument, Quote
+
+log = logging.getLogger(__name__)
+
+BAR_MINUTES = 5
+STALE_SECONDS = 90          # no data from any stock for this long in market hours = the feed is down
+RECONNECT_FIRST = 5.0       # seconds before the first reconnect; doubles up to RECONNECT_MAX
+RECONNECT_MAX = 60.0
+QUOTE_MODE = 2              # SmartWebSocketV2 quote mode: price, day volume, day VWAP
+NSE_CM = 1                  # SmartWebSocketV2 exchange type for NSE cash
+
+
+def session_open(ts: datetime) -> datetime:
+    ts = ts.astimezone(IST)
+    return ts.replace(hour=MARKET_OPEN.hour, minute=MARKET_OPEN.minute, second=0, microsecond=0)
+
+
+def bar_start(ts: datetime, minutes: int = BAR_MINUTES) -> datetime:
+    """Start of the 5-minute bar holding `ts` (bars are aligned to the 09:15 open)."""
+    ts = ts.astimezone(IST)
+    open_ = session_open(ts)
+    k = int((ts - open_).total_seconds() // (minutes * 60))
+    return open_ + timedelta(minutes=k * minutes)
+
+
+class BarBuilder:
+    def __init__(self, minutes: int = BAR_MINUTES):
+        self.minutes = minutes
+        self._bars: Dict[str, Dict[datetime, list]] = {}   # token -> bar start -> [o, h, l, c, v]
+        self._last_volume: Dict[str, float] = {}            # token -> the day's volume at its last tick
+        self._last_ts: Dict[str, datetime] = {}
+        self._day: Optional[date] = None
+        self._lock = threading.Lock()
+
+    def _new_day(self, day: date) -> None:
+        if self._day != day:
+            self._day = day
+            self._bars.clear()
+            self._last_volume.clear()
+            self._last_ts.clear()
+
+    def on_tick(self, token: str, ts: datetime, price: float, day_volume: Optional[float] = None) -> None:
+        if price <= 0:
+            return
+        ts = ts.astimezone(IST)
+        with self._lock:
+            self._new_day(ts.date())
+            if ts < self._last_ts.get(token, ts):
+                return  # an older snapshot arriving late
+            self._last_ts[token] = ts
+            delta = 0.0
+            if day_volume is not None:
+                prev = self._last_volume.get(token)
+                delta = max(0.0, day_volume - prev) if prev is not None else 0.0
+                self._last_volume[token] = day_volume
+            if not (MARKET_OPEN <= ts.time() < MARKET_CLOSE):
+                return  # pre-open ticks only set the volume baseline
+            start = bar_start(ts, self.minutes)
+            bars = self._bars.setdefault(token, {})
+            b = bars.get(start)
+            if b is None:
+                bars[start] = [price, price, price, price, delta]
+            else:
+                b[1] = max(b[1], price)
+                b[2] = min(b[2], price)
+                b[3] = price
+                b[4] += delta
+
+    def bars(self, token: str, day: date) -> List[Candle]:
+        with self._lock:
+            if self._day != day:
+                return []
+            rows = sorted(self._bars.get(token, {}).items())
+        return [Candle(s, o, h, low, c, v) for s, (o, h, low, c, v) in rows]
+
+
+def parse_tick(data: dict) -> Optional[Tuple[str, datetime, float, Optional[float]]]:
+    """(token, exchange time, price in rupees, the day's volume) from a SmartWebSocketV2 packet.
+    Prices arrive in paise for NSE cash."""
+    try:
+        token = str(data["token"])
+        ts = datetime.fromtimestamp(int(data["exchange_timestamp"]) / 1000.0, IST)
+        price = float(data["last_traded_price"]) / 100.0
+    except (KeyError, TypeError, ValueError):
+        return None
+    vol = data.get("volume_trade_for_the_day")
+    return token, ts, price, (float(vol) if vol is not None else None)
+
+
+class PriceStream:
+    def __init__(self, connect: Callable[[], object], tokens: Sequence[str], *,
+                 clock: Callable[[], datetime] = now_ist, builder: Optional[BarBuilder] = None,
+                 reconnect_first: float = RECONNECT_FIRST):
+        self.reconnect_first = reconnect_first
+        self._connect = connect  # returns a new, unconnected SmartWebSocketV2 (or a test double)
+        self.tokens = sorted({str(t) for t in tokens})
+        self.clock = clock
+        self.builder = builder or BarBuilder()
+        self._connected_at: Optional[datetime] = None
+        self._last_data: Optional[datetime] = None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._ws = None
+        self.reconnects = 0
+        self.ticks = 0
+        self.last_error = ""
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="axon-live-feed", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._close_ws()
+        if self._thread is not None:
+            self._thread.join(timeout=10)
+        self._connected_at = None
+
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _close_ws(self) -> None:
+        ws = self._ws
+        if ws is not None:
+            try:
+                ws.close_connection()
+            except Exception:  # noqa: BLE001 - closing a dead socket
+                pass
+
+    def _run(self) -> None:
+        delay = self.reconnect_first
+        while not self._stop.is_set():
+            opened = self.clock()
+            try:
+                ws = self._connect()
+                self._ws = ws
+                ws.on_open = lambda wsapp, ws=ws: self._opened(ws)
+                ws.on_data = lambda wsapp, data: self._data(data)
+                ws.on_error = lambda *a: self._error(a)
+                ws.on_close = lambda *a: None
+                ws.connect()  # blocks until the connection closes
+            except Exception as exc:  # noqa: BLE001 - any failure: reconnect
+                self.last_error = redact(str(exc))[:200]
+                log.warning("live feed error: %s", self.last_error)
+            self._connected_at = None
+            self._ws = None
+            if self._stop.is_set():
+                break
+            if (self.clock() - opened).total_seconds() > 120:
+                delay = self.reconnect_first  # it had been working: reconnect quickly
+            self.reconnects += 1
+            log.warning("live feed disconnected; reconnecting in %.0f s (reconnect %d today)", delay, self.reconnects)
+            self._stop.wait(delay)
+            delay = min(delay * 2, RECONNECT_MAX)
+        log.info("live feed stopped")
+
+    def _opened(self, ws) -> None:
+        ws.subscribe("axonfeed01", QUOTE_MODE, [{"exchangeType": NSE_CM, "tokens": self.tokens}])
+        self._connected_at = self.clock()
+        self._last_data = None
+        log.info("live feed connected: %d stocks", len(self.tokens))
+
+    def _data(self, data) -> None:
+        try:
+            tick = parse_tick(data) if isinstance(data, dict) else None
+            if tick is None:
+                return
+            self.builder.on_tick(*tick)
+            self.ticks += 1
+            self._last_data = self.clock()
+        except Exception as exc:  # noqa: BLE001 - one bad packet must not end the feed
+            self.last_error = f"bad packet: {exc}"
+
+    def _error(self, args) -> None:
+        self.last_error = redact(" ".join(str(a) for a in args))[:200]
+
+    # ------------------------------------------------------------------ what the engine asks
+    def covered_from(self, now: datetime) -> Optional[datetime]:
+        """The first bar start from which this feed's bars are complete today, or None when the
+        feed is down, silent or yesterday's (then the engine uses price-history requests)."""
+        connected = self._connected_at
+        if connected is None or connected.date() != now.date():
+            return None
+        in_session = MARKET_OPEN <= now.time() < MARKET_CLOSE
+        if in_session and now >= session_open(now) + timedelta(seconds=STALE_SECONDS):
+            last = self._last_data
+            if last is None or (now - last).total_seconds() > STALE_SECONDS:
+                if (now - connected).total_seconds() > STALE_SECONDS:
+                    log.warning("live feed silent for %d s; reconnecting", STALE_SECONDS)
+                    self._connected_at = None
+                    self._close_ws()  # the run loop reconnects; bars missed meanwhile come from history
+                return None
+        open_ = session_open(now)
+        if connected <= open_:
+            return open_
+        start = bar_start(connected)
+        return start if start == connected else start + timedelta(minutes=BAR_MINUTES)
+
+    def bars(self, token: str, now: datetime) -> List[Candle]:
+        return self.builder.bars(str(token), now.astimezone(IST).date())
+
+    def state(self, now: datetime) -> dict:
+        """What the monitor shows (the scheduler saves it as the 'feed' heartbeat every cycle)."""
+        cov = self.covered_from(now)
+        return {"up": cov is not None, "since": f"{self._connected_at:%H:%M}" if self._connected_at else "",
+                "complete_from": f"{cov:%H:%M}" if cov else "", "ticks": self.ticks,
+                "reconnects": self.reconnects, "error": self.last_error}
+
+    def status(self, now: datetime) -> str:
+        cov = self.covered_from(now)
+        if cov is None:
+            return f"live feed down ({self.last_error or 'not connected'})"
+        return f"live feed up since {self._connected_at:%H:%M}, complete bars from {cov:%H:%M}, {self.ticks} ticks"
+
+
+class StreamingMarketData:
+    """The PAPER/LIVE data source with the live feed in front of the 5-minute history."""
+
+    is_real = True
+
+    def __init__(self, base, stream: Callable[[], Optional[PriceStream]]):
+        self.base = base
+        self._stream = stream
+        self._history: Dict[Tuple[str, date], Tuple[datetime, List[Candle]]] = {}
+        self.served = {"feed": 0, "history": 0}
+
+    @property
+    def patient(self) -> bool:
+        return self.base.patient
+
+    @patient.setter
+    def patient(self, value: bool) -> None:
+        self.base.patient = value
+
+    def quote(self, instrument: Instrument, now: datetime) -> Quote:
+        return self.base.quote(instrument, now)
+
+    def quotes(self, instruments: Sequence[Instrument], now: datetime) -> Dict[str, Quote]:
+        return self.base.quotes(instruments, now)
+
+    def daily_candles(self, instrument: Instrument, now: datetime, days: int) -> List[Candle]:
+        return self.base.daily_candles(instrument, now, days)
+
+    def request_stats(self) -> str:
+        base = self.base.request_stats() if hasattr(self.base, "request_stats") else ""
+        feed = f"bars from the live feed {self.served['feed']}, from history {self.served['history']} today"
+        return f"{base}; {feed}" if base else feed
+
+    def intraday_candles(self, instrument: Instrument, now: datetime) -> List[Candle]:
+        stream = self._stream()
+        cov = stream.covered_from(now) if stream is not None else None
+        if cov is None:
+            self.served["history"] += 1
+            return self.base.intraday_candles(instrument, now)
+        live = [c for c in stream.bars(instrument.token, now) if c.start >= cov]
+        if cov <= session_open(now):
+            self.served["feed"] += 1
+            return live
+        # the feed started after the open: the earlier bars come from one history request, kept for
+        # the day (closed candles never change); asked again only once a reconnect moves `cov` on
+        key = (instrument.token, now.date())
+        cached = self._history.get(key)
+        if cached is None or cached[0] < cov:
+            for k in [k for k in self._history if k[1] != now.date()]:
+                del self._history[k]
+            self._history[key] = (now, closed_candles(self.base.intraday_candles(instrument, now), now))
+            self.served["history"] += 1
+            cached = self._history[key]
+        else:
+            self.served["feed"] += 1
+        return [c for c in cached[1] if c.start < cov] + live
+
+
+def angel_feed(client) -> Callable[[], object]:
+    """A factory of live-feed connections on the Angel One client's current session."""
+    # the library logs every packet and heartbeat at INFO; Axon keeps its warnings and errors only
+    logging.getLogger("logzero_default").setLevel(logging.WARNING)
+
+    def connect():
+        from SmartApi.smartWebSocketV2 import SmartWebSocketV2  # type: ignore
+
+        api = client.api()  # logs in (or renews the day's session) when needed
+        return SmartWebSocketV2("Bearer " + api.access_token, client.api_key, client.client_id,
+                                api.getfeedToken(), max_retry_attempt=0)  # Axon reconnects itself
+
+    return connect
+
+
+def audit(stream: PriceStream, base, instruments: Sequence[Instrument], now: datetime, sample: int = 5) -> dict:
+    """Compare the feed's bars with Angel One's own candles for a few stocks (after the close).
+    Returns the evidence: bars compared, how far closes, highs and lows differ, volume ratio."""
+    cov = stream.covered_from(now)
+    out = {"stocks": 0, "bars": 0, "missing": 0, "close_diff_pct": 0.0, "high_miss_pct": 0.0,
+           "low_miss_pct": 0.0, "volume_ratio": None, "note": ""}
+    if cov is None:
+        out["note"] = "feed not connected"
+        return out
+    picked = [i for i in instruments if stream.bars(i.token, now)][:sample]
+    close_d, high_d, low_d, vol_feed, vol_hist = [], [], [], 0.0, 0.0
+    for inst in picked:
+        try:
+            hist = closed_candles(base.intraday_candles(inst, now), now)
+        except Exception as exc:  # noqa: BLE001
+            out["note"] = f"history for {inst.symbol} unavailable: {exc}"[:160]
+            continue
+        feed = {c.start: c for c in stream.bars(inst.token, now) if c.start >= cov}
+        out["stocks"] += 1
+        for h in hist:
+            if h.start < cov:
+                continue
+            f = feed.get(h.start)
+            if f is None:
+                out["missing"] += 1
+                continue
+            out["bars"] += 1
+            close_d.append(abs(f.close - h.close) / h.close * 100)
+            high_d.append(max(0.0, h.high - f.high) / h.high * 100)
+            low_d.append(max(0.0, f.low - h.low) / h.low * 100)
+            vol_feed += f.volume
+            vol_hist += h.volume
+    if out["bars"]:
+        out["close_diff_pct"] = round(sum(close_d) / len(close_d), 4)
+        out["high_miss_pct"] = round(sum(high_d) / len(high_d), 4)
+        out["low_miss_pct"] = round(sum(low_d) / len(low_d), 4)
+        out["volume_ratio"] = round(vol_feed / vol_hist, 3) if vol_hist else None
+    return out
+
+
+def audit_line(result: dict) -> str:
+    if not result.get("bars"):
+        return f"bar audit: nothing compared ({result.get('note') or 'no bars'})"
+    return (f"bar audit: {result['bars']} bars of {result['stocks']} stocks vs Angel One candles; "
+            f"close differs {result['close_diff_pct']:.3f}% on average, high missed by {result['high_miss_pct']:.3f}%, "
+            f"low by {result['low_miss_pct']:.3f}%, volume ratio {result['volume_ratio']}, "
+            f"{result['missing']} bars missing from the feed")
+
+
+def audit_json(result: dict) -> str:
+    return json.dumps(result)

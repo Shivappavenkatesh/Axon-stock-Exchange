@@ -2,8 +2,9 @@
 
 08:45  liquidity refresh (20-day ADTV) for every part that is switched on
 09:00  morning brief on Telegram
+09:05  live price feed on (5-minute bars built by Axon; started at once if Axon starts later)
 09:15-15:30  a trading cycle every 5 minutes
-15:35  daily report, API logout, month-end income check
+15:35  daily report, live-feed bar audit, feed off, API logout, month-end income check
 15:50  stop (the Windows task starts Axon again the next weekday at 08:30)
 Weekends and NSE holidays: one log line, nothing else.
 Every tick (about 20 seconds, any hour): Telegram commands (/kill, /resume, /status).
@@ -29,6 +30,7 @@ LIQUIDITY_AT = time(8, 45)
 STOP_AT = time(15, 50)
 PAUSE_ALERT_SECONDS = 180  # ticks are 20 s apart; a longer gap means the process was frozen  # the day's work is done after the 15:35 post-close step
 BRIEF_AT = time(9, 0)
+STREAM_AT = time(9, 5)
 POST_CLOSE_AT = time(15, 35)
 
 
@@ -73,11 +75,26 @@ class Scheduler:
         if t >= BRIEF_AT and self._once(f"brief:{day}"):
             a.alerter.send(self.morning_brief(now), now, key=f"brief:{day}")
             self.payday_reminder(now)
+        if STREAM_AT <= t < MARKET_CLOSE and active & {Mode.PAPER, Mode.LIVE} and self._once(f"stream:{day}"):
+            try:
+                if a.start_stream():
+                    log.info("live feed starting")
+            except Exception as exc:  # noqa: BLE001 - trading carries on with price-history requests
+                a.alerter.send(f"Live price feed did not start ({exc}); using price-history requests today.", now,
+                               key=f"stream:{day}")
         if MARKET_OPEN <= t < MARKET_CLOSE:
             slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
             if slot != self._last_cycle_slot:
                 self._last_cycle_slot = slot
                 a.engine.run_cycle(now)
+                stream = getattr(a, "_stream", None)
+                if stream is not None:
+                    import json
+
+                    a.ledger.beat("feed", now, json.dumps(stream.state(now)))  # for the monitor
+                if stream is not None and slot.minute % 30 == 0:
+                    market = a.market_data()
+                    log.info("%s; %s", stream.status(now), market.request_stats())
         if t >= POST_CLOSE_AT and self._once(f"close:{day}"):
             self.post_close(now)
 
@@ -145,6 +162,13 @@ class Scheduler:
         self.record_benchmark(now)
         path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir, a.settings.monthly_income)
         a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
+        self.bar_audit(now)
+        try:
+            a.stop_stream()
+            if getattr(a, "_stream", None) is not None:
+                a.ledger.beat("feed", now, '{"up": false, "off": true}')
+        except Exception as exc:  # noqa: BLE001
+            log.warning("live feed did not stop cleanly: %s", exc)
         try:
             a.logout()
         except Exception as exc:  # noqa: BLE001
@@ -160,6 +184,23 @@ class Scheduler:
                                now, key=f"income:{book}:{month}")
                 a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
                                key=f"review:{book}:{month}")
+
+    def bar_audit(self, now: datetime) -> None:
+        """Measure the live feed's bars against Angel One's own candles (a few stocks, after the
+        close), so how far the two differ is evidence, not an assumption."""
+        a = self.axon
+        stream = getattr(a, "_stream", None)
+        if stream is None:
+            return
+        try:
+            from axon.stream import audit, audit_json, audit_line
+
+            market = a.market_data()
+            result = audit(stream, getattr(market, "base", market), a.engine.universe, now)
+            a.ledger.log_event(now, "bar_audit", audit_json(result))
+            log.info("%s; %s", audit_line(result), market.request_stats() if hasattr(market, "request_stats") else "")
+        except Exception as exc:  # noqa: BLE001 - the audit must never hold up the close
+            log.warning("bar audit failed: %s", exc)
 
     def run_day(self, poll_seconds: float = 20.0, stop_at: time = STOP_AT) -> str:
         """Run one trading day, then return so the PC can sleep:

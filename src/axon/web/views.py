@@ -175,10 +175,58 @@ def status_strip(ledger: Ledger, settings: Settings, calendar: TradingCalendar, 
         ("Order rate", "≤ 2/s hard limit", ui.PROFIT),
         ("Data today", "clean" if not failed else f"{other} issues · {refused} refused",
          ui.PROFIT if other == 0 else ui.BRAKE),
+        feed_tile(ledger, settings, calendar, now),
+        bar_check_tile(ledger),
         ("ASM/GSM list", asm_text, asm_col),
         (f"Holidays {nxt}", "loaded" if calendar.has_year(nxt) else "missing",
          ui.PROFIT if calendar.has_year(nxt) else ui.BRAKE),
     ]
+
+
+FEED_STALE_MINUTES = 10  # the scheduler saves the feed state every 5-minute cycle
+
+
+def feed_tile(ledger: Ledger, settings: Settings, calendar: TradingCalendar, now: datetime) -> tuple:
+    """The live price feed, as the scheduler last saw it."""
+    label = "Live price feed"
+    if not settings.live_stream:
+        return label, "off · history requests", ui.MUTED
+    beat = ledger.beat_detail("feed")
+    in_session = calendar.in_session(now)
+    if beat is None or beat["ts"].astimezone(IST).date() != now.astimezone(IST).date():
+        return label, ("not started today" if in_session else "starts 09:05"), ui.BRAKE if in_session else ui.MUTED
+    try:
+        st = json.loads(beat["detail"] or "{}")
+    except ValueError:
+        st = {}
+    if st.get("off"):
+        return label, "off after the close", ui.MUTED
+    if in_session and now - beat["ts"] > timedelta(minutes=FEED_STALE_MINUTES):
+        return label, f"no update since {beat['ts'].astimezone(IST):%H:%M}", ui.BRAKE
+    if not st.get("up"):
+        return label, "down · using history requests", ui.BRAKE
+    extra = f" · {st['reconnects']} reconnects" if st.get("reconnects") else ""
+    return label, f"up since {st.get('since', '?')} · bars from {st.get('complete_from', '?')}{extra}", ui.PROFIT
+
+
+def bar_check_tile(ledger: Ledger) -> tuple:
+    """The latest after-close comparison of feed bars with Angel One's candles."""
+    label = "Feed bar check"
+    rows = ledger.events("bar_audit")
+    if not rows:
+        return label, "first check today 15:35", ui.MUTED
+    last = rows[-1]
+    try:
+        r = json.loads(last["detail"])
+    except ValueError:
+        return label, "unreadable", ui.BRAKE
+    day = datetime.fromisoformat(last["ts"]).astimezone(IST)
+    if not r.get("bars"):
+        return label, f"{day:%d %b}: nothing compared", ui.BRAKE
+    worst = max(r.get("close_diff_pct", 0), r.get("high_miss_pct", 0), r.get("low_miss_pct", 0))
+    colour = ui.PROFIT if worst < 0.1 else ui.BRAKE
+    return label, (f"{day:%d %b}: {r['bars']} bars · close ±{r['close_diff_pct']:.2f}% · "
+                   f"high/low −{max(r['high_miss_pct'], r['low_miss_pct']):.2f}%"), colour
 
 
 # ---------------------------------------------------------------------- safety
