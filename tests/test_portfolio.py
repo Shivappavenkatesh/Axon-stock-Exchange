@@ -165,6 +165,25 @@ def _render_screen(name):
     getattr(screens, name)()
 
 
+def test_reports_screen_shows_the_lab(system, monkeypatch):
+    # after test_monitor_page_renders_read_only: Streamlit keeps page state within a process
+    from streamlit.testing.v1 import AppTest
+
+    system.data.set_climb("AAA-EQ")
+    system.data.set_climb("BBB-EQ", start=1500)
+    system.engine.run_cycle(at(10, 20))
+    system.engine.run_cycle(at(14, 45))
+    system.ledger.close()
+    system.engine.lab.ledger.close()
+    monkeypatch.setenv("AXON_DB_PATH", str(system.settings.db_path))
+    app = AppTest.from_function(_render_screen, args=("reports_screen",), default_timeout=60)
+    app.run()
+    assert not app.exception, app.exception
+    assert any("Lab book: every signal" in m.value for m in app.markdown)
+    shown = app.dataframe[-1].value  # the Orders tab's table comes first
+    assert "ALL SIGNALS" in set(shown["Paper book did"]) and "cost test failed" in set(shown["Paper book did"])
+
+
 def test_monitor_views_feed_today_and_safety(system):
     from axon.web import views
 

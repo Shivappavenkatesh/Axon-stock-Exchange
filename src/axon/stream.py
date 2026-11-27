@@ -156,10 +156,21 @@ class PriceStream:
     def _close_ws(self) -> None:
         ws = self._ws
         if ws is not None:
+            import logging as _logging
+
+            wslog = _logging.getLogger("websocket")
+            level = wslog.level
+            if self._stop.is_set():
+                # on a deliberate stop the library's own close callback raises (a signature bug in
+                # SmartWebSocketV2._on_close, 27 Nov 2026); harmless, so kept out of the error log
+                wslog.setLevel(_logging.CRITICAL)
             try:
                 ws.close_connection()
             except Exception:  # noqa: BLE001 - closing a dead socket
                 pass
+            finally:
+                if self._stop.is_set():
+                    _schedule_level_reset(wslog, level)
 
     def _run(self) -> None:
         delay = self.reconnect_first
@@ -245,6 +256,15 @@ class PriceStream:
         if cov is None:
             return f"live feed down ({self.last_error or 'not connected'})"
         return f"live feed up since {self._connected_at:%H:%M}, complete bars from {cov:%H:%M}, {self.ticks} ticks"
+
+
+def _schedule_level_reset(logger, level, after: float = 5.0) -> None:
+    """The close callback runs on the socket's thread just after close_connection returns."""
+    import threading
+
+    t = threading.Timer(after, lambda: logger.setLevel(level))
+    t.daemon = True
+    t.start()
 
 
 class StreamingMarketData:

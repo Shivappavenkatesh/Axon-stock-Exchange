@@ -144,16 +144,16 @@ class RiskEngine:
                 return Approval(False, f"{sym} already held ({', '.join(same_book)})")
         elif f"{book}:{part.value}" in holders:
             return Approval(False, f"{sym} already held by {part.value}")
-        if part is Part.INTRADAY:
+        if part is Part.INTRADAY and self.s.intraday.max_trades_per_day > 0:
             if self.ledger.entries_today(book, part, now.date()) >= self.s.intraday.max_trades_per_day:
                 return Approval(False, f"intraday limit of {self.s.intraday.max_trades_per_day} trades a day reached")
         if part is Part.SWING:
             open_swing = self.ledger.open_positions(book, part)
-            if len(open_swing) >= self.s.swing.max_open:
+            if 0 < self.s.swing.max_open <= len(open_swing):
                 return Approval(False, f"swing already has {self.s.swing.max_open} open positions")
             sector = signal.instrument.sector or "unknown"
             same = [p for p in open_swing if (p.meta.get("sector") or "unknown") == sector]
-            if signal.instrument.sector and len(same) >= self.s.swing.max_per_sector:
+            if signal.instrument.sector and 0 < self.s.swing.max_per_sector <= len(same):
                 return Approval(False, f"swing already has {self.s.swing.max_per_sector} positions in {sector}")
         sleeve = capital * self.s.capital_split[part] / 100.0
         exposure = sum(p.market_value for p in self.ledger.open_positions(book, part))

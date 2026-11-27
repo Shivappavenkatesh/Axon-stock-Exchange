@@ -5,6 +5,7 @@ path is the one that trades (finding 4)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from axon.alerts import Alerter
@@ -110,8 +111,15 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
         intraday_strategy = OpeningRangeBreakoutStrategy(settings.orb, orb_planner.setups)
     else:
         intraday_strategy = IntradayVwapStrategy(settings.intraday)
+    lab = None
+    if settings.lab:
+        from axon.lab import Lab, default_path as lab_path
+
+        main = str(getattr(ledger, "path", settings.db_path))
+        path = settings.lab_db_path or (":memory:" if main == ":memory:" else lab_path(Path(main)))
+        lab = Lab(Ledger(path), paper_broker, CostModel(settings.costs), settings.restricted_symbols)
     engine = Engine(
-        settings=settings, ledger=ledger, calendar=calendar,
+        settings=settings, ledger=ledger, calendar=calendar, lab=lab,
         strategies={Part.INTRADAY: intraday_strategy,
                     Part.SWING: SwingTrendStrategy(settings.swing, calendar),
                     Part.CORE: "core"},  # the core is planned by Engine._run_core (strategies/core.py)

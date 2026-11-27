@@ -31,6 +31,7 @@ from axon.clock import IST, TradingCalendar, parse_hhmm
 from axon.config import Settings
 from axon.costs import CostModel
 from axon.evaluation import pass_test
+from axon.lab import held_instruments
 from axon.ledger import Ledger
 from axon.market_data import DataGuard, DataUnavailable, MarketData, closed_candles
 from axon.market_filter import FilterState, drawdown_from_peak, fetch_intraday_filter, nifty_trend
@@ -96,6 +97,7 @@ class PartResult:
     skipped: List[str] = field(default_factory=list)
     brakes: str = ""
     market_filter: str = ""
+    lab: List[str] = field(default_factory=list)  # what the lab book did (axon/lab.py)
 
 
 @dataclass
@@ -118,8 +120,9 @@ class Engine:
                  strategies: Dict[Part, object], data_for_mode: Callable[[Mode], MarketData],
                  broker_for_mode: Callable[[Mode], object], alerter: Alerter, universe: Sequence[Instrument],
                  surveillance: Optional[Set[str]] = None, filter_override: Optional[Callable] = None,
-                 core_assets: Optional[CoreAssets] = None):
+                 core_assets: Optional[CoreAssets] = None, lab=None):
         self.s = settings
+        self.lab = lab  # the no-limits lab book beside PAPER and LIVE (axon/lab.py), or None
         self.ledger = ledger
         self.calendar = calendar
         self.strategies = strategies
@@ -173,6 +176,11 @@ class Engine:
                      len(p.entries), len(p.exits), f"; {p.market_filter}" if p.market_filter else "")
             for line in p.entries + p.exits:
                 log.info("  %s", line)
+            if p.lab:
+                log.info("  lab: %d entries and exits (python -m axon lab)",
+                         sum(1 for x in p.lab if x.startswith(("lab: BUY", "lab: SELL"))))
+                for line in p.lab:
+                    log.debug("  %s", line)
         return result
 
     def _mark_all_holdings(self, now: datetime) -> None:
@@ -228,14 +236,17 @@ class Engine:
         decision = uses_daily and strategy.entry_window_open(now) and not self.decided_today(part, book, now)
         source = self.data_for_mode(mode)
         positions = self.ledger.open_positions(book, part)
+        lab = self.lab if mode in (Mode.PAPER, Mode.LIVE) else None
+        halted = not uses_daily and self.ledger.is_halted(book, part, now.date())
         if uses_daily:
-            entry_possible = decision
+            entry_possible = window = decision
         else:
-            entry_possible = strategy.entry_window_open(now) and not self.ledger.is_halted(book, part, now.date())
-        candidates = self.candidates(part) if entry_possible else []
-        if candidates and getattr(strategy, "once_per_day", False):
-            entered = self.ledger.symbols_entered_today(book, part, now.astimezone(IST).date())
-            candidates = [i for i in candidates if i.symbol not in entered]
+            window = strategy.entry_window_open(now)
+            entry_possible = window and not halted
+        candidates = self.candidates(part) if entry_possible or (lab is not None and window) else []
+        once_per_day = getattr(strategy, "once_per_day", False)
+        entered = (self.ledger.symbols_entered_today(book, part, now.astimezone(IST).date())
+                   if candidates and once_per_day else set())
 
         # 2. real prices, checked. The Nifty 50 quote doubles as the exchange-status check:
         #    no fresh index price means no trading this cycle.
@@ -254,9 +265,21 @@ class Engine:
             return res
         quotes.update(c_quotes)
         candles.update(c_candles)
+        lab_held = []
+        if lab is not None:
+            lab_held = held_instruments(lab, part, [i.symbol for i in held] + list(c_quotes))
+            if lab_held:
+                try:  # the lab never stops the paper book: its own prices are best effort
+                    l_quotes, l_candles = self._load(source, lab_held, now, required=False, book=book,
+                                                     intraday=not uses_daily, screen=lambda s, q: True)
+                    quotes.update(l_quotes)
+                    candles.update(l_candles)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("lab prices unavailable: %s", exc)
         daily: Dict[str, List[Candle]] = {}
         if decision:
-            daily = self._load_daily(source, held + [i for i in candidates if i.symbol in c_quotes], now, book,
+            daily = self._load_daily(source, held + [i for i in candidates if i.symbol in c_quotes]
+                                     + [i for i in lab_held if i.symbol in quotes], now, book,
                                      strategy.history_needed())
         view = MarketView(now=now, quotes=quotes, intraday=candles, daily=daily, decision=decision,
                           candidates=[i.symbol for i in candidates])
@@ -282,46 +305,76 @@ class Engine:
                 r = requests[p.id]
                 res.exits.append(self._exit(p, r.reason, quotes.get(p.symbol), mode, now, quantity=r.quantity,
                                             meta=r.meta))
+        if lab is not None:
+            try:
+                lab.ensure_funded(now)
+                lab.mark(quotes, now)
+                res.lab.extend(lab.exits(strategy, part, view, now))
+            except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
+                log.warning("lab exits failed for %s: %s", part.value, exc)
 
         # 5. intraday daily stop
         capital = self.ledger.nav(book)
+        gate = ""  # the first rule that stops the paper book entering this cycle
         if part is Part.INTRADAY and self.risk.check_intraday_daily_stop(book, now, capital):
             self.alerter.send(f"Intraday ({book}) stopped for the day: loss limit of "
                               f"{self.s.intraday.daily_loss_stop_pct}% reached", now,
                               key=f"halt:{book}:{now.date()}")
             res.skipped.append("intraday halted for the day")
-            return res
+            gate = "intraday halted for the day"
 
         if decision:
             self._mark_decided(part, book, now)
 
         # pass and deletion tests: a part that failed stops entering and steps down when flat
-        verdict = self._evidence_verdict(part, mode, now)
-        if verdict:
-            res.skipped.append(verdict)
-            return res
+        if not gate:
+            verdict = self._evidence_verdict(part, mode, now)
+            if verdict:
+                res.skipped.append(verdict)
+                gate = verdict
 
-        # 6. entries
-        if not entry_possible or not candidates:
+        # 6. entries. Without the lab, the first rule that stops the paper book ends the cycle;
+        #    with it, the signals are still taken by the lab, labelled with that rule.
+        if not gate and not entry_possible:
+            gate = "intraday halted for the day" if halted else "entry window closed"
+        if not candidates:
             return res
-        if not brakes.entries_allowed:
+        if not gate and not brakes.entries_allowed:
             res.skipped.append(brakes.describe())
-            return res
-        if self.ledger.kill_switch().get("active"):
+            gate = brakes.describe()
+        if not gate and self.ledger.kill_switch().get("active"):
             res.skipped.append("kill switch on")
-            return res
-        mfilter = self._market_filter(part, source, now)
-        res.market_filter = mfilter.reason
-        if not mfilter.allowed:
-            res.skipped.append(f"market filter: {mfilter.reason}")
+            gate = "kill switch on"
+        if not gate:
+            mfilter = self._market_filter(part, source, now)
+            res.market_filter = mfilter.reason
+            if not mfilter.allowed:
+                res.skipped.append(f"market filter: {mfilter.reason}")
+                gate = f"market filter: {mfilter.reason}"
+        if gate and lab is None:
             return res
         if uses_daily:
             ok_candidates = [i for i in candidates if i.symbol in daily]
         else:
             ok_candidates = [i for i in candidates if i.symbol in c_candles]
+        kill = bool(self.ledger.kill_switch().get("active")) if lab is not None else False
         for signal in strategy.entries(ok_candidates, view):
-            outcome = self._enter(signal, mode, now, brakes, quotes)
-            (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
+            sym = signal.instrument.symbol
+            if gate:
+                outcome = f"skip {sym}: {gate}"
+            elif sym in entered:
+                outcome = f"skip {sym}: already traded today"  # one breakout per stock per day
+            else:
+                outcome = self._enter(signal, mode, now, brakes, quotes)
+                (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
+            if lab is not None:
+                try:
+                    res.lab.append(lab.enter(signal, outcome, strategy=strategy, rules=self.rules_for(part),
+                                             sizing_capital=self.ledger.nav(book),
+                                             adtv=self.ledger.latest_adtv(sym), quote=quotes.get(sym), now=now,
+                                             kill_switch=kill, once_per_day=once_per_day))
+                except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
+                    log.warning("lab entry failed for %s: %s", sym, exc)
         return res
 
     def _evidence_verdict(self, part: Part, mode: Mode, now: datetime) -> str:
@@ -853,6 +906,8 @@ class Engine:
         room = self.risk.sleeve_room(book, signal.part, capital)
         qty = min(qty, math.floor(room / signal.price)) if signal.price > 0 else 0
         if qty < 1:
+            if size.quantity >= 1:
+                return f"skip {sym}: {signal.part.value} money all in use (room for 0 of {size.quantity} shares)"
             return f"skip {sym}: size rounds to zero ({size.limited_by})"
         if qty < size.quantity * MIN_SHARE_OF_PLAN:
             return (f"skip {sym}: {signal.part.value} money nearly all in use "

@@ -74,6 +74,12 @@ def today(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict:
         "open_pnl": round(sum(h["pnl"] for h in held), 2), "positions": len(held),
         "trades_left": max(0, settings.intraday.max_trades_per_day - used),
         "trades_limit": settings.intraday.max_trades_per_day,
+        # the tile: "2 of 3" with a limit, "7 taken" without one (0 = no limit)
+        "trades_text": (f"{max(0, settings.intraday.max_trades_per_day - used)} of "
+                        f"{settings.intraday.max_trades_per_day}" if settings.intraday.max_trades_per_day
+                        else f"{used} taken"),
+        "trades_label": "Intraday trades left" if settings.intraday.max_trades_per_day else "Intraday trades",
+        "trades_note": "daily limit" if settings.intraday.max_trades_per_day else "no daily limit",
         "costs_actual": round(sum(o["actual_cost"] or 0.0 for o in filled), 2),
         "costs_expected": round(sum(o["expected_cost"] or 0.0 for o in filled), 2),
         "orders": len(filled),

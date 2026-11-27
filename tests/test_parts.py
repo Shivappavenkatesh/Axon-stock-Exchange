@@ -144,9 +144,14 @@ def test_swing_target_r_is_set_by_costs(system):
 
 
 def test_swing_limits_open_positions_and_sectors(system):
+    import dataclasses
+
     from axon.risk import RiskEngine
 
-    risk = RiskEngine(system.settings, system.ledger)
+    # off by default in the paper phase (0 = no limit); still enforced when set
+    s = dataclasses.replace(system.settings, swing=dataclasses.replace(system.settings.swing, max_open=10,
+                                                                         max_per_sector=3))
+    risk = RiskEngine(s, system.ledger)
     now = at(15, 15)
     for i in range(3):
         system.ledger.open_position(ts=now, book="paper", part=Part.SWING, symbol=f"S{i}-EQ", token=str(i),
@@ -163,6 +168,8 @@ def test_swing_limits_open_positions_and_sectors(system):
                                     meta={"sector": f"X{i}"})
     a = risk.approve_entry(other, "paper", now, risk.current_brakes("paper"), 1_000_000)
     assert not a.ok and "10 open positions" in a.reason
+    assert RiskEngine(system.settings, system.ledger).approve_entry(sig, "paper", now, risk.current_brakes("paper"),
+                                                                    1_000_000).ok  # no limits by default
 
 
 def test_swing_bear_market_blocks_new_buys(swing):

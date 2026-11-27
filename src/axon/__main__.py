@@ -9,6 +9,8 @@
   python -m axon setup-angel             Angel One API key, PIN and TOTP secret, login-tested (written to .env)
   python -m axon history download|check  owned daily price history (data/history.sqlite3)
   python -m axon intraday download|check  owned 5-minute history for intraday research (data/intraday.sqlite3)
+  python -m axon vwap-backtest [--start D] [--end D]  the live intraday strategy on 5-minute history
+  python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
   python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
@@ -82,6 +84,11 @@ def main(argv=None) -> int:
     sp = sub.add_parser("intraday", help="owned 5-minute history for intraday research")
     sp.add_argument("action", choices=["download", "check"])
     sp.add_argument("--since", default="2020-01-01")
+    sp = sub.add_parser("vwap-backtest", help="the VWAP intraday strategy on 5-minute history, exit rules compared")
+    sp.add_argument("--start", default="2020-03-01")
+    sp.add_argument("--end", default="")
+    sp = sub.add_parser("lab", help="the lab book: every signal taken with no limits (data/lab.sqlite3)")
+    sp.add_argument("--since", default="")
     sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
     sp.add_argument("--start", default="")
     sp.add_argument("--end", default="")
@@ -171,6 +178,18 @@ def main(argv=None) -> int:
         return _intraday(axon, args)
     if args.cmd == "orb-backtest":
         return _orb_backtest(axon, args)
+    if args.cmd == "vwap-backtest":
+        return _vwap_backtest(axon, args)
+    if args.cmd == "lab":
+        from datetime import date as _date
+
+        from axon.lab import render, report
+
+        if axon.engine.lab is None:
+            print("The lab book is off (AXON_LAB=false).")
+            return 1
+        print(render(report(axon.engine.lab.ledger, _date.fromisoformat(args.since) if args.since else None)))
+        return 0
     if args.cmd == "backtest":
         return _backtest(axon, args)
     if args.cmd == "preflight":
@@ -288,8 +307,9 @@ def _history(axon, args) -> int:
         start = end - timedelta(days=int(args.years * 365.25))
         log = logging.getLogger("axon.history")
         log.info("downloading %d instruments from %s", len(instruments), start)
-        result = download(store, axon.angel(), instruments, start, end,
-                          progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
+        with _awake():
+            result = download(store, axon.angel(), instruments, start, end,
+                              progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
         failed = {k: v for k, v in result.items() if v.startswith("failed")}
         print(f"history: {len(result) - len(failed)} of {len(result)} instruments stored in {store.path}")
         for k, v in failed.items():
@@ -306,6 +326,23 @@ def _history(axon, args) -> int:
     return 0
 
 
+class _awake:
+    """Keep Windows awake for a long download: an unattended overnight download stopped on
+    27 Nov 2026 when the PC went to sleep at 02:16 and resumed only at 08:07."""
+
+    def __enter__(self):
+        from axon.keepawake import keep_awake
+
+        keep_awake()
+        return self
+
+    def __exit__(self, *exc):
+        from axon.keepawake import allow_sleep
+
+        allow_sleep()
+        return False
+
+
 def _intraday(axon, args) -> int:
     from datetime import date
 
@@ -317,8 +354,9 @@ def _intraday(axon, args) -> int:
         log = logging.getLogger("axon.intraday_history")
         start, end = date.fromisoformat(args.since), now_ist().date()
         log.info("downloading 5-minute history for %d stocks from %s", len(instruments), start)
-        result = download(store, axon.angel(), instruments, start, end,
-                          progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
+        with _awake():
+            result = download(store, axon.angel(), instruments, start, end,
+                              progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
         bad = {k: v for k, v in result.items() if not (v.startswith("ok") or v == "up to date")}
         print(f"intraday history: {len(result) - len(bad)} of {len(instruments)} stocks complete in {store.path}")
         for k, v in bad.items():
@@ -344,6 +382,25 @@ def _orb_backtest(axon, args) -> int:
                       start=date.fromisoformat(args.start) if args.start else None,
                       end=date.fromisoformat(args.end) if args.end else None,
                       stops=stops, top=args.top or None)
+    path = save_report(report, axon.settings.reports_dir)
+    print(report)
+    print(f"report saved: {path}")
+    return 0
+
+
+def _vwap_backtest(axon, args) -> int:
+    from datetime import date
+
+    from axon.intraday_history import IntradayStore, default_path
+    from axon.vwap_backtest import render, run, save_report
+
+    store = IntradayStore(default_path())
+    universe = [i for i in axon.engine.universe if i.token]
+    start = date.fromisoformat(args.start)
+    end = date.fromisoformat(args.end) if args.end else now_ist().date()
+    results = run(store, axon.settings, universe, start, end,
+                  progress=lambda k, n, s: print(f"{k}/{n} {s}", flush=True))
+    report = render(results, start, end, len(universe))
     path = save_report(report, axon.settings.reports_dir)
     print(report)
     print(f"report saved: {path}")

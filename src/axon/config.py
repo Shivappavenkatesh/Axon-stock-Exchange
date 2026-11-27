@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from axon.models import Part
 
@@ -64,8 +64,9 @@ class IntradayRules:
     atr_period: int = 14
     risk_pct: float = 0.25          # % of total capital per trade
     adtv_cap_pct: float = 0.25      # capacity: at most 0.25% of the stock's ADTV
-    capital_cap_pct: float = 5.0    # % of total capital per position
-    max_trades_per_day: int = 3
+    capital_cap_pct: float = 2.5    # % of total capital per position: 4 fit in the 10% sleeve at once
+    max_trades_per_day: int = 0     # 0 = no limit (paper phase, 27 Nov 2026; was 3). The money in the
+                                    # 10% allocation and the daily loss stop still limit the day
     daily_loss_stop_pct: float = 1.0  # % of total capital
     max_vix: float = 20.0           # review fix: the spec names India VIX but no level
     pass_test_trades: int = 60
@@ -101,7 +102,7 @@ class SwingRules:
     stop_atr: float = 3.0            # spec said 2.0; 3.0 from research (docs/research/2026-11-22-...)
     risk_pct: float = 0.75           # % of total capital per trade
     adtv_cap_pct: float = 1.0        # capacity: at most 1% of the stock's ADTV
-    capital_cap_pct: float = 10.0    # % of total capital per position
+    capital_cap_pct: float = 3.0     # % of total capital per position: 10 fit in the 30% sleeve (was 10.0)
     target_r_low: float = 2.0        # 2R when costs are under 0.1R ...
     target_r_high: float = 3.0       # ... rising to 3R when costs approach 0.2R
     cost_r_low: float = 0.1
@@ -112,8 +113,8 @@ class SwingRules:
     # stop_atr=2.0, require_ma_stack=false, near_high_pct=0
     require_ma_stack: bool = True    # also require the 50-day average above the 200-day (research: on)
     near_high_pct: float = 10.0      # also require the price within this % of its 52-week high (0 = off)
-    max_open: int = 10
-    max_per_sector: int = 3
+    max_open: int = 0                # 0 = no limit (paper phase, 27 Nov 2026; was 10)
+    max_per_sector: int = 0          # 0 = no limit (paper phase, 27 Nov 2026; was 3)
     pass_test_trades: int = 30
     daily_history_days: int = 260
 
@@ -223,6 +224,8 @@ class Settings:
     live_stream: bool = True         # 5-minute bars from Angel One's live feed (False: price history requests)
     intraday_strategy: str = "vwap"  # "vwap" (VWAP momentum) or "orb" (opening-range breakout)
     orb: OrbRules = field(default_factory=OrbRules)
+    lab: bool = True                 # the lab book: every signal, no limits (axon/lab.py)
+    lab_db_path: Optional[Path] = None  # default: lab.sqlite3 next to the ledger
 
 
 INTRADAY_STRATEGIES = ("vwap", "orb")
@@ -245,6 +248,8 @@ def load_settings() -> Settings:
     intraday = IntradayRules(
         max_vix=_f("AXON_INTRADAY_MAX_VIX", 20.0),
         risk_pct=_f("AXON_INTRADAY_RISK_PCT", 0.25),
+        capital_cap_pct=_f("AXON_INTRADAY_POSITION_CAP_PCT", 2.5),
+        max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
     )
     restricted = frozenset(
         s.strip().upper() for s in os.getenv("AXON_RESTRICTED_SYMBOLS", "").split(",") if s.strip()
@@ -264,6 +269,9 @@ def load_settings() -> Settings:
         swing=SwingRules(
             decision_time=_s("AXON_SWING_DECISION_TIME", "15:15"),
             risk_pct=_f("AXON_SWING_RISK_PCT", 0.75),
+            capital_cap_pct=_f("AXON_SWING_POSITION_CAP_PCT", 3.0),
+            max_open=_i("AXON_SWING_MAX_OPEN", 0),
+            max_per_sector=_i("AXON_SWING_MAX_PER_SECTOR", 0),
         ),
         core=CoreRules(
             decision_time=_s("AXON_CORE_DECISION_TIME", "10:00"),
@@ -276,6 +284,8 @@ def load_settings() -> Settings:
         stale_after_seconds=_i("AXON_STALE_AFTER_SECONDS", 600),
         live_stream=_b("AXON_STREAM", True),
         intraday_strategy=_intraday_strategy(_s("AXON_INTRADAY_STRATEGY", "vwap")),
+        lab=_b("AXON_LAB", True),
+        lab_db_path=Path(_s("AXON_LAB_DB_PATH", "")) if _s("AXON_LAB_DB_PATH", "") else None,
         orb=OrbRules(stop_atr=_f("AXON_ORB_STOP_ATR", 0.10), top=_i("AXON_ORB_TOP", 5)),
         max_orders_per_second=rate,
         one_position_per_stock_across_parts=_b("AXON_ONE_POSITION_ACROSS_PARTS", True),

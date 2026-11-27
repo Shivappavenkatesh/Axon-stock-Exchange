@@ -215,6 +215,8 @@ class Ledger:
         drawdown = 0.0 if peak <= 0 else max(0.0, (peak - npu) / peak * 100.0)
         with self.tx() as conn:
             conn.execute("UPDATE books SET peak_nav_per_unit=?, updated_ts=? WHERE book=?", (peak, _iso(ts), book))
+            # each part's cycle takes a snapshot at the same moment: keep one row per moment
+            conn.execute("DELETE FROM nav_history WHERE ts=? AND book=?", (_iso(ts), book))
             conn.execute(
                 "INSERT INTO nav_history(ts, book, nav, units, nav_per_unit, drawdown_pct) VALUES (?,?,?,?,?,?)",
                 (_iso(ts), book, nav, units, npu, drawdown),

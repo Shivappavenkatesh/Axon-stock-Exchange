@@ -60,15 +60,22 @@ def test_f2_repeating_signal_is_bought_once(system):
 
 
 def test_f2_daily_trade_limit_blocks_the_next_entry(system):
+    import dataclasses
+
     ledger, now = system.ledger, at(10, 20)
-    for sym in SYMBOLS[:3]:
+    limit = 3  # off by default in the paper phase (0 = no limit); still enforced when set
+    settings = dataclasses.replace(system.settings,
+                                   intraday=dataclasses.replace(system.settings.intraday, max_trades_per_day=limit))
+    for sym in [f"T{i}-EQ" for i in range(limit)]:
         ledger.record_order(ts=now, book="paper", part=Part.INTRADAY, symbol=sym, side="BUY", quantity=1,
                             order_type="MARKET", reference_price=100, status="FILLED", fill_price=100,
                             filled_quantity=1)
-    risk = RiskEngine(system.settings, ledger)
+    risk = RiskEngine(settings, ledger)
     sig = Signal(Part.INTRADAY, Instrument("DDD-EQ", "4"), 100, 98, 104, 1, "test")
     approval = risk.approve_entry(sig, "paper", now, risk.current_brakes("paper"), 1_000_000)
-    assert not approval.ok and "3 trades a day" in approval.reason
+    assert not approval.ok and f"{limit} trades a day" in approval.reason
+    unlimited = RiskEngine(system.settings, ledger)
+    assert unlimited.approve_entry(sig, "paper", now, unlimited.current_brakes("paper"), 1_000_000).ok
 
 
 # 3 ------------------------------------------------------------------ open order API
@@ -269,6 +276,9 @@ def test_f9_ranking_ignores_trade_history(system):
 
 # 10 ------------------------------------------------------------------ daily report
 def test_f10_report_lists_every_fill_and_matches_ledger(system):
+    # the real book's ₹1 crore: at the fixture's ₹10L a 2.5% position is so small that the flat
+    # brokerage fails the cost test
+    system.ledger.record_cash_flow("paper", "deposit", 9_000_000, MONDAY.replace(hour=8))
     system.data.set_climb("AAA-EQ")
     system.data.set_climb("BBB-EQ", start=1500)
     system.engine.run_cycle(at(10, 20))

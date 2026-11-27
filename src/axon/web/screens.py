@@ -207,7 +207,7 @@ def mission_control() -> None:
             _html(ui.title_block("Today") + ui.tiles([
                 ("Realised", ui.inr(t["realised"], sign=True), f"{t['closed']} closed trade(s)", ui.tone(t["realised"])),
                 ("Open P&L", ui.inr(t["open_pnl"], sign=True), f"{t['positions']} positions", ui.tone(t["open_pnl"])),
-                ("Intraday trades left", f"{t['trades_left']} of {t['trades_limit']}", "daily limit", ui.TEXT),
+                (t["trades_label"], t["trades_text"], t["trades_note"], ui.TEXT),
                 ("Costs", ui.inr(t["costs_actual"]), f"expected {ui.inr(t['costs_expected'])}", ui.BRAKE),
             ]))
         pos_col, feed_col = st.columns([2.3, 1.05])
@@ -266,7 +266,7 @@ def trades_screen() -> None:
     t = views.today(ledger, settings, book, now)
     rows = views.positions(ledger, book, now)
     _html(ui.tiles([("Open", str(len(rows)), "positions", ui.TEXT),
-                    ("Intraday trades left", f"{t['trades_left']} of {t['trades_limit']}", "today", ui.TEXT),
+                    (t["trades_label"], t["trades_text"], "today", ui.TEXT),
                     ("Realised today", ui.inr(t["realised"], sign=True), f"{t['closed']} closed",
                      ui.tone(t["realised"]))], columns=3))
     view = st.segmented_control("View", ["Live", "Today", "History"], default="Live", key="trades_view",
@@ -518,7 +518,9 @@ def reports_screen() -> None:
                                                        ("Evening wrap", "How today went", "/wrap"),
                                                        ("Alerts", "Everything Axon told you", "/alerts"),
                                                        ("Income", "Month-end payout", "/income")]], four=True))
-    tab_perf, tab_alloc, tab_orders = st.tabs(["Performance", "Allocation", "Orders"])
+    tab_perf, tab_alloc, tab_orders, tab_lab = st.tabs(["Performance", "Allocation", "Orders", "Lab"])
+    with tab_lab:
+        _lab_tab(settings)
     with tab_perf:
         perf = performance(ledger, book)
         if len(perf["days"]) < 2:
@@ -572,6 +574,33 @@ def reports_screen() -> None:
 
 
 # ---------------------------------------------------------------------- Me / Settings
+def _lab_tab(settings) -> None:
+    """The lab book (axon/lab.py): every signal taken with no limits, grouped by what the
+    paper book did with it, so each rule shows what the trades it stopped would have made."""
+    from pathlib import Path
+
+    from axon.lab import default_path, report
+
+    if not settings.lab:
+        st.info("The lab book is off (AXON_LAB=false).")
+        return
+    path = settings.lab_db_path or default_path(Path(settings.db_path))
+    if not Path(path).exists():
+        st.info("The lab book starts with the next trading cycle.")
+        return
+    rep = report(Ledger(path))
+    _html(ui.title_block("Lab book: every signal, no limits",
+                         f"{rep['closed']} closed, {rep['open']} open. Same prices, fills and costs as paper; "
+                         "a rule earns its place when the trades it stopped lose money."))
+    if not rep["rows"]:
+        st.info("No closed lab trades yet.")
+        return
+    df = pd.DataFrame(rep["rows"]).rename(columns={"part": "Part", "paper": "Paper book did", "trades": "Trades",
+                                                   "win_pct": "Win %", "avg_r": "Avg R", "net": "Net ₹"})
+    df["Paper book did"] = df["Paper book did"].replace({"all": "ALL SIGNALS"})
+    st.dataframe(df, hide_index=True, width="stretch")
+
+
 def me_screen() -> None:
     ledger, settings, cal, now, book = _ctx()
     _html(ui.header("Me", "Your book, your rules and how this monitor is reached.", [ui.chip(book.upper())]))
@@ -586,7 +615,7 @@ def me_screen() -> None:
             ("Brakes", f"−{b_.halve_risk_at:g} / −{b_.no_new_entries_at:g} / −{b_.close_satellites_at:g}%"),
             ("Intraday strategy", views.intraday_rules(settings)["name"]),
             ("Intraday rule", views.intraday_rules(settings)["rule"]),
-            ("Intraday", f"{settings.intraday.max_trades_per_day} trades a day, stop at "
+            ("Intraday", f"{settings.intraday.max_trades_per_day or 'no limit on'} trades a day, stop at "
                          f"{settings.intraday.daily_loss_stop_pct:g}% loss"),
             ("Paper run before LIVE", f"{settings.paper_run_days} days"),
             ("Monthly income for the savings rate", ui.inr(settings.monthly_income) if settings.monthly_income

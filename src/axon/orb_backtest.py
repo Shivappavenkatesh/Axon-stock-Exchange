@@ -234,7 +234,7 @@ def run_grid(store, settings: Settings, universe: Sequence[Instrument], *, start
                     open_trades: List[Tuple[int, float]] = []
                     taken = 0
                     for cand, fl in items:
-                        if taken >= intr.max_trades_per_day:
+                        if 0 < intr.max_trades_per_day <= taken:
                             break
                         stop_price = fl.entry * (1 - fl.side * k * cand.atr_pct)
                         distance = abs(fl.entry - stop_price)
