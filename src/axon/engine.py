@@ -140,6 +140,9 @@ class Engine:
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
         self._monotonic = time.monotonic  # replaceable in tests
         self._sleep = time.sleep
+        from axon.diskspace import free_gb
+
+        self._free_gb = free_gb  # replaceable in tests
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -151,6 +154,7 @@ class Engine:
         if not self.calendar.in_session(now):
             return CycleResult(now.isoformat(), "outside session")
         result = CycleResult(now.isoformat(), "ok")
+        self._check_disk(now)
         self._mark_all_holdings(now)
         for part, mode in self.ledger.modes().items():
             if mode is Mode.OFF or part not in IMPLEMENTED_PARTS or part not in self.strategies:
@@ -202,7 +206,56 @@ class Engine:
                 log.warning("could not refresh holding prices for %s: %s", book, exc)
                 continue
             if quotes:
+                self._corporate_actions(self.ledger, book, quotes, now)
                 self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
+
+    def _check_disk(self, now: datetime) -> None:
+        from axon.diskspace import LOW_GB, message
+
+        path = self.s.db_path
+        if str(path) == ":memory:":
+            return
+        free = self._free_gb(path)
+        if free is not None and free < LOW_GB:
+            log.warning(message(path, free))
+            self.alerter.send(message(path, free), now, key=f"disk:{now:%Y-%m-%d %H}")
+
+    def _corporate_actions(self, ledger: Ledger, book: str, quotes: Dict[str, Quote], now: datetime) -> None:
+        """Adjust held positions for a bonus issue or split before their stops are checked
+        (axon/corporate_actions.py). Must run before the new prices are stored as marks."""
+        from axon.corporate_actions import big_move, detect
+
+        for p in ledger.open_positions(book):
+            q = quotes.get(p.symbol)
+            if q is None or not p.last_price:
+                continue
+            adj = detect(p.last_price, q.price)
+            if adj is not None:
+                done = ledger.adjust_for_corporate_action(p.id, adj.qty_num, adj.qty_den, now, adj.label)
+                (q0, q1), (e0, e1), (s0, s1) = done["quantity"], done["entry"], done["stop"]
+                text = (f"{p.symbol} ({book} {p.part.value}): price {p.last_price:,.2f} -> {q.price:,.2f} matches a "
+                        f"{adj.label}. Position adjusted, not sold: {q0} -> {q1} shares, entry {e0:,.2f} -> {e1:,.2f}"
+                        + (f", stop {s0:,.2f} -> {s1:,.2f}" if s0 is not None else "")
+                        + ". Check NSE's corporate announcement for the ratio.")
+                log.warning(text)
+                if book != "lab":
+                    self.alerter.send(text, now, key=f"corpaction:{book}:{p.id}:{now.date()}")
+            elif big_move(p.last_price, q.price) and book != "lab":
+                self.alerter.send(f"{p.symbol} ({book} {p.part.value}) moved from {p.last_price:,.2f} to "
+                                  f"{q.price:,.2f} and it matches no bonus or split ratio: the stop rules "
+                                  f"apply. Check for news.", now, key=f"bigmove:{book}:{p.id}:{now.date()}")
+
+    @staticmethod
+    def _adjusted_daily(daily: Dict[str, List[Candle]], positions: Sequence[Position]) -> Dict[str, List[Candle]]:
+        """Daily history of a position adjusted for a bonus or split, on the new price scale."""
+        from axon.corporate_actions import adjust_candles
+
+        out = dict(daily)
+        for p in positions:
+            actions = p.meta.get("corporate_actions") if p.meta else None
+            if actions and p.symbol in out:
+                out[p.symbol] = adjust_candles(out[p.symbol], actions)
+        return out
 
     def _log_once_per_day(self, now: datetime, kind: str, message: str) -> None:
         if not any(e["ts"][:10] == now.date().isoformat() for e in self.ledger.events(kind)):
@@ -281,10 +334,12 @@ class Engine:
             daily = self._load_daily(source, held + [i for i in candidates if i.symbol in c_quotes]
                                      + [i for i in lab_held if i.symbol in quotes], now, book,
                                      strategy.history_needed())
+            daily = self._adjusted_daily(daily, positions)
         view = MarketView(now=now, quotes=quotes, intraday=candles, daily=daily, decision=decision,
                           candidates=[i.symbol for i in candidates])
 
-        # 3. marks and brakes
+        # 3. marks and brakes (a bonus or split is adjusted first, or it reads as a crash)
+        self._corporate_actions(self.ledger, book, quotes, now)
         self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
         brakes = self.risk.evaluate_brakes(book, now)
         res.brakes = brakes.describe()
@@ -308,6 +363,7 @@ class Engine:
         if lab is not None:
             try:
                 lab.ensure_funded(now)
+                self._corporate_actions(lab.ledger, "lab", quotes, now)
                 lab.mark(quotes, now)
                 res.lab.extend(lab.exits(strategy, part, view, now))
             except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
@@ -465,6 +521,7 @@ class Engine:
                               f"No orders placed; it retries next cycle.", now, key=f"data:{book}:core:{now.date()}")
             return res
         quotes.update(c_quotes)
+        self._corporate_actions(self.ledger, book, quotes, now)
         self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
         self.risk.evaluate_brakes(book, now)  # snapshot only: brakes never act on the core
 

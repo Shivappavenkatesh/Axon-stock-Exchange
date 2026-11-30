@@ -174,6 +174,7 @@ def system(tmp_settings):
     ax = build(tmp_settings, alert_sender=sent.append, real_data=data, live_broker=live)
     ax.engine._filter_override = lambda part, now: FilterState(True, "test: filter open")
     ax.engine._sleep = lambda seconds: None  # the scan's refusal pauses are instant in tests
+    ax.engine._free_gb = lambda path: 100.0  # the test PC's own disk must not add alerts
     ax.ledger.record_cash_flow("paper", "deposit", 1_000_000, MONDAY.replace(hour=8))
     for sym in SYMBOLS:
         ax.ledger.save_adtv(sym, MONDAY.date(), 1e10)  # tier A

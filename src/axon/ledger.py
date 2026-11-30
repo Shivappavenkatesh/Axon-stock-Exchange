@@ -152,7 +152,14 @@ class Ledger:
                 yield self._conn
                 self._conn.execute("COMMIT")
             except Exception:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    # when COMMIT itself fails (30 Nov 2026: "database or disk is full") SQLite
+                    # has already rolled back; a second ROLLBACK raised "cannot rollback - no
+                    # transaction is active" and hid the real error
+                    try:
+                        self._conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
                 raise
 
     def _q(self, sql: str, args: tuple = ()) -> List[sqlite3.Row]:
@@ -389,6 +396,39 @@ class Ledger:
                 if ts is not None and book and cur.rowcount:
                     conn.execute("INSERT INTO marks(ts, book, symbol, price) VALUES (?,?,?,?)",
                                  (_iso(ts), book, symbol, price))
+
+    def adjust_for_corporate_action(self, position_id: int, qty_num: int, qty_den: int, ts: datetime,
+                                    label: str) -> dict:
+        """A bonus or split on a held stock: quantity times qty_num/qty_den (rounded down, as
+        the depository credits whole shares), entry, stop, target and last price divided by
+        the same ratio. Value, cost and risk are unchanged. Returns old and new figures."""
+        f = qty_den / qty_num
+        with self.tx() as conn:
+            r = conn.execute("SELECT * FROM positions WHERE id=? AND status='open'", (position_id,)).fetchone()
+            if r is None:
+                raise ValueError(f"no open position {position_id}")
+            meta = json.loads(r["meta"] or "{}")
+            new_qty = r["quantity"] * qty_num // qty_den
+
+            def scale(x):
+                return None if x is None else round(x * f, 4)
+
+            if meta.get("original_quantity"):
+                meta["original_quantity"] = meta["original_quantity"] * qty_num // qty_den
+            meta.setdefault("corporate_actions", []).append(
+                {"ts": _iso(ts), "action": label, "price_factor": f,
+                 "quantity_before": r["quantity"], "quantity_after": new_qty,
+                 "entry_before": r["entry_price"], "stop_before": r["stop"]})
+            conn.execute("UPDATE positions SET quantity=?, entry_price=?, stop=?, target=?, last_price=?, meta=? "
+                         "WHERE id=?",
+                         (new_qty, scale(r["entry_price"]), scale(r["stop"]), scale(r["target"]),
+                          scale(r["last_price"]), json.dumps(meta), position_id))
+            conn.execute("INSERT INTO events(ts, kind, detail) VALUES (?,?,?)",
+                         (_iso(ts), "corporate_action",
+                          json.dumps({"book": r["book"], "symbol": r["symbol"], "position": position_id,
+                                      "action": label, "quantity": [r["quantity"], new_qty]})))
+        return {"symbol": r["symbol"], "quantity": (r["quantity"], new_qty),
+                "entry": (r["entry_price"], scale(r["entry_price"])), "stop": (r["stop"], scale(r["stop"]))}
 
     def mark_history(self, book: str, since: Optional[datetime] = None) -> List[dict]:
         sql, args = "SELECT ts, symbol, price FROM marks WHERE book=?", [book]

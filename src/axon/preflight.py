@@ -62,6 +62,17 @@ def offline_checks(axon, now: datetime) -> List[Check]:
         out.append(("FAIL", "Paper book", "no money: python -m axon deposit paper 10000000"))
     else:
         out.append(("PASS", "Paper book", f"value {nav:,.0f}"))
+    from axon.diskspace import LOW_GB, free_gb, message
+
+    if str(s.db_path) != ":memory:":
+        free = free_gb(s.db_path)
+        if free is None:
+            out.append(("WARN", "Disk space", "could not read the free space"))
+        elif free < LOW_GB:
+            # a warning, not a failure: not trading would also leave the stops unwatched
+            out.append(("WARN", "Disk space", message(s.db_path, free)))
+        else:
+            out.append(("PASS", "Disk space", f"{free:.1f} GB free"))
     out.append(("PASS", "Live orders", "blocked (AXON_STATIC_IP empty)") if not s.static_ip
                else ("WARN", "Live orders", "AXON_STATIC_IP is set: LIVE is possible once a part passes its gate"))
     return out
