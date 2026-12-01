@@ -158,8 +158,11 @@ def tmp_settings(tmp_path, monkeypatch):
     assets.write_text("role,symbol,token,exchange\n" + "".join(f"{r},{s},{t},NSE\n" for r, s, t in CORE_ETFS))
     fundamentals = tmp_path / "fundamentals.csv"
     fundamentals.write_text(FUNDAMENTALS_HEADER)
+    events = tmp_path / "events.csv"
+    events.write_text("date,kind,symbol,name\n")  # no known events unless a test adds them
     s = load_settings()
     return dataclasses.replace(s, db_path=tmp_path / "axon.sqlite3", reports_dir=tmp_path / "reports",
+                               events_file=events,
                                universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",
                                core_assets_file=assets, fundamentals_file=fundamentals, monthly_income=0.0,
                                payday=0, telegram_token="", telegram_chat_id="")

@@ -122,9 +122,26 @@ class Scheduler:
             for p in a.ledger.open_positions(book, Part.SWING):
                 lines.append(f"  swing {p.symbol}: {p.quantity} @ {p.entry_price:.2f}, last {p.last_price:.2f}, "
                              f"stop {p.stop or 0:.2f}, target {p.target or 0:.2f}")
+        lines += self._event_lines(now)
         if a.ledger.kill_switch().get("active"):
             lines.append("- KILL SWITCH IS ON")
         return "\n".join(lines)
+
+    def _event_lines(self, now: datetime) -> list:
+        """Known events ahead (axon/events.py), and a warning when the calendar has run out."""
+        a = self.axon
+        events = getattr(a.engine, "events", None)
+        if events is None:
+            return []
+        day = now.date()
+        held = {p.symbol for book in {"paper", "live"} for p in a.ledger.open_positions(book)}
+        lines = [f"- {x}" for x in events.upcoming(day, a.calendar, held)]
+        last_market, _ = events.horizon()
+        if last_market is None or (last_market - day).days < 60:
+            lines.append(f"- event calendar: no market event on file after "
+                         f"{last_market:%d %b %Y}" if last_market else "- event calendar is empty")
+            lines[-1] += " (add RBI, Budget and election dates to data/events.csv)"
+        return lines
 
     def closed_day_note(self, now: datetime, reason: str) -> None:
         """One Telegram line on weekdays the market is closed, so silence never leaves you

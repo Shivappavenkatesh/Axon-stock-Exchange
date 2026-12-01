@@ -226,6 +226,9 @@ class Settings:
     orb: OrbRules = field(default_factory=OrbRules)
     lab: bool = True                 # the lab book: every signal, no limits (axon/lab.py)
     lab_db_path: Optional[Path] = None  # default: lab.sqlite3 next to the ledger
+    events_file: Path = DATA_DIR / "events.csv"  # known-event calendar (axon/events.py)
+    event_filter: bool = True        # skip new swing/intraday entries around known events
+    results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
 
 
 INTRADAY_STRATEGIES = ("vwap", "orb")
@@ -303,4 +306,7 @@ def load_settings() -> Settings:
         surveillance_file=Path(_s("AXON_SURVEILLANCE_FILE", str(DATA_DIR / "surveillance.txt"))),
         core_assets_file=Path(_s("AXON_CORE_ASSETS_FILE", str(DATA_DIR / "core_assets.csv"))),
         fundamentals_file=Path(_s("AXON_FUNDAMENTALS_FILE", str(DATA_DIR / "fundamentals.csv"))),
+        events_file=Path(_s("AXON_EVENTS_FILE", str(DATA_DIR / "events.csv"))),
+        event_filter=_b("AXON_EVENT_FILTER", True),
+        results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
     )

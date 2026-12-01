@@ -120,7 +120,7 @@ class Engine:
                  strategies: Dict[Part, object], data_for_mode: Callable[[Mode], MarketData],
                  broker_for_mode: Callable[[Mode], object], alerter: Alerter, universe: Sequence[Instrument],
                  surveillance: Optional[Set[str]] = None, filter_override: Optional[Callable] = None,
-                 core_assets: Optional[CoreAssets] = None, lab=None):
+                 core_assets: Optional[CoreAssets] = None, lab=None, events=None):
         self.s = settings
         self.lab = lab  # the no-limits lab book beside PAPER and LIVE (axon/lab.py), or None
         self.ledger = ledger
@@ -131,7 +131,8 @@ class Engine:
         self.alerter = alerter
         self.universe = list(universe)
         self.surveillance = surveillance or set()
-        self.risk = RiskEngine(settings, ledger, self.surveillance)
+        self.events = events  # known-event calendar (axon/events.py), or None
+        self.risk = RiskEngine(settings, ledger, self.surveillance, events, calendar)
         self.guard = DataGuard(settings.stale_after_seconds)
         self._filter_override = filter_override
         self.core_assets = core_assets if core_assets is not None else load_core_assets(settings.core_assets_file)

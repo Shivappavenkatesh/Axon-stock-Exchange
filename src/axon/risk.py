@@ -12,11 +12,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Optional, Set
+from typing import TYPE_CHECKING, Optional, Set
 
+from axon.clock import IST
 from axon.config import Settings
 from axon.ledger import Ledger
 from axon.models import Part, Signal
+
+if TYPE_CHECKING:
+    from axon.clock import TradingCalendar
+    from axon.events import EventCalendar
 
 SATELLITES = {Part.SWING, Part.INTRADAY}
 
@@ -48,10 +53,13 @@ class Approval:
 
 
 class RiskEngine:
-    def __init__(self, settings: Settings, ledger: Ledger, surveillance: Optional[Set[str]] = None):
+    def __init__(self, settings: Settings, ledger: Ledger, surveillance: Optional[Set[str]] = None,
+                 events: Optional["EventCalendar"] = None, calendar: Optional["TradingCalendar"] = None):
         self.s = settings
         self.ledger = ledger
         self.surveillance = surveillance or set()
+        self.events = events        # known-event calendar (axon/events.py); None = no event rule
+        self.calendar = calendar
 
     # ---------------------------------------------------------------- portfolio brakes
     def level_for(self, drawdown_pct: float) -> float:
@@ -137,6 +145,11 @@ class RiskEngine:
             return Approval(False, f"{sym} is on the restricted list")
         if sym in self.surveillance:
             return Approval(False, f"{sym} is under exchange surveillance")
+        if part in SATELLITES and self.s.event_filter and self.events is not None and self.calendar is not None:
+            why = self.events.block_reason(part, sym, now.astimezone(IST).date(), self.calendar,
+                                           self.s.results_lookahead_days)
+            if why:
+                return Approval(False, f"known event: {why}")
         holders = self.ledger.all_open_symbols().get(sym, [])
         if self.s.one_position_per_stock_across_parts:
             same_book = [h for h in holders if h.startswith(f"{book}:")]
