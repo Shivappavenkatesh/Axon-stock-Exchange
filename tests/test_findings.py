@@ -50,6 +50,20 @@ def test_f1_forced_exit_closes_everything_at_2_45(system):
     assert system.ledger.closed_positions("paper")[0]["exit_reason"] == "forced exit 2:45 PM"
 
 
+def test_f1_an_intraday_position_left_open_overnight_closes_on_the_first_cycle(system):
+    """2 Dec 2026: the PC lost power at 11:41 and Axon missed the 2:45 PM forced exit."""
+    system.data.set_climb("AAA-EQ")
+    system.engine.run_cycle(at(10, 20))
+    assert system.ledger.open_positions("paper")
+    wednesday = MONDAY + timedelta(days=2)  # Tuesday 24 Nov is a holiday
+    system.data.set_climb("AAA-EQ", day=wednesday)
+    system.engine.run_cycle(at(9, 20, wednesday))
+    closed = system.ledger.closed_positions("paper")
+    assert system.ledger.open_positions("paper", Part.INTRADAY) == []
+    assert closed and "left open from 23 Nov" in closed[0]["exit_reason"]
+    assert any("still open from 23 Nov" in m for m in system.sent)
+
+
 # 2 ------------------------------------------------------------------ repeat buys
 def test_f2_repeating_signal_is_bought_once(system):
     system.data.set_climb("AAA-EQ")

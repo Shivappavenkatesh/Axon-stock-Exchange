@@ -350,6 +350,23 @@ class Engine:
         # 4. exits first
         positions = self.ledger.open_positions(book, part)
         requests = {r.position_id: r for r in strategy.exits(positions, view)}
+        if part is Part.INTRADAY:
+            # an intraday position from an earlier day means Axon was down at the forced exit
+            # (2 Dec 2026: the PC lost power at 11:41). It closes on the first cycle; in LIVE the
+            # broker has already squared it off, so the alert asks for a check against Angel One.
+            from axon.models import ExitRequest
+
+            today = now.astimezone(IST).date()
+            for p in positions:
+                opened = p.entry_ts.astimezone(IST).date()
+                if opened < today:
+                    requests[p.id] = ExitRequest(p.id, f"intraday position left open from {opened:%d %b} "
+                                                       "(Axon was down at the forced exit)")
+                    self.alerter.send(f"{p.symbol} ({book} intraday) was still open from {opened:%d %b}: Axon was "
+                                      f"not running at the forced exit. Closing it now"
+                                      + ("; check Angel One's order book, the broker squares off MIS "
+                                         "positions itself" if book == "live" else "") + ".",
+                                      now, key=f"carried:{book}:{p.id}")
         if brakes.close_satellites and part in SATELLITES:
             from axon.models import ExitRequest
 
