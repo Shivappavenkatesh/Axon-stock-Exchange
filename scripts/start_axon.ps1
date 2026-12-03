@@ -94,4 +94,16 @@ while ($true) {
     }
     Start-Sleep -Seconds 30
 }
+
+# 5. the paper learner (src\axon\learner.py), after a trading day, once the 16:00 download quiet
+#    hours end; days it misses (PC off) are caught up on the next run
+if ($code -eq 0) {
+    $t = Get-Date
+    if ($t.Hour -eq 15 -and $t.Minute -ge 50) { Start-Sleep -Seconds ((962 - ($t.Hour * 60 + $t.Minute)) * 60) }
+    if ((Get-Date).Hour -ge 16) {
+        Write-Log "learner starting (log: logs\axon-learner.log)"
+        cmd /c "python -m axon learner daily >> `"$(Join-Path $repo 'logs\axon-learner.log')`" 2>&1"
+        Write-Log "learner finished (exit $LASTEXITCODE)"
+    }
+}
 Write-Log "start_axon: done"

@@ -87,6 +87,9 @@ def main(argv=None) -> int:
     sp = sub.add_parser("vwap-backtest", help="the VWAP intraday strategy on 5-minute history, exit rules compared")
     sp.add_argument("--start", default="2020-03-01")
     sp.add_argument("--end", default="")
+    sp = sub.add_parser("learner", help="paper learner: the walk-forward model replayed on each new day")
+    sp.add_argument("action", choices=["daily", "step", "report"])
+    sp.add_argument("--from", dest="first_day", default="", help="first day to trade (first run only)")
     sp = sub.add_parser("lab", help="the lab book: every signal taken with no limits (data/lab.sqlite3)")
     sp.add_argument("--since", default="")
     sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
@@ -180,6 +183,8 @@ def main(argv=None) -> int:
         return _orb_backtest(axon, args)
     if args.cmd == "vwap-backtest":
         return _vwap_backtest(axon, args)
+    if args.cmd == "learner":
+        return _learner(axon, args, now)
     if args.cmd == "lab":
         from datetime import date as _date
 
@@ -367,6 +372,43 @@ def _intraday(axon, args) -> int:
     for r in rows:
         print(f"  {r['symbol']:<14} {r['first_day']} to {r['last_day']} (requested to {r['done_to']})")
     print(f"{len(rows)} stocks in {store.path}")
+    return 0
+
+
+def _learner(axon, args, now) -> int:
+    from axon.intraday_history import IntradayStore, default_path, download, quiet_hours
+    from axon.learner import LearnerBook, render, report, step
+    from axon.learner import default_path as learner_path
+
+    book = LearnerBook(learner_path(axon.settings.db_path))
+    if args.action == "report":
+        print(render(report(book)))
+        return 0
+    store = IntradayStore(default_path())
+    if args.action == "daily":
+        if quiet_hours(now):
+            print("Trading hours: the learner runs after 16:00.")
+            return 1
+        instruments = [i for i in axon.engine.universe if i.token]
+        try:
+            with _awake():
+                result = download(store, axon.angel(), instruments, date.fromisoformat("2020-01-01"), now.date())
+        finally:
+            axon.logout()
+        bad = {k: v for k, v in result.items() if not (v.startswith("ok") or v == "up to date")}
+        if bad:
+            logging.getLogger("axon.learner").warning("bars missing for %d stocks: %s", len(bad), bad)
+    sectors = {i.symbol: i.sector for i in axon.engine.universe if i.sector}
+    from axon.history import default_path as history_path
+
+    lines = step(book, axon.settings, intraday_db=store.path, history_db=history_path(),
+                 sectors=sectors, now=now, first_day=args.first_day or None)
+    for line in lines:
+        print(line)
+    text = render(report(book))
+    print(text)
+    if args.action == "daily" and lines:
+        axon.alerter.send(text, now, key=f"learner:{now.date()}")
     return 0
 
 
