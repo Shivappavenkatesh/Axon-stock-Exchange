@@ -196,3 +196,27 @@ def test_scheduler_routine_runs_brief_cycles_and_report(system):
     assert "morning brief" in msgs and "Daily report written" in msgs
     assert (system.settings.reports_dir / f"{MONDAY.date()}.md").exists()
     assert system.ledger.open_positions("paper") == []
+
+
+def test_pass_test_needs_the_scope_bars_net_and_profit_factor(system):
+    ledger = system.ledger
+    for i in range(60):
+        _closed_trade(ledger, i, 2 if i % 2 else 1)  # always positive but only ~0.1% a trade after tax
+    assert pass_test(ledger, Part.INTRADAY).passed  # the step-down test only asks for a positive average
+    r = pass_test(ledger, Part.INTRADAY, live_gate=True)
+    assert not r.passed and "below 0.30%" in r.reason and r.net_pct < 0.30
+
+
+def test_failed_intraday_paper_test_keeps_researching_in_paper(system):
+    from axon.models import Mode
+
+    ledger = system.ledger
+    for i in range(60):
+        ledger_ts = MONDAY - timedelta(days=90 - i)
+        pid = ledger.open_position(ts=ledger_ts, book="paper", part=Part.INTRADAY, symbol=f"S{i}", token="1",
+                                   exchange="NSE", quantity=1, price=1000, costs=0, stop=None, target=None)
+        ledger.close_position(pid, ts=ledger_ts + timedelta(hours=1), price=990, costs=0, reason="t")
+    ledger.set_mode(Part.INTRADAY, Mode.PAPER, MONDAY - timedelta(days=1), "test")
+    assert system.engine._evidence_verdict(Part.INTRADAY, Mode.PAPER, MONDAY) == ""
+    assert ledger.get_mode(Part.INTRADAY) is Mode.PAPER
+    assert any("stays in PAPER for research" in m for m in system.sent)

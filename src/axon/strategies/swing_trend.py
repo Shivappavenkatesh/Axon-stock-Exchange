@@ -60,6 +60,8 @@ class SwingTrendStrategy:
         return r.target_r_low + span * (r.target_r_high - r.target_r_low)
 
     def target_for(self, signal: Signal, cost_to_risk: float) -> float:
+        if self.r.target_pct > 0:  # a fixed % target (research setting; off in the live rules)
+            return round(signal.price * (1 + self.r.target_pct / 100.0), 2)
         return round(signal.price + self.target_r(cost_to_risk) * (signal.price - signal.stop), 2)
 
     # ------------------------------------------------------------------ exits

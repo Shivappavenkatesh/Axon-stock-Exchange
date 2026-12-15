@@ -453,12 +453,18 @@ class Engine:
 
     def _evidence_verdict(self, part: Part, mode: Mode, now: datetime) -> str:
         """Spec pass tests. Swing live: after 30 trades with no positive average after costs,
-        back to paper. Intraday paper: after 60 trades without an edge, deleted (OFF), and its
-        10% moves to the core. Returns why entries are blocked, or ''."""
+        back to paper. Intraday paper: after 60 trades without an edge it stays in PAPER as
+        research (owner's direction, 15 Dec 2026: paper-only but tested as deeply as possible);
+        the LIVE gate in modes.py keeps it out of real money. Returns why entries are blocked, or ''."""
         if part is Part.SWING and mode is Mode.LIVE:
             result, step_down = pass_test(self.ledger, part, mode.book, self.s.tax), Mode.PAPER
         elif part is Part.INTRADAY and mode is Mode.PAPER:
-            result, step_down = pass_test(self.ledger, part, mode.book, self.s.tax), Mode.OFF
+            result = pass_test(self.ledger, part, mode.book, self.s.tax)
+            if not result.passed and result.trades >= result.required:
+                self.alerter.send(f"intraday failed its {result.required}-trade paper test ({result.reason}). "
+                                  "It stays in PAPER for research; LIVE stays blocked.", now,
+                                  key="evidence:intraday:paper-research")
+            return ""
         else:
             return ""
         if result.passed or result.trades < result.required:
@@ -579,7 +585,7 @@ class Engine:
         stage, stage_rose = self._crash_stage(source, book, now, res)
         state = self.ledger.core_state(book)
 
-        # the core's share of the book: 60%, plus parts not running in this book
+        # the core's share of the book (70%), plus parts not running in this book (held in the debt ETF)
         modes = self.ledger.modes()
         parked_pct = sum(self.s.capital_split[p] for p in SATELLITES if modes[p].book != book)
         sleeve = capital * self.s.capital_split[Part.CORE] / 100.0

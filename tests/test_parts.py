@@ -296,6 +296,9 @@ def test_class_drift():
 # ------------------------------------------------------------------ core in the engine
 @pytest.fixture
 def core(system):
+    # these tests check the core's mechanics with the amounts worked out for a 60/30/10 split
+    assert system.engine.s.capital_split is system.settings.capital_split
+    system.settings.capital_split.update({Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0})
     system.ledger.set_mode(Part.INTRADAY, Mode.OFF, at(8, 0), "test")
     system.ledger.set_mode(Part.CORE, Mode.PAPER, at(8, 0), "test")
     for _, sym, _ in CORE_ETFS:
@@ -490,6 +493,7 @@ def test_backup_static_ip_is_accepted():
 
 def test_pass_tests_cover_swing(system):
     assert pass_test(system.ledger, Part.SWING).required == 30
+    assert pass_test(system.ledger, Part.SWING, live_gate=True).required == 60
 
 
 def test_daily_history_loaded_at_the_refresh_is_reused_at_the_decision(swing):

@@ -102,11 +102,12 @@ class SwingRules:
     stop_atr: float = 3.0            # spec said 2.0; 3.0 from research (docs/research/2026-11-22-...)
     risk_pct: float = 0.75           # % of total capital per trade
     adtv_cap_pct: float = 1.0        # capacity: at most 1% of the stock's ADTV
-    capital_cap_pct: float = 3.0     # % of total capital per position: 10 fit in the 30% sleeve (was 10.0)
+    capital_cap_pct: float = 3.0     # % of total capital per position: 6 fit in the 20% sleeve (was 10.0)
     target_r_low: float = 2.0        # 2R when costs are under 0.1R ...
     target_r_high: float = 3.0       # ... rising to 3R when costs approach 0.2R
     cost_r_low: float = 0.1
     cost_r_high: float = 0.2
+    target_pct: float = 0.0          # research only: sell half at this % gain instead of the R target (0 = off)
     time_stop_days: int = 15         # trading days
     # swing variant E, adopted 22 Nov 2026 after the in- and out-of-sample backtests in
     # docs/research/2026-11-22-swing-and-core-mix.md; the spec's original rules are
@@ -259,7 +260,10 @@ def load_settings() -> Settings:
     )
     return Settings(
         db_path=Path(_s("AXON_DB_PATH", "data/axon.sqlite3")),
-        capital_split={Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0},
+        # 70/20/10 from 15 Dec 2026 (was 60/30/10): swing cut to 20% at the owner's direction, the 10%
+        # to the core; out of sample 2022-26 it returned 10.7% a year against 9.3% (reports/
+        # allocation_backtest_2026-12-15.md). Intraday stays 10%: its allocation never limited a trade.
+        capital_split={Part.CORE: 70.0, Part.SWING: 20.0, Part.INTRADAY: 10.0},
         tiers=LiquidityTiers(
             tier_a_min=_f("AXON_TIER_A_MIN", 50e7),
             tier_b_min=_f("AXON_TIER_B_MIN", 5e7),

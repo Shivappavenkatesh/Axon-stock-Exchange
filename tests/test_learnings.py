@@ -18,7 +18,7 @@ def test_full_allocation_is_named_as_the_reason(system):
     # 26 Nov: GRASIM was skipped as "size rounds to zero (capital)" when swing's money was used up
     ledger, now = system.ledger, at(15, 15)
     ledger.open_position(ts=now, book="paper", part=Part.SWING, symbol="AAA-EQ", token="1", exchange="NSE",
-                         quantity=2995, price=100, costs=0, stop=90, target=120, meta={})  # ₹500 short of the 30% sleeve
+                         quantity=1995, price=100, costs=0, stop=90, target=120, meta={})  # ₹500 short of the 20% sleeve
     sig = Signal(Part.SWING, Instrument("BBB-EQ", "2"), 1000, 950, None, 1, "t")
     out = system.engine._enter(sig, Mode.PAPER, now,
                                system.engine.risk.current_brakes("paper"), {})
