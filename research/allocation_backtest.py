@@ -12,6 +12,12 @@ out-of-sample 2022-06-15 .. --end. Runs (core / swing / intraday):
   70/20/10     70 / 20 / 10
   core only    swing off
   proposal + swing target 5% / 10%   (sell half at +5% / +10% instead of the 2-3R target)
+  70/20/10 + take profit 5%          (sell all at +5%, the owner's rule of 15 Dec 2026)
+
+  70/20/10 + daily lock 5%           (sell every swing position once the day's swing P&L reaches 5%
+                                      of the swing allocation; owner's daily target, 15 Dec 2026)
+
+Every run pins the rules it does not test to 0, as they stood when the first runs were made.
 
   python -m research.allocation_backtest [--end YYYY-MM-DD] [--only NAME,NAME]
 """
@@ -30,15 +36,22 @@ from axon.history import HistoryStore, default_path
 from axon.models import Part
 
 PERIODS = (("in-sample", "2018-01-01", "2022-06-14"), ("out-of-sample", "2022-06-15", ""))
+OFF = {"swing.take_profit_pct": "0", "swing.daily_profit_lock_pct": "0"}
 RUNS = {
-    "now 60/30/10": ({Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0}, {}, (Part.CORE, Part.SWING)),
-    "proposal 40/20/40": ({Part.CORE: 40.0, Part.SWING: 20.0, Part.INTRADAY: 40.0}, {}, (Part.CORE, Part.SWING)),
-    "70/20/10": ({Part.CORE: 70.0, Part.SWING: 20.0, Part.INTRADAY: 10.0}, {}, (Part.CORE, Part.SWING)),
-    "core only": ({Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0}, {}, (Part.CORE,)),
-    "proposal + target 5%": ({Part.CORE: 40.0, Part.SWING: 20.0, Part.INTRADAY: 40.0}, {"swing.target_pct": "5"},
-                             (Part.CORE, Part.SWING)),
-    "proposal + target 10%": ({Part.CORE: 40.0, Part.SWING: 20.0, Part.INTRADAY: 40.0}, {"swing.target_pct": "10"},
-                              (Part.CORE, Part.SWING)),
+    "now 60/30/10": ({Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0}, OFF, (Part.CORE, Part.SWING)),
+    "proposal 40/20/40": ({Part.CORE: 40.0, Part.SWING: 20.0, Part.INTRADAY: 40.0}, OFF, (Part.CORE, Part.SWING)),
+    "70/20/10": ({Part.CORE: 70.0, Part.SWING: 20.0, Part.INTRADAY: 10.0}, OFF, (Part.CORE, Part.SWING)),
+    "core only": ({Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0}, OFF, (Part.CORE,)),
+    "proposal + target 5%": ({Part.CORE: 40.0, Part.SWING: 20.0, Part.INTRADAY: 40.0},
+                             {**OFF, "swing.target_pct": "5"}, (Part.CORE, Part.SWING)),
+    "proposal + target 10%": ({Part.CORE: 40.0, Part.SWING: 20.0, Part.INTRADAY: 40.0},
+                              {**OFF, "swing.target_pct": "10"}, (Part.CORE, Part.SWING)),
+    "70/20/10 + take profit 5%": ({Part.CORE: 70.0, Part.SWING: 20.0, Part.INTRADAY: 10.0},
+                                  {"swing.take_profit_pct": "5", "swing.daily_profit_lock_pct": "0"},
+                                  (Part.CORE, Part.SWING)),
+    "70/20/10 + daily lock 5%": ({Part.CORE: 70.0, Part.SWING: 20.0, Part.INTRADAY: 10.0},
+                                 {"swing.take_profit_pct": "0", "swing.daily_profit_lock_pct": "5"},
+                                 (Part.CORE, Part.SWING)),
 }
 
 

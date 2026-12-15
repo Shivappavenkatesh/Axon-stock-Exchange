@@ -112,8 +112,8 @@ def test_backtest_is_repeatable_and_settings_can_be_changed(store, tmp_settings)
     a = run_backtest(store, **kw)
     b = run_backtest(store, **kw)
     assert a.final_value == b.final_value, "same inputs, same result"
-    wide = run_backtest(store, overrides={"swing.stop_atr": "4.0"}, **kw)
-    assert wide.overrides == {"swing.stop_atr": "4.0"} and wide.final_value != a.final_value
+    wide = run_backtest(store, overrides={"swing.take_profit_pct": "5"}, **kw)
+    assert wide.overrides == {"swing.take_profit_pct": "5"} and wide.final_value != a.final_value
     assert apply_overrides(tmp_settings, {"swing.max_open": "5"}).swing.max_open == 5
     with pytest.raises(ValueError):
         apply_overrides(tmp_settings, {"swing.nope": "1"})

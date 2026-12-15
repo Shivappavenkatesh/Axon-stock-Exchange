@@ -557,6 +557,18 @@ class Ledger:
         return bool(self._q("SELECT 1 FROM day_halts WHERE book=? AND part=? AND day=?",
                             (book, part.value, day.isoformat())))
 
+    def halt_reason(self, book: str, part: Part, day: date) -> Optional[str]:
+        rows = self._q("SELECT reason FROM day_halts WHERE book=? AND part=? AND day=?",
+                       (book, part.value, day.isoformat()))
+        return (rows[0]["reason"] or "") if rows else None
+
+    def last_mark_before(self, book: str, symbol: str, ts: datetime, since: datetime) -> Optional[float]:
+        """The last recorded price of a held stock before `ts` and not before `since` (the
+        position's entry: an earlier holding of the same stock has its own, older marks)."""
+        rows = self._q("SELECT price FROM marks WHERE book=? AND symbol=? AND ts<? AND ts>=? "
+                       "ORDER BY ts DESC LIMIT 1", (book, symbol, _iso(ts), _iso(since)))
+        return rows[0]["price"] if rows else None
+
     # ------------------------------------------------------------------ data checks, alerts, heartbeat
     def record_data_check(self, ts: datetime, book: str, symbol: str, check: str, ok: bool, detail: str = "") -> None:
         with self.tx() as conn:

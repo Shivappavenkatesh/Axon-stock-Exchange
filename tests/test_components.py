@@ -220,3 +220,28 @@ def test_failed_intraday_paper_test_keeps_researching_in_paper(system):
     assert system.engine._evidence_verdict(Part.INTRADAY, Mode.PAPER, MONDAY) == ""
     assert ledger.get_mode(Part.INTRADAY) is Mode.PAPER
     assert any("stays in PAPER for research" in m for m in system.sent)
+
+
+def test_per_trade_take_profit_when_set_sells_everything_for_intraday_strategies():
+    from datetime import datetime
+
+    from axon.clock import IST
+    from axon.config import IntradayRules, OrbRules
+    from axon.models import Position
+    from axon.strategies.base import MarketView, take_profit
+    from axon.strategies.intraday_vwap import IntradayVwapStrategy
+    from axon.strategies.orb import OpeningRangeBreakoutStrategy
+
+    now = datetime(2026, 12, 16, 11, 0, tzinfo=IST)
+    pos = Position(1, "paper", Part.INTRADAY, "AAA-EQ", "1", "NSE", 10, 100.0, now - timedelta(hours=1),
+                   stop=95.0, target=200.0)
+    assert take_profit(pos, 104.99, 5.0) is None
+    assert take_profit(pos, 105.0, 0.0) is None, "0 switches it off"
+    assert IntradayRules().take_profit_pct == 0 and OrbRules().take_profit_pct == 0, "off by default"
+    for strat in (IntradayVwapStrategy(IntradayRules(take_profit_pct=5.0)),
+                  OpeningRangeBreakoutStrategy(OrbRules(take_profit_pct=5.0), lambda d: {})):
+        view = MarketView(now=now, quotes={"AAA-EQ": Quote("AAA-EQ", 105.2, now)}, intraday={})
+        out = strat.exits([pos], view)
+        assert len(out) == 1 and out[0].quantity is None and out[0].reason.startswith("take profit: up 5.2%")
+        view = MarketView(now=now, quotes={"AAA-EQ": Quote("AAA-EQ", 94.0, now)}, intraday={})
+        assert strat.exits([pos], view)[0].reason.startswith("stop-loss"), "the stop still comes first"

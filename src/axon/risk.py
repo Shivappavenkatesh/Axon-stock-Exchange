@@ -11,7 +11,7 @@ Brakes never touch the core.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Optional, Set
 
 from axon.clock import IST
@@ -116,6 +116,67 @@ class RiskEngine:
         unrealized = sum(p.unrealized_pnl - p.entry_costs for p in self.ledger.open_positions(book, Part.INTRADAY)
                          if p.entry_ts.date() == day)
         return realized + unrealized
+
+    PROFIT_LOCK = "daily profit target"
+
+    def day_pnl(self, book: str, part: Part, now: datetime) -> float:
+        """Today's P&L for a part: intraday as for the loss stop; swing marked from the previous
+        session's last price (or the entry price, for a stock bought today), so a gain made on
+        earlier days does not count as today's."""
+        day = now.astimezone(IST).date()
+        if part is Part.INTRADAY:
+            return self.intraday_day_pnl(book, day)
+        start = datetime.combine(day, time(0, 0), IST)
+
+        def ref(symbol: str, entry_ts: datetime, entry_price: float) -> float:
+            if entry_ts.astimezone(IST).date() >= day:
+                return entry_price
+            # a stock bought at 15:15 has no mark that day (marks are taken before entries):
+            # then the entry price is the reference
+            prev = self.ledger.last_mark_before(book, symbol, start, since=entry_ts)
+            return prev if prev else entry_price
+
+        pnl = 0.0
+        for r in self.ledger.closed_positions(book, part, day):
+            entry_ts = datetime.fromisoformat(r["entry_ts"])
+            base = ref(r["symbol"], entry_ts, r["entry_price"])
+            pnl += r["quantity"] * ((r["exit_price"] or base) - base) - (r["exit_costs"] or 0.0)
+            if entry_ts.astimezone(IST).date() >= day:
+                pnl -= r["entry_costs"] or 0.0
+        for p in self.ledger.open_positions(book, part):
+            base = ref(p.symbol, p.entry_ts, p.entry_price)
+            pnl += p.quantity * ((p.last_price or base) - base)
+            if p.entry_ts.astimezone(IST).date() >= day:
+                pnl -= p.entry_costs
+        return pnl
+
+    def profit_lock_pct(self, part: Part) -> float:
+        if part is Part.INTRADAY:
+            return self.s.intraday.daily_profit_lock_pct
+        if part is Part.SWING:
+            return self.s.swing.daily_profit_lock_pct
+        return 0.0
+
+    def check_daily_profit_lock(self, book: str, part: Part, now: datetime, capital: float) -> Optional[str]:
+        """The owner's daily target (15 Dec 2026): once a part's P&L for the day reaches
+        `daily_profit_lock_pct` of its allocation, it is halted for the day. Returns the reason the
+        first time it is reached, so the engine closes the part's positions; None otherwise."""
+        pct = self.profit_lock_pct(part)
+        day = now.astimezone(IST).date()
+        if pct <= 0 or capital <= 0 or self.ledger.is_halted(book, part, day):
+            return None
+        sleeve = capital * self.s.capital_split[part] / 100.0
+        target = sleeve * pct / 100.0
+        pnl = self.day_pnl(book, part, now)
+        if pnl < target:
+            return None
+        reason = (f"{self.PROFIT_LOCK} reached: today {pnl:+,.0f} = {pnl / sleeve * 100:+.1f}% of the "
+                  f"{part.value} allocation (target {pct:g}%)")
+        self.ledger.halt_part_for_day(book, part, day, now, reason)
+        return reason
+
+    def profit_locked(self, book: str, part: Part, day: date) -> bool:
+        return (self.ledger.halt_reason(book, part, day) or "").startswith(self.PROFIT_LOCK)
 
     def check_intraday_daily_stop(self, book: str, now: datetime, capital: float) -> bool:
         """Halt intraday for the rest of the day after losing 1% of capital. Returns True if halted."""

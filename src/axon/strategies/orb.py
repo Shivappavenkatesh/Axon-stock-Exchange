@@ -11,7 +11,8 @@ Equity Market" (SSRN 4729284), sections 2 and 4. Their rules, with NSE session t
                   doji (open = close) neither
   entry           a breakout of the opening-range high (long) or low (short), at any time
   stop            10% of the 14-day ATR from the entry price
-  exit            the stop, or the end of the session (here 15:15); no profit target
+  exit            the stop, or the end of the session (here 15:15); the paper has no profit target,
+                  Axon allows an optional take-profit (take_profit_pct, off by default)
 
 Differences from the paper, on purpose:
 - relative volume uses traded value (rupees), not shares: Angel One's 5-minute history may
@@ -36,7 +37,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from axon.clock import IST, MARKET_OPEN, parse_hhmm
 from axon.config import OrbRules
 from axon.models import Candle, ExitRequest, Instrument, Part, Position, Signal
-from axon.strategies.base import MarketView
+from axon.strategies.base import MarketView, take_profit
 
 OR_END = time(9, 20)           # the opening range is the 09:15 candle; trading starts when it closes
 MIN_SESSION_BARS = 50          # a normal session has 75; fewer is a special session (e.g. Muhurat)
@@ -158,6 +159,8 @@ class OpeningRangeBreakoutStrategy:
                 continue
             if pos.stop is not None and quote.price <= pos.stop:
                 out.append(ExitRequest(pos.id, f"stop-loss hit ({quote.price:.2f} <= {pos.stop:.2f})"))
+            elif (tp := take_profit(pos, quote.price, self.r.take_profit_pct)) is not None:
+                out.append(tp)
             elif pos.target is not None and quote.price >= pos.target:  # positions opened by the VWAP strategy
                 out.append(ExitRequest(pos.id, f"target hit ({quote.price:.2f} >= {pos.target:.2f})"))
         return out

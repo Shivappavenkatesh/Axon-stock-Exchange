@@ -14,6 +14,7 @@ Stop     3 x daily ATR below entry. Checked on every cycle, so a stop is never l
 The trend filter, the 52-week-high condition and the 3x stop were adopted on 22 Nov 2026
 (variant E in docs/research/2026-11-22-swing-and-core-mix.md); the spec's original rules
 lost money in both halves of 2018-2026. Each is a setting in SwingRules.
+Profit   optional: sell everything once up take_profit_pct on entry (off by default).
 Target   sell half at a target in R; R is set by costs (2R when costs are under 0.1R,
          rising to 3R when they approach 0.2R). Checked on every cycle.
 Trail    after the half is sold, sell the rest on a close under the 20-day average.
@@ -31,7 +32,7 @@ from axon.clock import IST, TradingCalendar, parse_hhmm
 from axon.config import SwingRules
 from axon.indicators import atr, sma
 from axon.models import Candle, ExitRequest, Instrument, Part, Position, Signal
-from axon.strategies.base import MarketView
+from axon.strategies.base import MarketView, take_profit
 
 
 class SwingTrendStrategy:
@@ -77,6 +78,10 @@ class SwingTrendStrategy:
             half_sold = bool(pos.meta.get("half_sold"))
             if pos.stop is not None and price <= pos.stop:
                 out.append(ExitRequest(pos.id, f"stop-loss hit ({price:.2f} <= {pos.stop:.2f})"))
+                continue
+            tp = take_profit(pos, price, self.r.take_profit_pct)
+            if tp is not None:
+                out.append(tp)
                 continue
             if not half_sold and pos.target is not None and price >= pos.target:
                 half = pos.quantity // 2

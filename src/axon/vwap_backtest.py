@@ -11,7 +11,8 @@ It replays what the engine does, cycle by cycle:
   cost model's slippage and Angel One's charges;
 - the entry rules are IntradayVwapStrategy.evaluate's (steady climb above VWAP, or a VWAP
   bounce; at least 7 closed candles; stop 1.5 x ATR, target 2 x ATR);
-- exits: the stop and the target are checked on the cycle's price (no resting orders),
+- exits: the stop, the take-profit (sell all once up take_profit_pct, when set)
+  and the target are checked on the cycle's price (no resting orders),
   then the trail on the last closed candle, from the second candle after the entry (as the
   engine: only candles that start after the entry count), and everything is sold at 14:45;
 - every signal is taken, one position per stock at a time (the lab book's rules); each
@@ -54,7 +55,8 @@ EXITS = {
     "vwap-0.5atr": "exit on a close more than 0.5 ATR below VWAP",
     "vwap-2closes": "exit on two closes in a row below VWAP",
     "no-trail": "no VWAP exit: stop, target or 14:45",
-    "no-trail-no-target": "stop or 14:45 only",
+    "no-trail-no-target": "stop or 14:45 only (no take-profit)",
+    "take-profit-only": "stop, the take-profit or 14:45: no VWAP exit, no ATR target",
 }
 ENTRY_STARTS = ("09:30", "10:00")
 
@@ -101,7 +103,10 @@ def _hm(s: str) -> int:
 
 
 def simulate_day(symbol: str, day: date, bars: Sequence[Candle], exit_rule: str, entry_start: int,
-                 entry_end: int, forced: int, stop_atr: float, target_atr: float, atr_period: int) -> List[Trade]:
+                 entry_end: int, forced: int, stop_atr: float, target_atr: float, atr_period: int,
+                 take_profit_pct: float = 0.0) -> List[Trade]:
+    if exit_rule == "no-trail-no-target":
+        take_profit_pct = 0.0  # stop or 14:45 only: the baseline the take-profit is measured against
     n_all = len(bars)
     vw, pv, vol = [], 0.0, 0.0
     for c in bars:
@@ -133,6 +138,8 @@ def simulate_day(symbol: str, day: date, bars: Sequence[Candle], exit_rule: str,
                 reason = "forced exit 14:45"
             elif price <= pos.stop:
                 reason = "stop"
+            elif take_profit_pct > 0 and price >= pos.entry * (1 + take_profit_pct / 100.0):
+                reason = "take profit"
             elif pos.target is not None and price >= pos.target:
                 reason = "target"
             elif exit_rule.startswith("vwap") and n - 1 > pos_i:  # a candle that started after the entry closed
@@ -159,7 +166,7 @@ def simulate_day(symbol: str, day: date, bars: Sequence[Candle], exit_rule: str,
             a = atr_closed(n)
             if not a or a <= 0:
                 continue
-            target = None if exit_rule == "no-trail-no-target" else price + target_atr * a
+            target = None if exit_rule in ("no-trail-no-target", "take-profit-only") else price + target_atr * a
             pos, pos_i, pos_atr = Trade(symbol, day, t, price, price - stop_atr * a, target), i, a
     if pos is not None:  # a short session: sell at the last close
         pos.exit, pos.exit_min, pos.reason = bars[-1].close, minutes[-1], "session end"
@@ -185,7 +192,8 @@ def run(store, settings: Settings, universe: Sequence[Instrument], start: date, 
                 if eligible(Part.INTRADAY, tier_for(adtv, settings.tiers, False)):
                     for (e, s), res in results.items():
                         for tr_ in simulate_day(inst.symbol, d, bars, e, _hm(s), entry_end, forced, r.stop_atr,
-                                                r.target_atr, r.atr_period):
+                                                r.target_atr, r.atr_period,
+                                                r.take_profit_pct):
                             _book(res, tr_, adtv, settings, costs)
             values.append(sum(b.volume * (b.open + b.high + b.low + b.close) / 4 for b in bars))
         if progress:

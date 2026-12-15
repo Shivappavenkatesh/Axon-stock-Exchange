@@ -5,7 +5,8 @@ Entry (9:30 AM - 1:00 PM, tier A only):
   - steady climb: the last 3 closed 5-minute candles each closed above their VWAP, or
   - bounce: the previous candle closed at or below VWAP and the latest closed higher
     without making a lower low.
-Stop 1.5 x ATR (5-minute) below entry. Target 2 x ATR above entry.
+Stop 1.5 x ATR (5-minute) below entry. Target 2 x ATR above entry (or take_profit_pct
+on entry, if set and reached first; off by default).
 Trail: exit when a closed candle finishes below VWAP (if the broker refuses the candles, when the
 price is below the exchange's VWAP in the quote).
 Forced exit: everything closed by 2:45 PM.
@@ -22,7 +23,7 @@ from axon.clock import IST, parse_hhmm
 from axon.config import IntradayRules
 from axon.indicators import atr, vwap_series
 from axon.models import Candle, ExitRequest, Instrument, Part, Position, Signal
-from axon.strategies.base import MarketView
+from axon.strategies.base import MarketView, take_profit
 
 
 CANDLE_MINUTES = 5
@@ -60,6 +61,8 @@ class IntradayVwapStrategy:
             price = quote.price
             if pos.stop is not None and price <= pos.stop:
                 out.append(ExitRequest(pos.id, f"stop-loss hit ({price:.2f} <= {pos.stop:.2f})"))
+            elif (tp := take_profit(pos, price, self.r.take_profit_pct)) is not None:
+                out.append(tp)
             elif pos.target is not None and price >= pos.target:
                 out.append(ExitRequest(pos.id, f"target hit ({price:.2f} >= {pos.target:.2f})"))
             elif pos.symbol in view.intraday:

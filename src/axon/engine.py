@@ -367,6 +367,17 @@ class Engine:
                                       + ("; check Angel One's order book, the broker squares off MIS "
                                          "positions itself" if book == "live" else "") + ".",
                                       now, key=f"carried:{book}:{p.id}")
+        if part in SATELLITES:
+            lock = self.risk.check_daily_profit_lock(book, part, now, self.ledger.nav(book))
+            if lock:
+                from axon.models import ExitRequest
+
+                for p in positions:
+                    if p.id not in requests or requests[p.id].quantity is not None:
+                        requests[p.id] = ExitRequest(p.id, f"{lock}: exit for the day")
+                self.alerter.send(f"{part.value.capitalize()} ({book}): {lock}. Selling its "
+                                  f"{len(positions)} position(s) and stopping for the rest of the day.",
+                                  now, key=f"profit-lock:{book}:{part.value}:{now.date()}")
         if brakes.close_satellites and part in SATELLITES:
             from axon.models import ExitRequest
 
@@ -387,10 +398,13 @@ class Engine:
             except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
                 log.warning("lab exits failed for %s: %s", part.value, exc)
 
-        # 5. intraday daily stop
+        # 5. daily profit target, then the intraday daily loss stop
         capital = self.ledger.nav(book)
         gate = ""  # the first rule that stops the paper book entering this cycle
-        if part is Part.INTRADAY and self.risk.check_intraday_daily_stop(book, now, capital):
+        if part in SATELLITES and self.risk.profit_locked(book, part, now.astimezone(IST).date()):
+            res.skipped.append(f"{part.value}: daily profit target reached, done for the day")
+            gate = f"{part.value}: daily profit target reached"
+        elif part is Part.INTRADAY and self.risk.check_intraday_daily_stop(book, now, capital):
             self.alerter.send(f"Intraday ({book}) stopped for the day: loss limit of "
                               f"{self.s.intraday.daily_loss_stop_pct}% reached", now,
                               key=f"halt:{book}:{now.date()}")
@@ -410,7 +424,9 @@ class Engine:
         # 6. entries. Without the lab, the first rule that stops the paper book ends the cycle;
         #    with it, the signals are still taken by the lab, labelled with that rule.
         if not gate and not entry_possible:
-            gate = "intraday halted for the day" if halted else "entry window closed"
+            gate = ("intraday: daily profit target reached" if halted and self.risk.profit_locked(
+                book, part, now.astimezone(IST).date()) else "intraday halted for the day" if halted
+                else "entry window closed")
         if not candidates:
             return res
         if not gate and not brakes.entries_allowed:

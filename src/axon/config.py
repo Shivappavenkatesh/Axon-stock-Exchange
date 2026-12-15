@@ -61,6 +61,9 @@ class IntradayRules:
     forced_exit: str = "14:45"
     stop_atr: float = 1.5
     target_atr: float = 2.0
+    take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off; see the research note)
+    daily_profit_lock_pct: float = 5.0  # the day's intraday P&L reaches 5% of the intraday allocation: close
+                                        # everything and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
     atr_period: int = 14
     risk_pct: float = 0.25          # % of total capital per trade
     adtv_cap_pct: float = 0.25      # capacity: at most 0.25% of the stock's ADTV
@@ -86,6 +89,7 @@ class OrbRules:
     entry_end: str = "15:00"        # the paper allows a breakout at any time in the session
     forced_exit: str = "15:15"      # held to the close; 15:15 is before Angel One's intraday square-off
     gap_skip_pct: float = 25.0      # an overnight gap this large is a corporate action: skip 14 days
+    take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off)
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,10 @@ class SwingRules:
     cost_r_low: float = 0.1
     cost_r_high: float = 0.2
     target_pct: float = 0.0          # research only: sell half at this % gain instead of the R target (0 = off)
+    take_profit_pct: float = 0.0     # per trade: sell all once up this % on entry (0 = off); checked before the
+                                     # half-sale target. Backtest mixed: docs/research/2026-12-15-profit-targets-5pct.md
+    daily_profit_lock_pct: float = 5.0  # the day's swing P&L reaches 5% of the swing allocation: sell every swing
+                                        # position and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
     time_stop_days: int = 15         # trading days
     # swing variant E, adopted 22 Nov 2026 after the in- and out-of-sample backtests in
     # docs/research/2026-11-22-swing-and-core-mix.md; the spec's original rules are
@@ -254,6 +262,8 @@ def load_settings() -> Settings:
         risk_pct=_f("AXON_INTRADAY_RISK_PCT", 0.25),
         capital_cap_pct=_f("AXON_INTRADAY_POSITION_CAP_PCT", 2.5),
         max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
+        take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
+        daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
     )
     restricted = frozenset(
         s.strip().upper() for s in os.getenv("AXON_RESTRICTED_SYMBOLS", "").split(",") if s.strip()
@@ -279,6 +289,8 @@ def load_settings() -> Settings:
             capital_cap_pct=_f("AXON_SWING_POSITION_CAP_PCT", 3.0),
             max_open=_i("AXON_SWING_MAX_OPEN", 0),
             max_per_sector=_i("AXON_SWING_MAX_PER_SECTOR", 0),
+            take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
+            daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
         ),
         core=CoreRules(
             decision_time=_s("AXON_CORE_DECISION_TIME", "10:00"),
@@ -293,7 +305,8 @@ def load_settings() -> Settings:
         intraday_strategy=_intraday_strategy(_s("AXON_INTRADAY_STRATEGY", "vwap")),
         lab=_b("AXON_LAB", True),
         lab_db_path=Path(_s("AXON_LAB_DB_PATH", "")) if _s("AXON_LAB_DB_PATH", "") else None,
-        orb=OrbRules(stop_atr=_f("AXON_ORB_STOP_ATR", 0.10), top=_i("AXON_ORB_TOP", 5)),
+        orb=OrbRules(stop_atr=_f("AXON_ORB_STOP_ATR", 0.10), top=_i("AXON_ORB_TOP", 5),
+                    take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0)),
         max_orders_per_second=rate,
         one_position_per_stock_across_parts=_b("AXON_ONE_POSITION_ACROSS_PARTS", True),
         restricted_symbols=restricted,

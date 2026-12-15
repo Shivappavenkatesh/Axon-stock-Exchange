@@ -96,6 +96,22 @@ def test_swing_sells_half_at_target_then_trails_under_the_20_day_average(swing):
     assert closed[0]["realized_pnl"] > 0
 
 
+def test_swing_per_trade_take_profit_when_set_exits_in_full(swing):
+    strat = swing.engine.strategies[Part.SWING]
+    strat.r = dataclasses.replace(strat.r, take_profit_pct=5.0)  # off by default
+    swing.engine.run_cycle(at(15, 15))
+    p = swing_positions(swing)[0]
+    swing.data.price_override["AAA-EQ"] = round(p.entry_price * 1.04, 2)
+    swing.engine.run_cycle(at(10, 0, WEDNESDAY))
+    assert swing_positions(swing), "up 4%: still held"
+    swing.data.price_override["AAA-EQ"] = round(p.entry_price * 1.051, 2)
+    swing.engine.run_cycle(at(10, 5, WEDNESDAY))  # checked on every cycle, not only at 15:15
+    assert swing_positions(swing) == []
+    closed = swing.ledger.closed_positions("paper", Part.SWING)
+    assert len(closed) == 1 and closed[0]["exit_reason"].startswith("take profit: up 5.1%")
+    assert closed[0]["realized_pnl"] > 0
+
+
 def test_swing_stop_is_checked_on_every_cycle(swing):
     swing.engine.run_cycle(at(15, 15))
     p = swing_positions(swing)[0]
