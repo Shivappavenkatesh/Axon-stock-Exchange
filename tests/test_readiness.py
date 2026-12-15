@@ -299,3 +299,22 @@ def test_a_long_cycle_is_not_reported_as_a_pause(system):
     sched.tick = lambda now: None  # stands in for a cycle that took 4 minutes
     assert sched.run_day(stop_at=time(15, 19)) == "done"
     assert not any("paused" in m for m in system.sent)
+
+
+def test_clock_check_fails_a_wrong_pc_clock_and_skips_the_login():
+    from axon.preflight import clock_check, online_checks
+
+    assert clock_check(lambda: 4.0)[0] == "PASS"
+    bad = clock_check(lambda: -27_000.0)  # 7.5 hours slow, as on 4 Dec 2026
+    assert bad[0] == "FAIL" and "behind" in bad[2]
+
+    def offline():
+        raise OSError("no network")
+
+    assert clock_check(offline)[0] == "WARN"
+
+    class NoLogin:
+        def angel(self):
+            raise AssertionError("must not try to log in with a wrong clock")
+
+    assert online_checks(NoLogin(), None, skew_fn=lambda: 600.0) == [clock_check(lambda: 600.0)]

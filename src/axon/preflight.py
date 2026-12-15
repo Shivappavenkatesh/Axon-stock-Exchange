@@ -78,8 +78,48 @@ def offline_checks(axon, now: datetime) -> List[Check]:
     return out
 
 
-def online_checks(axon, now: datetime) -> List[Check]:
-    out: List[Check] = []
+# servers whose HTTP Date header gives the time (Angel One's API sends none)
+CLOCK_URLS = ("https://api.telegram.org", "https://www.google.com")
+CLOCK_TOLERANCE_S = 30.0
+
+
+def clock_skew(urls=CLOCK_URLS, timeout: float = 10.0) -> float:
+    """Seconds the PC clock is ahead (+) or behind (-) of the first server that answers with a Date header."""
+    from email.utils import parsedate_to_datetime
+
+    import requests
+
+    last: Exception = RuntimeError("no server sent its time")
+    for url in urls:
+        try:
+            date_hdr = requests.head(url, timeout=timeout, allow_redirects=False).headers.get("Date")
+            if date_hdr:
+                server = parsedate_to_datetime(date_hdr)
+                return (datetime.now(server.tzinfo) - server).total_seconds()
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise last
+
+
+def clock_check(skew_fn=clock_skew) -> Check:
+    """The Angel One login code (TOTP) and every trading time depend on the PC clock. A PC that
+    lost power with a flat motherboard battery boots with the wrong time (4 Dec 2026: 7.5 hours
+    slow, every login refused as 'Invalid totp')."""
+    try:
+        skew = skew_fn()
+    except Exception as exc:  # noqa: BLE001
+        return ("WARN", "PC clock", f"could not compare with internet time: {_clean(exc)}")
+    if abs(skew) > CLOCK_TOLERANCE_S:
+        way = "ahead of" if skew > 0 else "behind"
+        return ("FAIL", "PC clock", f"{abs(skew) / 60:,.1f} min {way} internet time; fix it in Windows "
+                                    "Settings > Time & language > Date & time > Sync now (Set time automatically on)")
+    return ("PASS", "PC clock", f"within {abs(skew):.0f}s of internet time")
+
+
+def online_checks(axon, now: datetime, skew_fn=clock_skew) -> List[Check]:
+    out: List[Check] = [clock_check(skew_fn)]
+    if out[0][0] == "FAIL":
+        return out  # the login would fail with a misleading 'Invalid totp' message
     try:
         client = axon.angel()
         started = time.monotonic()
