@@ -21,6 +21,9 @@ Targets, within the core's share of the book (50/25/25 since 22 Nov 2026; the sp
          (optionally part in the Nifty Next 50 ETF).
   A stock whose P/E is in the top 10% of its own 10-year range is not bought; that money
   waits in the debt ETF (valuation guard).
+  Quality on discount (16 Dec 2026): a stock not yet held is bought only when its P/E is below
+  the median of its own 10-year range and at most 40; until then its money stays in the Nifty
+  50 ETF. The screen also needs a profit in each of the last 5 fiscal years.
 """
 
 from __future__ import annotations
@@ -82,10 +85,17 @@ class Fundamentals:
     pe_10y_p90: Optional[float]
     cap_class: str  # large, mid or small
     sector: str = ""
+    pe_10y_median: Optional[float] = None  # median of its own 10-year P/E range (quality on discount)
+    eps_min_5y: Optional[float] = None     # lowest EPS of the last 5 fiscal years (> 0: profit every year)
 
     @property
     def quarter(self) -> str:
         return quarter_of(self.as_of)
+
+    def on_discount(self, max_pe: float) -> bool:
+        """P/E below the median of its own 10-year range, and at most max_pe. Unknown = no."""
+        return (self.pe is not None and self.pe_10y_median is not None and 0 < self.pe < self.pe_10y_median
+                and self.pe <= max_pe)
 
     @property
     def valuation_high(self) -> bool:
@@ -118,6 +128,7 @@ def load_fundamentals(path: Path) -> Dict[str, Fundamentals]:
                 pe_10y_p90=_num(r.get("pe_10y_p90")),
                 cap_class=(r.get("cap_class") or "large").strip().lower(),
                 sector=(r.get("sector") or "").strip(),
+                pe_10y_median=_num(r.get("pe_10y_median")), eps_min_5y=_num(r.get("eps_min_5y")),
             )
     return out
 
@@ -127,12 +138,14 @@ def quarter_of(d: date) -> str:
 
 
 def passes_screen(f: Fundamentals, rules: CoreRules) -> bool:
-    """ROE above 15%, debt-to-equity below 0.5, 3-year revenue growth above 10%, positive FCF.
-    A missing number fails the screen."""
+    """ROE above 15%, debt-to-equity below 0.5, 3-year revenue growth above 10%, positive FCF and
+    (require_5y_profits) a profit in each of the last 5 fiscal years. A missing number fails the
+    screen; eps_min_5y is checked when the file has it (research/build_fundamentals.py writes it)."""
     return (f.roe_pct is not None and f.roe_pct > rules.min_roe_pct
             and f.debt_to_equity is not None and f.debt_to_equity < rules.max_debt_to_equity
             and f.revenue_growth_3y_pct is not None and f.revenue_growth_3y_pct > rules.min_revenue_growth_3y_pct
-            and f.free_cash_flow is not None and f.free_cash_flow > 0)
+            and f.free_cash_flow is not None and f.free_cash_flow > 0
+            and not (rules.require_5y_profits and f.eps_min_5y is not None and f.eps_min_5y <= 0))
 
 
 def failed_twice(history: Sequence[dict]) -> bool:
@@ -242,6 +255,11 @@ def plan_core(*, sleeve: float, parked: float, rules: CoreRules, assets: CoreAss
             waiting_in_debt += value
             notes.append(f"{sym}: P/E {c.fundamentals.pe:.1f} in the top 10% of its 10-year range; "
                          f"money waits in the debt ETF")
+            continue
+        if rules.quality_on_discount and not held and not c.fundamentals.on_discount(rules.max_pe_new_buy):
+            f = c.fundamentals
+            notes.append(f"{sym}: passes the screen but is not on discount (P/E {f.pe}, 10-year median "
+                         f"{f.pe_10y_median}, at most {rules.max_pe_new_buy:g}); its money stays in the Nifty ETF")
             continue
         targets[sym] = value
         instruments[sym] = c.instrument

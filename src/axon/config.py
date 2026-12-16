@@ -142,6 +142,11 @@ class CoreRules:
     min_roe_pct: float = 15.0        # fundamental screen
     max_debt_to_equity: float = 0.5
     min_revenue_growth_3y_pct: float = 10.0
+    require_5y_profits: bool = True  # screen: positive EPS in each of the last 5 fiscal years (eps_min_5y > 0;
+                                     # Buffett's consistent earning power, added 16 Dec 2026)
+    quality_on_discount: bool = True  # a NEW stock buy also needs P/E below its own 10-year median and at most
+    max_pe_new_buy: float = 40.0      # max_pe_new_buy (owner's "buy low", 16 Dec 2026; docs/research/2026-12-16-buy-low.md);
+                                      # held stocks are kept; otherwise the money stays in the Nifty ETF
     stock_cost_max_pct: float = 0.5  # a stock is bought only if round-trip costs <= 0.5% of the position
     order_cost_max_pct: float = 0.5  # any core order waits until its costs are <= 0.5% of its value
     min_stocks: int = 15             # 15-30 stocks at full scale

@@ -29,7 +29,7 @@ HOLIDAY = datetime(2026, 11, 24, 10, 20, tzinfo=IST)  # Guru Nanak Jayanti
 SYMBOLS = ["AAA-EQ", "BBB-EQ", "CCC-EQ", "DDD-EQ"]
 CORE_ETFS = [("nifty50", "NIFTYETF-EQ", "101"), ("gold", "GOLDETF-EQ", "102"), ("debt", "LIQUIDETF-EQ", "103")]
 FUNDAMENTALS_HEADER = ("symbol,as_of,roe_pct,debt_to_equity,revenue_growth_3y_pct,free_cash_flow,pe,pe_10y_p90,"
-                       "cap_class,sector\n")
+                       "cap_class,sector,pe_10y_median,eps_min_5y\n")
 
 
 def at(hh: int, mm: int, day: datetime = MONDAY) -> datetime:

@@ -218,8 +218,8 @@ ASSETS = CoreAssets(Instrument("NIFTYETF-EQ", "101"), None, Instrument("GOLDETF-
 
 
 def fundamentals(symbol, roe=20.0, de=0.1, growth=15.0, fcf=1.0, pe=20.0, p90=40.0, cap="large", sector="",
-                 as_of=date(2026, 10, 30)):
-    return Fundamentals(symbol, as_of, roe, de, growth, fcf, pe, p90, cap, sector)
+                 as_of=date(2026, 10, 30), median=25.0, eps5=1.0):
+    return Fundamentals(symbol, as_of, roe, de, growth, fcf, pe, p90, cap, sector, median, eps5)
 
 
 def cand(symbol, price=1000.0, adtv=1e10, **kw):
@@ -378,15 +378,15 @@ def _write_fundamentals(ax, rows):
 def test_core_buys_screened_stocks_and_sells_after_two_failed_quarters(core):
     core.ledger.record_cash_flow("paper", "deposit", 4_000_000, at(8, 0))  # ₹50 lakh book
     core.data.price_override["AAA-EQ"] = 1000.0
-    _write_fundamentals(core, ["AAA-EQ,2026-10-30,22,0.1,14,5,20,40,large,IT\n",
-                               "BBB-EQ,2026-10-30,10,0.1,14,5,20,40,large,IT\n"])
+    _write_fundamentals(core, ["AAA-EQ,2026-10-30,22,0.1,14,5,20,40,large,IT,25,1\n",
+                               "BBB-EQ,2026-10-30,10,0.1,14,5,20,40,large,IT,25,1\n"])
     core.engine.run_cycle(at(10, 0))
     h = holdings(core)
     assert "AAA-EQ" in h and "BBB-EQ" not in h
     assert h["AAA-EQ"].market_value == pytest.approx(5_000_000 * 0.6 * 0.5 / 15, rel=0.02)
     # it fails the screen in one quarter: kept, not added to
     core.ledger.record_screen("AAA-EQ", "2026Q3", False, at(10, 0))
-    _write_fundamentals(core, ["AAA-EQ,2026-11-20,12,0.1,14,5,20,40,large,IT\n"])
+    _write_fundamentals(core, ["AAA-EQ,2026-11-20,12,0.1,14,5,20,40,large,IT,25,1\n"])
     core.ledger.screen_history("AAA-EQ")
     core.engine.run_cycle(at(10, 0, WEDNESDAY))
     assert "AAA-EQ" not in holdings(core)
@@ -397,10 +397,10 @@ def test_core_buys_screened_stocks_and_sells_after_two_failed_quarters(core):
 def test_core_keeps_a_stock_that_failed_only_once(core):
     core.ledger.record_cash_flow("paper", "deposit", 4_000_000, at(8, 0))
     core.data.price_override["AAA-EQ"] = 1000.0
-    _write_fundamentals(core, ["AAA-EQ,2026-10-30,22,0.1,14,5,20,40,large,IT\n"])
+    _write_fundamentals(core, ["AAA-EQ,2026-10-30,22,0.1,14,5,20,40,large,IT,25,1\n"])
     core.engine.run_cycle(at(10, 0))
     qty = holdings(core)["AAA-EQ"].quantity
-    _write_fundamentals(core, ["AAA-EQ,2027-01-20,12,0.1,14,5,20,40,large,IT\n"])
+    _write_fundamentals(core, ["AAA-EQ,2027-01-20,12,0.1,14,5,20,40,large,IT,25,1\n"])
     core.engine.run_cycle(at(10, 0, datetime(2027, 1, 25, 10, 0, tzinfo=IST)))
     assert holdings(core)["AAA-EQ"].quantity == qty
 
@@ -563,3 +563,25 @@ def test_core_holdings_are_repriced_every_cycle_not_only_at_10(core):
     core.engine.run_cycle(at(11, 0))
     assert holdings(core)["NIFTYETF-EQ"].last_price == 90.0, "book value and brakes see the fall"
     assert core.ledger.nav("paper") < 10_000_000 - 250_000
+
+
+def test_core_buys_a_new_stock_only_on_discount_and_keeps_a_held_one():
+    """Quality on discount (16 Dec 2026): P/E below its 10-year median and at most 40."""
+    cheap = plan(60_000_000, [cand("AAA-EQ", pe=20, median=25)])
+    assert "AAA-EQ" in cheap.targets
+    dear = plan(60_000_000, [cand("AAA-EQ", pe=30, median=25)])
+    assert "AAA-EQ" not in dear.targets and any("not on discount" in n for n in dear.notes)
+    assert dear.targets["NIFTYETF-EQ"] > cheap.targets["NIFTYETF-EQ"], "the money stays in the Nifty ETF"
+    capped = plan(60_000_000, [cand("AAA-EQ", pe=60, median=90, p90=200)])
+    assert "AAA-EQ" not in capped.targets, "cheap against its own past but over 40 times earnings"
+    unknown = plan(60_000_000, [cand("AAA-EQ", pe=20, median=None)])
+    assert "AAA-EQ" not in unknown.targets, "no 10-year range: not bought"
+    held = plan(60_000_000, [cand("AAA-EQ", pe=30, median=25)], held={"AAA-EQ": 1_000_000})
+    assert held.targets.get("AAA-EQ", 0) > 0, "a stock already held is kept"
+
+
+def test_screen_needs_a_profit_in_each_of_the_last_5_years():
+    from axon.config import CoreRules
+
+    assert passes_screen(fundamentals("AAA-EQ", eps5=1.0), CoreRules())
+    assert not passes_screen(fundamentals("AAA-EQ", eps5=-0.2), CoreRules())
