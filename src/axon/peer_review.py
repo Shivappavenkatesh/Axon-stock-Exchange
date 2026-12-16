@@ -186,6 +186,8 @@ def render(report: dict) -> str:
               + ", ".join(f"{k} {v}" for k, v in sorted(intr["counts"].items(), key=lambda kv: -kv[1])) + ".", ""]
         if report.get("bars_note"):
             L += [f"_{report['bars_note']}_", ""]
+        if not any(s.get("n") for s in intr["summary"].values()):
+            L += ["No outcomes yet: the day's 5-minute bars are saved at 15:35 (or none were available).", ""]
         L += ["Held from each stock's decision time to 14:45, net of costs at a 2.5% position:", "",
               "| group | stocks | avg net | ±95% | win % |", "|---|---|---|---|---|"]
         for g, s in intr["summary"].items():
@@ -200,9 +202,10 @@ def render(report: dict) -> str:
                   "| stock | sector | time | price | outcome | reason | net to 14:45 | best | worst | actual |",
                   "|---|---|---|---|---|---|---|---|---|---|"]
             for i in sorted(items, key=lambda x: -(x.get("net") if x.get("net") is not None else -99)):
+                net = "n/a: no bars yet" if i.get("unavailable") else _f(i.get("net"))
                 L.append(f"| {i['symbol']} | {i['sector']} | {i['time']} | {i['price'] or 0:.2f} | {i['outcome']} | "
-                         f"{(i['reason'] or '')[:70]} | {_f(i.get('net'))} | {_f(i.get('mfe'))} | {_f(i.get('mae'))} | "
-                         f"{_f(i.get('actual_pct'))} |" + (f" {i['unavailable']}" if i.get("unavailable") else ""))
+                         f"{(i['reason'] or '')[:70]} | {net} | {_f(i.get('mfe'))} | {_f(i.get('mae'))} | "
+                         f"{_f(i.get('actual_pct'))} |")
         if intr["sector_peers"]:
             L += ["", "### Bought stocks against their sector peers (same window, net)", "",
                   "| stock | sector | net | peers | peers' avg net |", "|---|---|---|---|---|"]
