@@ -196,6 +196,22 @@ class OpeningRangeBreakoutStrategy:
             self._ranking = {day: picks}
         return picks
 
+    def explain(self, inst: Instrument, view: MarketView) -> str:
+        """Why `inst` gave no signal this cycle, for the peer review."""
+        day = view.now.astimezone(IST).date()
+        ranked = self._ranking.get(day)
+        if ranked is not None and inst.symbol not in ranked:
+            return f"not in play: outside the top {self.r.top} by relative volume"
+        first = _opening_candle(view.intraday.get(inst.symbol), day)
+        quote = view.quotes.get(inst.symbol)
+        if first is None or quote is None:
+            return "no opening candle or price"
+        if direction(first.open, first.close) <= 0:
+            return "opening range fell or was flat: long not allowed"
+        if quote.price <= first.high:
+            return f"no breakout: price {quote.price:.2f} not above the opening-range high {first.high:.2f}"
+        return ""
+
     def entries(self, candidates: Sequence[Instrument], view: MarketView) -> List[Signal]:
         if not self.entry_window_open(view.now):
             return []

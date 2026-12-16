@@ -139,6 +139,7 @@ class Engine:
         self._sectors = {i.symbol: i.sector for i in self.universe}
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
+        self._last_scan: Dict[str, Dict] = {"status": {}, "prices": {}}  # the last candidate load (decisions.py)
         self._monotonic = time.monotonic  # replaceable in tests
         self._sleep = time.sleep
         from axon.diskspace import free_gb
@@ -311,6 +312,7 @@ class Engine:
             screen = strategy.candle_screen(now) if hasattr(strategy, "candle_screen") else None
             c_quotes, c_candles = self._load(source, candidates, now, required=False, book=book,
                                              intraday=not uses_daily, screen=screen)
+            scan_info = self._last_scan if candidates else {}
         except DataUnavailable as exc:
             res.status = "skipped: no fresh data"
             self.ledger.record_data_check(now, book, "*", "fetch", False, str(exc))
@@ -448,6 +450,7 @@ class Engine:
         else:
             ok_candidates = [i for i in candidates if i.symbol in c_candles]
         kill = bool(self.ledger.kill_switch().get("active")) if lab is not None else False
+        captured: List[Tuple[Signal, str]] = []
         for signal in strategy.entries(ok_candidates, view):
             sym = signal.instrument.symbol
             if gate:
@@ -457,6 +460,7 @@ class Engine:
             else:
                 outcome = self._enter(signal, mode, now, brakes, quotes)
                 (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
+            captured.append((signal, outcome))
             if lab is not None:
                 try:
                     res.lab.append(lab.enter(signal, outcome, strategy=strategy, rules=self.rules_for(part),
@@ -465,7 +469,26 @@ class Engine:
                                              kill_switch=kill, once_per_day=once_per_day))
                 except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
                     log.warning("lab entry failed for %s: %s", sym, exc)
+        self._capture_decisions(now, book, part, strategy, candidates, scan_info, ok_candidates, captured, view)
         return res
+
+    def _capture_decisions(self, now: datetime, book: str, part: Part, strategy, candidates: Sequence[Instrument],
+                           scan_info: Dict, evaluated: Sequence[Instrument], captured, view: MarketView) -> None:
+        """Peer-review decision capture (axon/decisions.py): one outcome per universe stock,
+        written after this cycle's decisions. Passive: a failure is logged, never raised."""
+        try:
+            from axon.decisions import build_rows
+
+            by_symbol = {i.symbol: i for i in candidates}
+            explain = getattr(strategy, "explain", None)
+            name = "swing_trend" if part is Part.SWING else f"intraday_{self.s.intraday_strategy}"
+            rows = build_rows(now=now, book=book, part=part.value, strategy=name, universe=self.universe,
+                              eligible=by_symbol, scan=scan_info, evaluated=[i.symbol for i in evaluated],
+                              signals=captured, sectors=self._sectors,
+                              explain=(lambda sym: explain(by_symbol[sym], view)) if explain else None)
+            self.ledger.record_decisions(rows)
+        except Exception as exc:  # noqa: BLE001 - capture must never affect trading
+            log.warning("decision capture failed for %s: %s", part.value, exc)
 
     def _evidence_verdict(self, part: Part, mode: Mode, now: datetime) -> str:
         """Spec pass tests. Swing live: after 30 trades with no positive average after costs,
@@ -767,8 +790,17 @@ class Engine:
             source.patient = required  # held positions retry; candidates are skipped when refused
         scan = intraday and not required  # the 5-minute history scan is what Angel One refuses
         batch = None if required else self._batch_quotes(source, instruments, now, book)
+        # what happened to each candidate, for the peer review's decision capture (passive)
+        status: Dict[str, str] = {}
+        if not required:
+            self._last_scan = {"status": status, "prices": {}}
         if batch is not None:
+            if not required:
+                self._last_scan["prices"] = {s: (q.price, q.ts) for s, q in batch.items()}
             listed = [i for i in instruments if i.symbol in batch]
+            for i in instruments:
+                if i.symbol not in batch:
+                    status[i.symbol] = "missing_or_stale_data|no quote in the batch request"
             if len(listed) < len(instruments):
                 missing = sorted(i.symbol for i in instruments if i.symbol not in batch)
                 self.ledger.record_data_check(now, book, "*", "fetch", False,
@@ -776,9 +808,17 @@ class Engine:
             instruments = listed
             if scan and screen is not None:
                 instruments = [i for i in instruments if screen(i.symbol, batch[i.symbol])]
+                for i in listed:
+                    if i not in instruments:
+                        status[i.symbol] = "strategy_rule_failed|screened out before candles (strategy screen)"
                 log.info("intraday screen: candles for %d of %d stocks", len(instruments), len(listed))
             elif scan:
                 instruments = [i for i in instruments if _near_or_above_vwap(batch[i.symbol])]
+                for i in listed:
+                    if i not in instruments:
+                        q = batch[i.symbol]
+                        status[i.symbol] = (f"strategy_rule_failed|VWAP: price {q.price:.2f} below the day's VWAP "
+                                            f"{q.vwap or 0:.2f} on the quote (no candles requested)")
                 # strongest first: if the budget runs out, the stocks left are the least likely to signal
                 instruments.sort(key=lambda i: -_above_vwap(batch[i.symbol]))
                 log.info("intraday screen: %d of %d stocks at or above their VWAP; candles for those only",
@@ -799,6 +839,9 @@ class Engine:
                 why = (f"{failed_in_a_row} refusals in a row" if failed_in_a_row >= SCAN_GIVE_UP_AFTER
                        else f"the {SCAN_BUDGET_SECONDS}-second budget")
                 left = len(queue) + 1
+                code = "broker_rate_limit" if failed_in_a_row >= SCAN_GIVE_UP_AFTER else "scan_budget"
+                for rest in [inst, *queue]:
+                    status.setdefault(rest.symbol, f"{code}|scan stopped after {why}")
                 stats = self._request_stats(source)
                 self.ledger.record_data_check(now, book, "*", "scan", False,
                                               f"scan stopped after {why}; {left} left" + (f"; {stats}" if stats else ""))
@@ -842,6 +885,7 @@ class Engine:
                     continue
                 self.ledger.record_data_check(now, book, inst.symbol, "fetch", False,
                                               f"{_refusal(exc)}; {self._request_stats(source)}".rstrip("; "))
+                status[inst.symbol] = f"broker_rate_limit|{_refusal(exc)}"
                 continue
             failed_in_a_row = 0
             if problem:
@@ -849,8 +893,12 @@ class Engine:
                                               problem)
                 if required:
                     raise DataUnavailable(f"{inst.symbol}: {problem}")
+                status[inst.symbol] = f"missing_or_stale_data|{problem}"
                 continue
             quotes[inst.symbol] = quote
+            if not required:
+                status[inst.symbol] = "ok"
+                self._last_scan["prices"].setdefault(inst.symbol, (quote.price, quote.ts))
             if intraday:
                 candles[inst.symbol] = closed
         if scan and scanned:

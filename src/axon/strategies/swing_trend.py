@@ -120,35 +120,53 @@ class SwingTrendStrategy:
                 signals.append(sig)
         return sorted(signals, key=lambda s: s.score, reverse=True)
 
-    def evaluate(self, inst: Instrument, daily: Sequence[Candle], price: float) -> Optional[Signal]:
+    def explain(self, inst: Instrument, view: MarketView) -> str:
+        """Why `inst` gave no signal this decision (first failed rule), for the peer review."""
+        quote = view.quotes.get(inst.symbol)
+        if quote is None:
+            return "no price"
+        why: List[str] = []
+        self.evaluate(inst, view.daily.get(inst.symbol) or [], quote.price, why)
+        return why[0] if why else ""
+
+    def evaluate(self, inst: Instrument, daily: Sequence[Candle], price: float,
+                 why: Optional[List[str]] = None) -> Optional[Signal]:
+        """The entry rules. `why`, when given, receives the first rule that failed and its values
+        (decision capture for the peer review); it never changes the result."""
+        def no(text: str) -> None:
+            if why is not None:
+                why.append(text)
+            return None
+
         r = self.r
         if len(daily) < r.sma_slow:
-            return None
+            return no(f"history: {len(daily)} of {r.sma_slow} days")
         closes = [c.close for c in daily]
         avg20, avg50, avg200 = sma(closes, r.sma_fast), sma(closes, r.sma_mid), sma(closes, r.sma_slow)
         if None in (avg20, avg50, avg200):
-            return None
+            return no("moving averages unavailable")
         if not (price > avg50 and price > avg200):
-            return None
+            return no(f"trend: price {price:.2f} not above the 50-day {avg50:.2f} and 200-day {avg200:.2f} averages")
         if r.require_ma_stack and not avg50 > avg200:
-            return None
+            return no(f"trend: 50-day average {avg50:.2f} not above the 200-day {avg200:.2f}")
         if r.near_high_pct > 0:
             year_high = max(c.high for c in daily[-252:])
             if price < year_high * (1 - r.near_high_pct / 100.0):
-                return None
+                return no(f"52-week high: price {price:.2f} more than {r.near_high_pct:g}% below {year_high:.2f}")
         recent = daily[-r.pullback_lookback:]
         touch = avg20 * (1 + r.pullback_tolerance_pct / 100.0)
         if min(c.low for c in recent) > touch:
-            return None
+            return no(f"pullback: no low within {r.pullback_tolerance_pct:g}% of the 20-day average {avg20:.2f} "
+                      f"in {r.pullback_lookback} sessions")
         prev_high = daily[-1].high
         if price <= prev_high:
-            return None
+            return no(f"trigger: price {price:.2f} not above the previous high {prev_high:.2f}")
         a = atr(daily, r.atr_period)
         if a is None or a <= 0:
-            return None
+            return no("ATR unavailable")
         stop = round(price - r.stop_atr * a, 2)
         if stop <= 0:
-            return None
+            return no("stop at or below zero")
         score = price / avg200 - 1.0
         return Signal(Part.SWING, inst, price, stop, None, score,
                       f"pullback to 20-day average, close above previous high {prev_high:.2f}")

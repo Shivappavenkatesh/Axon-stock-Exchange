@@ -139,6 +139,7 @@ def isolated_env(monkeypatch, tmp_path):
     saved = dict(os.environ)
     monkeypatch.setenv("AXON_ENV_FILE", str(tmp_path / "no-such.env"))
     monkeypatch.setenv("AXON_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("AXON_INTRADAY_DB", str(tmp_path / "intraday.sqlite3"))  # never the real 5-minute history
     for key in list(os.environ):
         if key.startswith(SECRET_PREFIXES):
             monkeypatch.delenv(key)

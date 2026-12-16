@@ -94,21 +94,38 @@ class IntradayVwapStrategy:
                 signals.append(sig)
         return sorted(signals, key=lambda s: s.score, reverse=True)
 
-    def evaluate(self, inst: Instrument, candles: Sequence[Candle], price: float) -> Optional[Signal]:
-        if len(candles) < max(4, self.r.atr_period // 2):
+    def explain(self, inst: Instrument, view: MarketView) -> str:
+        """Why `inst` gave no signal this cycle (first failed rule), for the peer review."""
+        quote = view.quotes.get(inst.symbol)
+        if quote is None:
+            return "no price"
+        why: List[str] = []
+        self.evaluate(inst, view.intraday.get(inst.symbol) or [], quote.price, why)
+        return why[0] if why else ""
+
+    def evaluate(self, inst: Instrument, candles: Sequence[Candle], price: float,
+                 why: Optional[List[str]] = None) -> Optional[Signal]:
+        """The entry rules. `why`, when given, receives the first rule that failed and its values
+        (decision capture for the peer review); it never changes the result."""
+        def no(text: str) -> None:
+            if why is not None:
+                why.append(text)
             return None
+
+        if len(candles) < max(4, self.r.atr_period // 2):
+            return no(f"candles: {len(candles)} closed, needs {max(4, self.r.atr_period // 2)}")
         vwaps = vwap_series(candles)
         if price <= vwaps[-1]:
-            return None
+            return no(f"VWAP: price {price:.2f} not above VWAP {vwaps[-1]:.2f}")
         last3 = list(zip(candles[-3:], vwaps[-3:]))
         steady = all(c.close > v for c, v in last3)
         prev, cur = candles[-2], candles[-1]
         bounce = prev.close <= vwaps[-2] and cur.close > prev.close and cur.low >= prev.low
         if not (steady or bounce):
-            return None
+            return no("setup: neither 3 closes above VWAP nor a VWAP bounce")
         a = atr(candles, self.r.atr_period)
         if a is None or a <= 0:
-            return None
+            return no("ATR unavailable")
         stop = price - self.r.stop_atr * a
         target = price + self.r.target_atr * a
         momentum = (cur.close - candles[-4].close) / candles[-4].close

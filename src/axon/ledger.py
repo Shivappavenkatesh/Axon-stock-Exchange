@@ -17,7 +17,7 @@ import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Sequence
 
 from axon.models import Mode, Part, Position
 
@@ -111,6 +111,12 @@ CREATE TABLE IF NOT EXISTS core_screen (
     symbol TEXT NOT NULL, quarter TEXT NOT NULL, passed INTEGER NOT NULL, ts TEXT NOT NULL,
     PRIMARY KEY (symbol, quarter)
 );
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, day TEXT NOT NULL, book TEXT NOT NULL,
+    part TEXT NOT NULL, strategy TEXT NOT NULL, symbol TEXT NOT NULL, sector TEXT, outcome TEXT NOT NULL,
+    reason TEXT, detail TEXT, score REAL, rank INTEGER, price REAL, price_ts TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_decisions_day ON decisions(book, day, part);
 """
 
 # Columns added after the first release; added to older databases on open.
@@ -608,6 +614,33 @@ class Ledger:
         """{'ts': datetime, 'detail': str} of a heartbeat, or None."""
         rows = self._q("SELECT ts, detail FROM heartbeat WHERE name=?", (name,))
         return {"ts": datetime.fromisoformat(rows[0]["ts"]), "detail": rows[0]["detail"] or ""} if rows else None
+
+    # ------------------------------------------------------------------ decision capture (peer review)
+    def record_decisions(self, rows: Sequence[dict]) -> int:
+        """One row per scanned symbol per decision cycle: its terminal outcome and why
+        (axon/decisions.py). Passive: written after the cycle's decisions are made."""
+        if not rows:
+            return 0
+        with self.tx() as conn:
+            conn.executemany(
+                "INSERT INTO decisions(ts, day, book, part, strategy, symbol, sector, outcome, reason, detail, "
+                "score, rank, price, price_ts) VALUES (:ts,:day,:book,:part,:strategy,:symbol,:sector,:outcome,"
+                ":reason,:detail,:score,:rank,:price,:price_ts)", rows)
+        return len(rows)
+
+    def decisions(self, book: str, day: Optional[date] = None, part: Optional[Part] = None,
+                  since: Optional[date] = None) -> List[dict]:
+        sql, args = "SELECT * FROM decisions WHERE book=?", [book]
+        if day:
+            sql += " AND day=?"
+            args.append(day.isoformat())
+        if since:
+            sql += " AND day>=?"
+            args.append(since.isoformat())
+        if part:
+            sql += " AND part=?"
+            args.append(part.value)
+        return [dict(r) for r in self._q(sql + " ORDER BY ts, id", tuple(args))]
 
     def log_event(self, ts: datetime, kind: str, detail: str) -> None:
         with self.tx() as conn:

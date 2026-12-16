@@ -11,6 +11,7 @@
   python -m axon intraday download|check  owned 5-minute history for intraday research (data/intraday.sqlite3)
   python -m axon vwap-backtest [--start D] [--end D]  the live intraday strategy on 5-minute history
   python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
+  python -m axon peer-review [--day D]   what each book bought vs what it passed over, and why
   python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
@@ -92,6 +93,8 @@ def main(argv=None) -> int:
     sp.add_argument("--from", dest="first_day", default="", help="first day to trade (first run only)")
     sp = sub.add_parser("lab", help="the lab book: every signal taken with no limits (data/lab.sqlite3)")
     sp.add_argument("--since", default="")
+    sp = sub.add_parser("peer-review", help="what each book bought vs what it passed over, and why (one day)")
+    sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
     sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
     sp.add_argument("--start", default="")
     sp.add_argument("--end", default="")
@@ -194,6 +197,28 @@ def main(argv=None) -> int:
             print("The lab book is off (AXON_LAB=false).")
             return 1
         print(render(report(axon.engine.lab.ledger, _date.fromisoformat(args.since) if args.since else None)))
+        return 0
+    if args.cmd == "peer-review":
+        from datetime import date as _date
+
+        from axon.costs import CostModel
+        from axon.intraday_history import IntradayStore, default_path
+        from axon.peer_review import build, render, write
+
+        day = _date.fromisoformat(args.day) if args.day else now.date()
+        store = IntradayStore(default_path())
+        done = 0
+        for book in ("paper", "live"):
+            if not axon.ledger.decisions(book, day):
+                continue
+            rep = build(axon.ledger, day, book, lambda s: store.days(s, day, day).get(day, []),
+                        CostModel(axon.settings.costs), bars_note="rebuilt from stored decisions and bars")
+            path = write(rep, axon.settings.reports_dir)
+            print(render(rep).encode("ascii", "replace").decode())
+            print(f"saved {path}")
+            done += 1
+        if not done:
+            print(f"No decisions recorded on {day} (capture began 16 Dec 2026).")
         return 0
     if args.cmd == "backtest":
         return _backtest(axon, args)

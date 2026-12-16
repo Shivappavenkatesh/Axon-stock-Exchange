@@ -5,7 +5,7 @@
 09:00  morning brief on Telegram
 09:05  live price feed on (5-minute bars built by Axon; started at once if Axon starts later)
 09:15-15:30  a trading cycle every 5 minutes
-15:35  daily report, live-feed bar audit, feed off, API logout, month-end income check
+15:35  daily report, live-feed bar audit, peer review, feed off, API logout, month-end income check
 15:50  stop (the Windows task starts Axon again the next weekday at 08:30)
 Weekends and NSE holidays: one log line, nothing else.
 Every tick (about 20 seconds, any hour): Telegram commands (/kill, /resume, /status).
@@ -188,6 +188,7 @@ class Scheduler:
         path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir, a.settings.monthly_income)
         a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
         self.bar_audit(now)
+        self.peer_review(now)
         try:
             a.stop_stream()
             if getattr(a, "_stream", None) is not None:
@@ -209,6 +210,19 @@ class Scheduler:
                                now, key=f"income:{book}:{month}")
                 a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
                                key=f"review:{book}:{month}")
+
+    def peer_review(self, now: datetime) -> None:
+        """End-of-day peer review (axon/peer_review.py): saves the live feed's bars, then compares
+        what each book bought with what it passed over. Runs before the feed stops; a failure
+        here never holds up the close."""
+        a = self.axon
+        try:
+            from axon.peer_review import run_for_day
+
+            for path in run_for_day(a, now):
+                a.alerter.send(f"Peer review written: {path.name}", now, key=f"peer:{path.name}")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("peer review failed: %s", exc)
 
     def bar_audit(self, now: datetime) -> None:
         """Measure the live feed's bars against Angel One's own candles (a few stocks, after the
