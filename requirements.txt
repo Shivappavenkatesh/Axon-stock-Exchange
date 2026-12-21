@@ -10,6 +10,7 @@ websocket-client>=1.6 # required by smartapi-python
 # Research tools (research/)
 numpy>=1.26           # imported directly by research/ and its tests
 pandas>=2.1
+scikit-learn>=1.4    # the nightly learner (src/axon/learner.py) and its research
 yfinance>=0.2.0
 
 # Tests
