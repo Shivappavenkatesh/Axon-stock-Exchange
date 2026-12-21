@@ -189,6 +189,7 @@ class Scheduler:
         a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
         self.bar_audit(now)
         self.peer_review(now)
+        self.rebuild_universe(now)
         try:
             a.stop_stream()
             if getattr(a, "_stream", None) is not None:
@@ -210,6 +211,22 @@ class Scheduler:
                                now, key=f"income:{book}:{month}")
                 a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
                                key=f"review:{book}:{month}")
+
+    def rebuild_universe(self, now: datetime) -> None:
+        """Intraday's stock list for tomorrow (axon/universe_builder.py): NSE and BSE daily files up
+        to yesterday. Used from the next start; a failure keeps the current list."""
+        a = self.axon
+        if a.settings.intraday_universe_file is None:
+            return
+        try:
+            from axon.universe_builder import run as build_universe
+
+            summary = build_universe(a.settings, a.ledger, now.date(), top=a.settings.intraday_universe_top)
+            log.info("intraday universe rebuilt: %s", summary)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("intraday universe rebuild failed: %s", exc)
+            a.alerter.send(f"Intraday stock list not rebuilt ({exc}); tomorrow uses the current list.", now,
+                           key=f"universe:{now.date()}")
 
     def peer_review(self, now: datetime) -> None:
         """End-of-day peer review (axon/peer_review.py): saves the live feed's bars, then compares

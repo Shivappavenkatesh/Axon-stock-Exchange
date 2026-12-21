@@ -251,6 +251,9 @@ class RiskEngine:
         return Approval(True, "approved")
 
     def sleeve_room(self, book: str, part: Part, capital: float) -> float:
+        """Money a part may still put in: its allocation less what it holds, and never more than
+        the book's free cash (less 1% for charges), since swing and intraday may share the cash."""
         sleeve = capital * self.s.capital_split[part] / 100.0
         exposure = sum(p.market_value for p in self.ledger.open_positions(book, part))
-        return max(0.0, sleeve - exposure)
+        cash = self.ledger.book_state(book)["cash"]
+        return max(0.0, min(sleeve - exposure, cash * 0.99))

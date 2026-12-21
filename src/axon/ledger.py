@@ -12,14 +12,18 @@ units and payouts redeem them, so moving money in or out never looks like profit
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from axon.models import Mode, Part, Position
+
+log = logging.getLogger(__name__)
 
 START_NAV_PER_UNIT = 100.0
 
@@ -150,10 +154,28 @@ class Ledger:
     def close(self) -> None:
         self._conn.close()
 
+    BEGIN_RETRIES = 2          # after the 30 s busy wait; nothing is written yet, so a retry is safe
+    BEGIN_RETRY_PAUSE = 2.0    # seconds
+
+    def _begin(self) -> None:
+        """Start a write transaction. On 18 Dec 2026 the file stayed locked past the 30 s wait four
+        times (no other Axon writer: most likely the antivirus scanning it), and each time a whole
+        swing cycle or scheduler tick was skipped; now the start is tried again before giving up."""
+        for attempt in range(self.BEGIN_RETRIES + 1):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == self.BEGIN_RETRIES:
+                    raise
+                log.warning("ledger locked by another program; trying again (%d of %d)", attempt + 1,
+                            self.BEGIN_RETRIES)
+                time.sleep(self.BEGIN_RETRY_PAUSE)
+
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._begin()
             try:
                 yield self._conn
                 self._conn.execute("COMMIT")
@@ -715,9 +737,24 @@ class Ledger:
             conn.execute("INSERT OR REPLACE INTO adtv(symbol, day, value) VALUES (?,?,?)",
                          (symbol, day.isoformat(), value))
 
+    def save_adtvs(self, rows: Sequence[Tuple[str, date, float]]) -> None:
+        """Many stocks' ADTV in one transaction (the intraday universe builder)."""
+        with self.tx() as conn:
+            conn.executemany("INSERT OR REPLACE INTO adtv(symbol, day, value) VALUES (?,?,?)",
+                             [(s, d.isoformat(), v) for s, d, v in rows])
+
     def latest_adtv_day(self, symbol: str) -> Optional[date]:
         rows = self._q("SELECT MAX(day) AS d FROM adtv WHERE symbol=?", (symbol,))
         return date.fromisoformat(rows[0]["d"]) if rows and rows[0]["d"] else None
+
+    def latest_adtvs(self, symbols: Sequence[str]) -> Dict[str, float]:
+        """Each stock's latest ADTV in one query (1,000 stocks a cycle for intraday)."""
+        if not symbols:
+            return {}
+        rows = self._q("SELECT a.symbol, a.value FROM adtv a JOIN (SELECT symbol, MAX(day) AS d FROM adtv "
+                       "GROUP BY symbol) m ON a.symbol = m.symbol AND a.day = m.d")
+        want = set(symbols)
+        return {r["symbol"]: float(r["value"]) for r in rows if r["symbol"] in want}
 
     def latest_adtv(self, symbol: str) -> Optional[float]:
         rows = self._q("SELECT value FROM adtv WHERE symbol=? ORDER BY day DESC LIMIT 1", (symbol,))

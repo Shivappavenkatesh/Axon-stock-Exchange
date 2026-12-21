@@ -279,10 +279,26 @@ def save_feed_bars(stream, universe, store, now: datetime) -> str:
     part of the day the feed fully covered). Returns a note on the coverage."""
     if stream is None:
         return "live feed off today: intraday outcomes use only bars already in the history file"
+    from axon.stream import coverage
+
+    group = hasattr(stream, "for_token")  # FeedGroup: each stock's own connection's coverage
+    journal = getattr(stream, "journal", None)
     covered = stream.covered_from(now) if hasattr(stream, "covered_from") else None
     saved = stocks = 0
+    seen = set()
     for inst in universe:
-        bars = [b for b in stream.bars(inst.token, now) if covered is None or b.start >= covered]
+        if inst.symbol in seen:
+            continue
+        seen.add(inst.symbol)
+        cov = coverage(stream, now, inst.token) if group else covered
+        if group and cov is None and journal is None:
+            continue  # its connection was down at the end of the day: its bars may be incomplete
+        bars = [b for b in stream.bars(inst.token, now) if cov is None or b.start >= cov] \
+            if not (group and cov is None) else []
+        if journal is not None:  # bars saved to disk before a restart or reconnect
+            by_start = {b.start: b for b in journal.bars(inst.token, now.astimezone(IST).date())}
+            by_start.update({b.start: b for b in bars})
+            bars = sorted(by_start.values(), key=lambda c: c.start)
         bars = [b for b in bars if b.start.astimezone(IST).time() < time(15, 30)]
         if bars:
             saved += store.save(inst.symbol, bars)
@@ -300,7 +316,8 @@ def run_for_day(axon, now: datetime) -> List[Path]:
     store = IntradayStore(default_path())
     note = ""
     try:
-        note = save_feed_bars(getattr(axon, "_stream", None), axon.engine.universe, store, now)
+        note = save_feed_bars(getattr(axon, "_stream", None),
+                              axon.engine.intraday_universe + axon.engine.universe, store, now)
     except Exception as exc:  # noqa: BLE001 - the review still runs on what is stored
         note = f"live-feed bars not saved: {exc}"
 

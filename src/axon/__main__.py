@@ -12,6 +12,7 @@
   python -m axon vwap-backtest [--start D] [--end D]  the live intraday strategy on 5-minute history
   python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
   python -m axon peer-review [--day D]   what each book bought vs what it passed over, and why
+  python -m axon build-universe [--top N] intraday's stock list: top N of NSE + BSE by traded value
   python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
@@ -95,6 +96,9 @@ def main(argv=None) -> int:
     sp.add_argument("--since", default="")
     sp = sub.add_parser("peer-review", help="what each book bought vs what it passed over, and why (one day)")
     sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
+    sp = sub.add_parser("build-universe", help="intraday's stock list: top N of NSE + BSE by traded value")
+    sp.add_argument("--top", type=int, default=0, help="default AXON_INTRADAY_UNIVERSE_TOP (1000)")
+    sp.add_argument("--days", type=int, default=20)
     sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
     sp.add_argument("--start", default="")
     sp.add_argument("--end", default="")
@@ -219,6 +223,16 @@ def main(argv=None) -> int:
             done += 1
         if not done:
             print(f"No decisions recorded on {day} (capture began 16 Dec 2026).")
+        return 0
+    if args.cmd == "build-universe":
+        from axon.universe_builder import run as build_universe
+
+        if axon.settings.intraday_universe_file is None:
+            print("Set AXON_INTRADAY_UNIVERSE_FILE (e.g. data/intraday_universe.csv) in .env first.")
+            return 1
+        summary = build_universe(axon.settings, axon.ledger, now.date(),
+                                 top=args.top or axon.settings.intraday_universe_top, days=args.days)
+        print(f"intraday universe written to {axon.settings.intraday_universe_file}: {summary}")
         return 0
     if args.cmd == "backtest":
         return _backtest(axon, args)

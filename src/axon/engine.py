@@ -120,7 +120,8 @@ class Engine:
                  strategies: Dict[Part, object], data_for_mode: Callable[[Mode], MarketData],
                  broker_for_mode: Callable[[Mode], object], alerter: Alerter, universe: Sequence[Instrument],
                  surveillance: Optional[Set[str]] = None, filter_override: Optional[Callable] = None,
-                 core_assets: Optional[CoreAssets] = None, lab=None, events=None):
+                 core_assets: Optional[CoreAssets] = None, lab=None, events=None,
+                 intraday_universe: Optional[Sequence[Instrument]] = None):
         self.s = settings
         self.lab = lab  # the no-limits lab book beside PAPER and LIVE (axon/lab.py), or None
         self.ledger = ledger
@@ -130,13 +131,16 @@ class Engine:
         self.broker_for_mode = broker_for_mode
         self.alerter = alerter
         self.universe = list(universe)
+        # intraday's own wider list (settings.intraday_universe_file); swing and core keep `universe`
+        self.intraday_universe = list(intraday_universe) if intraday_universe else self.universe
         self.surveillance = surveillance or set()
         self.events = events  # known-event calendar (axon/events.py), or None
         self.risk = RiskEngine(settings, ledger, self.surveillance, events, calendar)
         self.guard = DataGuard(settings.stale_after_seconds)
         self._filter_override = filter_override
         self.core_assets = core_assets if core_assets is not None else load_core_assets(settings.core_assets_file)
-        self._sectors = {i.symbol: i.sector for i in self.universe}
+        self._sectors = {i.symbol: i.sector for i in self.intraday_universe}
+        self._sectors.update({i.symbol: i.sector for i in self.universe})
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
         self._last_scan: Dict[str, Dict] = {"status": {}, "prices": {}}  # the last candidate load (decisions.py)
@@ -482,7 +486,7 @@ class Engine:
             by_symbol = {i.symbol: i for i in candidates}
             explain = getattr(strategy, "explain", None)
             name = "swing_trend" if part is Part.SWING else f"intraday_{self.s.intraday_strategy}"
-            rows = build_rows(now=now, book=book, part=part.value, strategy=name, universe=self.universe,
+            rows = build_rows(now=now, book=book, part=part.value, strategy=name, universe=self.universe_for(part),
                               eligible=by_symbol, scan=scan_info, evaluated=[i.symbol for i in evaluated],
                               signals=captured, sectors=self._sectors,
                               explain=(lambda sym: explain(by_symbol[sym], view)) if explain else None)
@@ -527,6 +531,8 @@ class Engine:
         res = PartResult(part.value, mode.value)
         book = mode.book
         rules = self.s.core
+        if self.s.capital_split[Part.CORE] <= 0:
+            return self._core_off(mode, now, res)
         if now.astimezone(IST).time() < parse_hhmm(rules.decision_time) or self.decided_today(part, book, now):
             res.status = "waiting for the daily decision"
             return res
@@ -717,6 +723,30 @@ class Engine:
         self._mark_decided(part, book, now)
         return res
 
+    def _core_off(self, mode: Mode, now: datetime, res: PartResult) -> PartResult:
+        """Core allocation 0% (AXON_CAPITAL_SPLIT): sell what the core holds at the first cycle, so
+        the money is free for swing and intraday, and buy nothing."""
+        book = mode.book
+        positions = self.ledger.open_positions(book, Part.CORE)
+        if not positions:
+            res.status = "core off (allocation 0%)"
+            return res
+        if self.ledger.kill_switch().get("active"):
+            res.status = "kill switch on"
+            return res
+        try:
+            quotes, _ = self._load(self.data_for_mode(mode), [self._instrument_for(p) for p in positions], now,
+                                   required=True, book=book, intraday=False)
+        except DataUnavailable as exc:
+            res.status = "core off: no fresh prices to sell, retrying next cycle"
+            self.ledger.record_data_check(now, book, "*", "fetch", False, str(exc))
+            return res
+        for p in positions:
+            res.exits.append(self._exit(p, "core switched off: allocation 0% (AXON_CAPITAL_SPLIT)",
+                                        quotes.get(p.symbol), mode, now))
+        res.status = "core off: sold its holdings"
+        return res
+
     def _stock_candidate(self, inst: Instrument, price: float, f, sym: str, tier: str = "") -> StockCandidate:
         from axon.strategies.core import Fundamentals
 
@@ -765,11 +795,19 @@ class Engine:
         return stage, rose
 
     # ------------------------------------------------------------------ helpers
+    def universe_for(self, part: Part) -> List[Instrument]:
+        return self.intraday_universe if part is Part.INTRADAY else self.universe
+
     def candidates(self, part: Part) -> List[Instrument]:
+        # paper intraday may also trade tier B (settings.intraday_min_tier); LIVE always needs tier A
+        tier_b = (part is Part.INTRADAY and self.s.intraday_min_tier == "B"
+                  and self.ledger.modes().get(Part.INTRADAY) is Mode.PAPER)
+        adtv = self.ledger.latest_adtvs([i.symbol for i in self.universe_for(part)])
         out = []
-        for inst in self.universe:
-            tier = tier_for(self.ledger.latest_adtv(inst.symbol), self.s.tiers, inst.symbol in self.surveillance)
-            if eligible(part, tier) and inst.symbol not in self.s.restricted_symbols:
+        for inst in self.universe_for(part):
+            tier = tier_for(adtv.get(inst.symbol), self.s.tiers, inst.symbol in self.surveillance)
+            ok = eligible(part, tier) or (tier_b and tier == "B")
+            if ok and inst.symbol not in self.s.restricted_symbols:
                 out.append(inst)
         return out
 
@@ -1061,10 +1099,14 @@ class Engine:
         costs = self._cost_model(book)
         product = OrderIntent(signal.part, mode, signal.instrument, Side.BUY, qty, signal.price).product
         passes, rt_cost = costs.passes_cost_test(product, signal.price, qty, planned_risk, signal.instrument.exchange)
+        waived = (not passes and signal.part is Part.INTRADAY and mode is Mode.PAPER
+                  and not self.s.intraday.cost_test)
         if not passes:
             self.ledger.log_event(now, "cost_test", f"{sym}: round trip {rt_cost:.2f} > "
-                                  f"{self.s.costs.max_cost_to_risk:.0%} of risk {planned_risk:.2f}")
-            return f"skip {sym}: cost test failed ({rt_cost:.0f} vs risk {planned_risk:.0f})"
+                                  f"{self.s.costs.max_cost_to_risk:.0%} of risk {planned_risk:.2f}"
+                                  + (" (paper: cost test off, trade taken)" if waived else ""))
+            if not waived:
+                return f"skip {sym}: cost test failed ({rt_cost:.0f} vs risk {planned_risk:.0f})"
         strategy = self.strategies.get(signal.part)
         if signal.target is None and hasattr(strategy, "target_for"):
             signal.target = strategy.target_for(signal, rt_cost / planned_risk)

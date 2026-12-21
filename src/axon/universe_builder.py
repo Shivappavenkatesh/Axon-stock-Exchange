@@ -1,0 +1,228 @@
+"""The intraday universe: the top N stocks of NSE and BSE by traded value (owner, 17 Dec 2026).
+
+  1 the daily "bhavcopy" files of NSE and BSE (every listed security's OHLC, volume and traded
+    value; one file per exchange per day), downloaded once each into data/market_files/ and kept
+  2 company shares only: NSE series EQ (not BE/BZ trade-for-trade, not SME) and ISINs starting
+    INE (INF = ETFs and funds)
+  3 each stock's daily traded value on NSE + BSE (joined by ISIN), median over the last `days`
+    trading days; a stock needs at least 3/4 of those days. Ranked by that median: the top N
+  4 traded on NSE (the live feed and nearly all the liquidity are there). A BSE-only listing
+    is left out: no NSE feed, and too thin to trade intraday
+  5 Angel One's NSE token from its instrument list (OpenAPIScripMaster.json); a stock without
+    one is left out
+  6 liquidity: the NSE median traded value is stored as the stock's ADTV, so the liquidity
+    tiers and the 0.25%-of-ADTV size cap work without 1,000 price-history requests
+
+  python -m axon build-universe [--top 1000] [--days 20]
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import statistics
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+log = logging.getLogger(__name__)
+
+NSE_URL = "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{d:%Y%m%d}_F_0000.csv.zip"
+BSE_URL = "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{d:%Y%m%d}_F_0000.CSV"
+ANGEL_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Referer": "https://www.bseindia.com/"}
+MIN_SHARE_OF_DAYS = 0.75
+MAX_LOOKBACK_DAYS = 60       # calendar days searched for `days` trading days
+
+
+@dataclass(frozen=True)
+class Ranked:
+    symbol: str          # Axon form, e.g. RELIANCE-EQ
+    token: str
+    isin: str
+    name: str
+    value: float         # median NSE + BSE traded value a day, rupees
+    nse_value: float     # median NSE traded value a day, rupees (stored as ADTV)
+
+
+# --------------------------------------------------------------------------- downloads
+def fetch(url: str, timeout: float = 60.0) -> Optional[bytes]:
+    """The file, or None when the exchange has none for that day (a holiday: 404)."""
+    req = urllib.request.Request(url, headers=HEADERS)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if attempt:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt:
+                raise
+    return None
+
+
+def cached(folder: Path, name: str, url: str, get: Callable[[str], Optional[bytes]] = fetch) -> Optional[Path]:
+    """Download once; a day with no file is remembered (an empty .none marker)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path, none = folder / name, folder / (name + ".none")
+    if path.exists() and path.stat().st_size > 0:
+        return path
+    if none.exists():
+        return None
+    data = get(url)
+    if not data:
+        none.write_bytes(b"")
+        return None
+    path.write_bytes(data)
+    return path
+
+
+# --------------------------------------------------------------------------- parsing
+def _rows_nse(path: Path) -> List[dict]:
+    with zipfile.ZipFile(path) as z:
+        with z.open(z.namelist()[0]) as f:
+            return list(csv.DictReader(io.TextIOWrapper(f, encoding="utf-8")))
+
+
+def _rows_bse(path: Path) -> List[dict]:
+    return list(csv.DictReader(io.StringIO(path.read_bytes().decode("utf-8", errors="replace"))))
+
+
+def _num(x) -> float:
+    try:
+        return float(x or 0)
+    except ValueError:
+        return 0.0
+
+
+def nse_day(rows: Iterable[dict]) -> Dict[str, Tuple[str, str, float]]:
+    """ISIN -> (NSE symbol, name, traded value) for company shares in series EQ."""
+    out = {}
+    for r in rows:
+        isin = (r.get("ISIN") or "").strip()
+        if (r.get("SctySrs") or "").strip() != "EQ" or not isin.startswith("INE"):
+            continue
+        out[isin] = ((r.get("TckrSymb") or "").strip(), (r.get("FinInstrmNm") or "").strip(), _num(r.get("TtlTrfVal")))
+    return out
+
+
+def bse_day(rows: Iterable[dict]) -> Dict[str, float]:
+    """ISIN -> BSE traded value (company shares)."""
+    out: Dict[str, float] = {}
+    for r in rows:
+        isin = (r.get("ISIN") or "").strip()
+        if isin.startswith("INE"):
+            out[isin] = out.get(isin, 0.0) + _num(r.get("TtlTrfVal"))
+    return out
+
+
+def angel_tokens(path: Path) -> Dict[str, str]:
+    """'RELIANCE-EQ' -> NSE token."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(x["symbol"]): str(x["token"]) for x in data
+            if x.get("exch_seg") == "NSE" and str(x.get("symbol", "")).endswith("-EQ")}
+
+
+# --------------------------------------------------------------------------- ranking
+def rank(nse_days: Sequence[Dict[str, Tuple[str, str, float]]], bse_days: Sequence[Dict[str, float]],
+         tokens: Dict[str, str], top: int) -> Tuple[List[Ranked], Dict[str, int]]:
+    """The top `top` stocks by median NSE + BSE traded value. Also counts what was left out."""
+    n = len(nse_days)
+    need = max(1, int(n * MIN_SHARE_OF_DAYS + 0.999))
+    latest = nse_days[0] if nse_days else {}
+    isins: Set[str] = set().union(*[d.keys() for d in nse_days]) if nse_days else set()
+    left = {"too few days": 0, "no Angel One token": 0}
+    ranked = []
+    for isin in isins:
+        seen = [d[isin] for d in nse_days if isin in d]
+        if len(seen) < need:
+            left["too few days"] += 1
+            continue
+        sym, name, _ = latest.get(isin) or seen[0]
+        nse_vals = [d[isin][2] if isin in d else 0.0 for d in nse_days]
+        both = [v + (bse_days[k].get(isin, 0.0) if k < len(bse_days) else 0.0) for k, v in enumerate(nse_vals)]
+        axon_sym = f"{sym}-EQ"
+        token = tokens.get(axon_sym)
+        if not token:
+            left["no Angel One token"] += 1
+            continue
+        ranked.append(Ranked(axon_sym, token, isin, name, float(statistics.median(both)),
+                             float(statistics.median(nse_vals))))
+    ranked.sort(key=lambda r: (-r.value, r.symbol))
+    return ranked[:top], left
+
+
+def trading_days(end: date, days: int, holidays: Set[date]) -> List[date]:
+    """Up to MAX_LOOKBACK_DAYS weekdays before `end` (newest first) that are not holidays."""
+    out, d = [], end
+    while len(out) < days + 10 and (end - d).days <= MAX_LOOKBACK_DAYS:
+        if d.weekday() < 5 and d not in holidays:
+            out.append(d)
+        d -= timedelta(days=1)
+    return out
+
+
+def build(folder: Path, end: date, days: int, top: int, holidays: Set[date],
+          get: Callable[[str], Optional[bytes]] = fetch) -> Tuple[List[Ranked], dict]:
+    """Download (or reuse) the files, rank, and return the top list and a summary."""
+    nse_days, bse_days, used = [], [], []
+    for d in trading_days(end, days, holidays):
+        if len(nse_days) >= days:
+            break
+        p = cached(folder / "nse", f"nse_{d:%Y%m%d}.csv.zip", NSE_URL.format(d=d), get)
+        if p is None:
+            continue
+        nse_days.append(nse_day(_rows_nse(p)))
+        b = cached(folder / "bse", f"bse_{d:%Y%m%d}.csv", BSE_URL.format(d=d), get)
+        bse_days.append(bse_day(_rows_bse(b)) if b is not None else {})
+        used.append(d)
+    if len(nse_days) < max(2, days // 2):
+        raise RuntimeError(f"only {len(nse_days)} NSE daily files found in the last {MAX_LOOKBACK_DAYS} days")
+    angel = cached(folder / "angel", f"OpenAPIScripMaster_{end:%Y%m%d}.json", ANGEL_URL, get)
+    if angel is None:
+        raise RuntimeError("Angel One instrument list unavailable")
+    top_list, left = rank(nse_days, bse_days, angel_tokens(angel), top)
+    summary = {"days": len(used), "from": used[-1].isoformat(), "to": used[0].isoformat(),
+               "bse_days": sum(1 for b in bse_days if b), "kept": len(top_list),
+               "last_value_cr": round(top_list[-1].value / 1e7, 2) if top_list else 0.0, **left}
+    return top_list, summary
+
+
+def write_universe(path: Path, ranked: Sequence[Ranked], summary: dict, sectors: Dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        f.write(f"# Intraday universe: top {summary['kept']} NSE+BSE stocks by median traded value, "
+                f"{summary['from']} to {summary['to']} ({summary['days']} days). Built by "
+                f"`python -m axon build-universe`; do not edit by hand.\n")
+        w = csv.writer(f)
+        w.writerow(["symbol", "token", "exchange", "sector"])
+        for r in ranked:
+            w.writerow([r.symbol, r.token, "NSE", sectors.get(r.symbol, "")])
+    tmp.replace(path)
+
+
+def run(settings, ledger, today: date, top: int = 1000, days: int = 20,
+        get: Callable[[str], Optional[bytes]] = fetch) -> dict:
+    """Build the file named by settings.intraday_universe_file and store each stock's ADTV."""
+    from axon.clock import TradingCalendar
+    from axon.universe import load_universe
+
+    holidays = set(TradingCalendar.from_file(settings.holidays_file).holidays)
+    folder = settings.market_files_dir
+    ranked, summary = build(folder, today - timedelta(days=1), days, top, holidays, get)
+    sectors = {i.symbol: i.sector for i in load_universe(settings.universe_file)}
+    write_universe(settings.intraday_universe_file, ranked, summary, sectors)
+    as_of = date.fromisoformat(summary["to"])
+    ledger.save_adtvs([(r.symbol, as_of, r.nse_value) for r in ranked])
+    log.info("intraday universe: %s", summary)
+    return summary

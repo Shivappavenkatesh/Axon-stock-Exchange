@@ -41,15 +41,36 @@ function Test-AfterClose {
     return ($t.Hour -gt 15) -or ($t.Hour -eq 15 -and $t.Minute -ge 50)
 }
 
+# One preflight run with a time limit. On 18 Dec 2026 a preflight started while the internet was
+# half up never returned (a network call without a timeout inside Angel One's library), and the
+# retry loop waited on it until it was stopped by hand. Now a run that takes longer than
+# $limitSec is stopped and counts as a failed attempt, so the next attempt follows 2 minutes later.
+function Invoke-Preflight([string[]]$extra = @(), [int]$limitSec = 240) {
+    $outFile = Join-Path $repo "logs\preflight-out.txt"
+    $errFile = Join-Path $repo "logs\preflight-err.txt"
+    $p = Start-Process -FilePath "python" -ArgumentList (@("-m", "axon", "preflight") + $extra) `
+        -WorkingDirectory $repo -NoNewWindow -PassThru `
+        -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $null = $p.Handle  # Windows PowerShell 5.1 reports no exit code unless the handle is opened
+    if (-not $p.WaitForExit($limitSec * 1000)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        return @{ code = 124; out = "FAIL  Preflight  no answer in $limitSec s; stopped (often the network still starting)" }
+    }
+    $p.WaitForExit()
+    $out = "$(Get-Content $outFile -Raw)`n$(Get-Content $errFile -Raw)"
+    return @{ code = $p.ExitCode; out = $out }
+}
+
 Write-Log "start_axon: starting (PID $PID)"
 
 # 1. preflight with retries
 $ok = $false
 $fails = ""
 for ($attempt = 1; $attempt -le 15; $attempt++) {
-    $out = python -m axon preflight 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-    $fails = ($out -split "`n" | Where-Object { $_ -match "^FAIL" }) -join "; "
+    $run = Invoke-Preflight
+    if ($run.code -eq 0) { $ok = $true; break }
+    $fails = ($run.out -split "`n" | Where-Object { $_ -match "^FAIL" }) -join "; "
+    if (-not $fails) { $fails = "exit $($run.code), no FAIL line (see logs\preflight-err.txt)" }
     Write-Log "preflight attempt $attempt failed: $fails"
     if (Test-AfterClose) { break }
     Start-Sleep -Seconds 120

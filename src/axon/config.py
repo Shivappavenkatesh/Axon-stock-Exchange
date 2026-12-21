@@ -72,6 +72,8 @@ class IntradayRules:
                                     # 10% allocation and the daily loss stop still limit the day
     daily_loss_stop_pct: float = 1.0  # % of total capital
     max_vix: float = 20.0           # review fix: the spec names India VIX but no level
+    cost_test: bool = True          # False: the PAPER book takes intraday trades that fail the cost
+                                    # test (owner, 17 Dec 2026); each one is still logged. LIVE always tests
     pass_test_trades: int = 60
     lucky_days_excluded: int = 3    # result must survive removing the best 3 days
 
@@ -243,9 +245,42 @@ class Settings:
     events_file: Path = DATA_DIR / "events.csv"  # known-event calendar (axon/events.py)
     event_filter: bool = True        # skip new swing/intraday entries around known events
     results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
+    # intraday's own, wider stock list (owner, 17 Dec 2026): top N of NSE + BSE by traded value,
+    # rebuilt nightly by axon/universe_builder.py. None = intraday uses universe_file like swing
+    intraday_universe_file: Optional[Path] = None
+    intraday_universe_top: int = 1000
+    intraday_min_tier: str = "A"     # "B": the PAPER book's intraday may also trade tier B (>= tier_b_min);
+                                     # LIVE intraday always needs tier A
+    market_files_dir: Path = Path("data/market_files")  # downloaded NSE/BSE daily files, Angel One list
+    feed_bars_dir: Path = Path("data/feed_bars")  # the live feed's bars, saved every minute for a restart
 
 
 INTRADAY_STRATEGIES = ("vwap", "orb")
+
+
+def _tier(value: str) -> str:
+    v = value.strip().upper()
+    if v not in ("A", "B"):
+        raise ValueError(f"AXON_INTRADAY_MIN_TIER must be A or B, not {value!r}")
+    return v
+
+
+def _capital_split(raw: str) -> Dict[Part, float]:
+    """"core/swing/intraday" percentages, e.g. "70/20/10" (default) or "0/100/100".
+
+    Swing and intraday may each go up to 100% because they share the cash: intraday is out of
+    the market by its forced exit (14:45), and swing decides at 15:15. Neither can share with the
+    core, which holds its money overnight, so core + swing and core + intraday must each be
+    <= 100. Every buy is also capped by the book's free cash (RiskEngine.sleeve_room)."""
+    bits = [b.strip() for b in raw.replace(",", "/").split("/")]
+    try:
+        core, swing, intraday = (float(b) for b in bits)
+    except ValueError:
+        raise ValueError(f"AXON_CAPITAL_SPLIT must be core/swing/intraday percentages like 70/20/10, not {raw!r}")
+    if not all(0 <= x <= 100 for x in (core, swing, intraday)) or core + swing > 100 or core + intraday > 100:
+        raise ValueError(f"AXON_CAPITAL_SPLIT {raw!r}: each 0-100, and core + swing and core + intraday "
+                         f"each at most 100")
+    return {Part.CORE: core, Part.SWING: swing, Part.INTRADAY: intraday}
 
 
 def _intraday_strategy(value: str) -> str:
@@ -269,6 +304,7 @@ def load_settings() -> Settings:
         max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
         take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
         daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
+        cost_test=_b("AXON_INTRADAY_COST_TEST", True),
     )
     restricted = frozenset(
         s.strip().upper() for s in os.getenv("AXON_RESTRICTED_SYMBOLS", "").split(",") if s.strip()
@@ -278,7 +314,8 @@ def load_settings() -> Settings:
         # 70/20/10 from 15 Dec 2026 (was 60/30/10): swing cut to 20% at the owner's direction, the 10%
         # to the core; out of sample 2022-26 it returned 10.7% a year against 9.3% (reports/
         # allocation_backtest_2026-12-15.md). Intraday stays 10%: its allocation never limited a trade.
-        capital_split={Part.CORE: 70.0, Part.SWING: 20.0, Part.INTRADAY: 10.0},
+        # AXON_CAPITAL_SPLIT overrides it (17 Dec 2026: the owner set 0/100/100 for the paper book).
+        capital_split=_capital_split(_s("AXON_CAPITAL_SPLIT", "70/20/10")),
         tiers=LiquidityTiers(
             tier_a_min=_f("AXON_TIER_A_MIN", 50e7),
             tier_b_min=_f("AXON_TIER_B_MIN", 5e7),
@@ -324,6 +361,9 @@ def load_settings() -> Settings:
         telegram_chat_id=_s("TELEGRAM_CHAT_ID", ""),
         reports_dir=Path(_s("AXON_REPORTS_DIR", "reports")),
         universe_file=Path(_s("AXON_UNIVERSE_FILE", str(DATA_DIR / "universe.csv"))),
+        intraday_universe_file=Path(_s("AXON_INTRADAY_UNIVERSE_FILE", "")) if _s("AXON_INTRADAY_UNIVERSE_FILE", "") else None,
+        intraday_universe_top=_i("AXON_INTRADAY_UNIVERSE_TOP", 1000),
+        intraday_min_tier=_tier(_s("AXON_INTRADAY_MIN_TIER", "A")),
         holidays_file=Path(_s("AXON_HOLIDAYS_FILE", str(DATA_DIR / "nse_holidays.csv"))),
         surveillance_file=Path(_s("AXON_SURVEILLANCE_FILE", str(DATA_DIR / "surveillance.txt"))),
         core_assets_file=Path(_s("AXON_CORE_ASSETS_FILE", str(DATA_DIR / "core_assets.csv"))),

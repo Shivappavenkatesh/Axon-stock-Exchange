@@ -74,6 +74,32 @@ def parse_candles(rows: list) -> List[Candle]:
     return out
 
 
+SMARTAPI_IMPORT_TIMEOUT = 20.0  # seconds
+
+
+def load_smartapi():
+    """Import Angel One's SmartApi package with a network time limit.
+
+    Loading SmartApi.smartConnect calls https://api.ipify.org with no timeout. On 18 Dec 2026 the
+    PC booted with the internet half up, that call never returned, and the 08:31 preflight hung
+    until it was stopped by hand at 08:42. Sockets opened during the import now give up after
+    SMARTAPI_IMPORT_TIMEOUT seconds (the library then uses its fixed fallback address)."""
+    import socket
+    import sys
+
+    if "SmartApi.smartConnect" in sys.modules:
+        import SmartApi  # type: ignore
+
+        return SmartApi
+    old = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(SMARTAPI_IMPORT_TIMEOUT)
+    try:
+        import SmartApi  # type: ignore
+    finally:
+        socket.setdefaulttimeout(old)
+    return SmartApi
+
+
 class AngelOneClient:
     def __init__(self, *, api_key: str, client_id: str, pin: str, totp_secret: str, algo_id: str = "",
                  static_ip: str = "", backup_static_ip: str = "", rate_limiter: Optional[RateLimiter] = None,
@@ -111,7 +137,7 @@ class AngelOneClient:
     # ------------------------------------------------------------------ session
     def _login(self) -> None:
         if self._connect_factory is None:
-            from SmartApi import SmartConnect  # type: ignore
+            SmartConnect = load_smartapi().SmartConnect
             import pyotp  # type: ignore
 
             api = SmartConnect(api_key=self.api_key)

@@ -4,6 +4,7 @@ path is the one that trades (finding 4)."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -23,6 +24,8 @@ from axon.strategies.core import load_core_assets
 from axon.strategies.intraday_vwap import IntradayVwapStrategy
 from axon.strategies.swing_trend import SwingTrendStrategy
 from axon.universe import load_symbol_set, load_universe
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -64,10 +67,13 @@ class Axon:
         if not self.stream_enabled:
             return False
         if self._stream is None:
-            from axon.stream import PriceStream, angel_feed
+            from axon.feed_journal import BarJournal
+            from axon.stream import FeedGroup, angel_feed
 
-            tokens = [i.token for i in self.engine.universe if i.exchange == "NSE"]
-            self._stream = PriceStream(angel_feed(self.angel()), tokens)
+            tokens = sorted({i.token for i in self.engine.universe + self.engine.intraday_universe
+                             if i.exchange == "NSE" and i.token})
+            self._stream = FeedGroup.of(angel_feed(self.angel()), tokens,
+                                        journal=BarJournal(self.settings.feed_bars_dir))
         self._stream.start()
         return True
 
@@ -103,6 +109,14 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
         return paper_broker
 
     universe = load_universe(settings.universe_file)
+    intraday_universe = None
+    if settings.intraday_universe_file is not None:
+        if settings.intraday_universe_file.exists():
+            intraday_universe = load_universe(settings.intraday_universe_file)
+        else:
+            log.warning("intraday universe %s not built yet; intraday uses %s until "
+                        "`python -m axon build-universe` runs", settings.intraday_universe_file,
+                        settings.universe_file.name)
     orb_planner = None
     if settings.intraday_strategy == "orb":
         from axon.intraday_history import IntradayStore, default_path
@@ -125,7 +139,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
                     Part.SWING: SwingTrendStrategy(settings.swing, calendar),
                     Part.CORE: "core"},  # the core is planned by Engine._run_core (strategies/core.py)
         data_for_mode=data_for_mode, broker_for_mode=broker_for_mode, alerter=alerter,
-        universe=universe,
+        universe=universe, intraday_universe=intraday_universe,
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
         events=EventCalendar.from_file(settings.events_file),

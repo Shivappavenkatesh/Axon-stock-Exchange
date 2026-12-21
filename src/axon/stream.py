@@ -38,6 +38,8 @@ RECONNECT_FIRST = 5.0       # seconds before the first reconnect; doubles up to 
 RECONNECT_MAX = 60.0
 QUOTE_MODE = 2              # SmartWebSocketV2 quote mode: price, day volume, day VWAP
 NSE_CM = 1                  # SmartWebSocketV2 exchange type for NSE cash
+FEED_MAX_TOKENS = 500       # stocks per connection: Angel One allows 1,000 per session and 3 sessions
+                            # (forum, Dec 2026); users report trouble near the cap, so half of it
 
 
 def session_open(ts: datetime) -> datetime:
@@ -95,6 +97,11 @@ class BarBuilder:
                 b[2] = min(b[2], price)
                 b[3] = price
                 b[4] += delta
+
+    def tokens_seen(self, day: date) -> int:
+        """How many stocks have sent a price today (pre-open included)."""
+        with self._lock:
+            return len(self._last_ts) if self._day == day else 0
 
     def bars(self, token: str, day: date) -> List[Candle]:
         with self._lock:
@@ -220,9 +227,10 @@ class PriceStream:
         self.last_error = redact(" ".join(str(a) for a in args))[:200]
 
     # ------------------------------------------------------------------ what the engine asks
-    def covered_from(self, now: datetime) -> Optional[datetime]:
+    def covered_from(self, now: datetime, check: bool = True) -> Optional[datetime]:
         """The first bar start from which this feed's bars are complete today, or None when the
-        feed is down, silent or yesterday's (then the engine uses price-history requests)."""
+        feed is down, silent or yesterday's (then the engine uses price-history requests).
+        `check=False` (the disk saver's thread): a silent feed reads as down but is not reconnected."""
         connected = self._connected_at
         if connected is None or connected.date() != now.date():
             return None
@@ -230,7 +238,7 @@ class PriceStream:
         if in_session and now >= session_open(now) + timedelta(seconds=STALE_SECONDS):
             last = self._last_data
             if last is None or (now - last).total_seconds() > STALE_SECONDS:
-                if (now - connected).total_seconds() > STALE_SECONDS:
+                if check and (now - connected).total_seconds() > STALE_SECONDS:
                     log.warning("live feed silent for %d s; reconnecting", STALE_SECONDS)
                     self._connected_at = None
                     self._close_ws()  # the run loop reconnects; bars missed meanwhile come from history
@@ -258,6 +266,97 @@ class PriceStream:
         return f"live feed up since {self._connected_at:%H:%M}, complete bars from {cov:%H:%M}, {self.ticks} ticks"
 
 
+class FeedGroup:
+    """Several PriceStream connections sharing one BarBuilder, for more stocks than one connection
+    takes (the 1,000-stock intraday universe). Looks like one PriceStream to its users; a stock's
+    bars count as complete from its own connection's `covered_from`."""
+
+    def __init__(self, streams: Sequence[PriceStream], journal=None):
+        self.streams = list(streams)
+        self.journal = journal  # BarJournal: bars saved to disk every minute (axon/feed_journal.py)
+        self._saver = None
+        self._by_token = {t: s for s in self.streams for t in s.tokens}
+        self.tokens = sorted(self._by_token)
+        self.builder = self.streams[0].builder if self.streams else BarBuilder()
+
+    @classmethod
+    def of(cls, connect: Callable[[], object], tokens: Sequence[str], per_connection: int = FEED_MAX_TOKENS,
+           journal=None, **kw) -> "FeedGroup":
+        tokens = sorted({str(t) for t in tokens})
+        builder = kw.pop("builder", None) or BarBuilder()
+        chunks = [tokens[k:k + per_connection] for k in range(0, len(tokens), per_connection)] or [[]]
+        return cls([PriceStream(connect, c, builder=builder, **kw) for c in chunks], journal=journal)
+
+    def for_token(self, token: str) -> Optional[PriceStream]:
+        return self._by_token.get(str(token))
+
+    def start(self) -> None:
+        for s in self.streams:
+            s.start()
+        if self.journal is not None:
+            if self._saver is None:
+                from axon.feed_journal import JournalSaver
+
+                self._saver = JournalSaver(self.journal, self)
+            self._saver.start()
+
+    def stop(self) -> None:
+        if self._saver is not None:
+            self._saver.stop()  # saves the last finished bars while the coverage is still known
+        for s in self.streams:
+            s.stop()
+
+    def running(self) -> bool:
+        return all(s.running() for s in self.streams)
+
+    @property
+    def ticks(self) -> int:
+        return sum(s.ticks for s in self.streams)
+
+    @property
+    def reconnects(self) -> int:
+        return sum(s.reconnects for s in self.streams)
+
+    @property
+    def last_error(self) -> str:
+        return "; ".join(s.last_error for s in self.streams if s.last_error)
+
+    def covered_from(self, now: datetime, token: Optional[str] = None, check: bool = True) -> Optional[datetime]:
+        """For one stock: its connection's coverage. Overall: the latest of them, None if any is down."""
+        if token is not None:
+            s = self.for_token(token)
+            return s.covered_from(now, check) if s is not None else None
+        covs = [s.covered_from(now, check) for s in self.streams]
+        return None if any(c is None for c in covs) else max(covs)
+
+    def bars(self, token: str, now: datetime) -> List[Candle]:
+        return self.builder.bars(str(token), now.astimezone(IST).date())
+
+    def state(self, now: datetime) -> dict:
+        parts = [s.state(now) for s in self.streams]
+        cov = self.covered_from(now)
+        since = [p["since"] for p in parts if p["since"]]
+        return {"up": cov is not None, "since": max(since) if since else "",
+                "complete_from": f"{cov:%H:%M}" if cov else "", "ticks": self.ticks,
+                "reconnects": self.reconnects, "error": self.last_error,
+                "connections": len(parts), "connections_up": sum(1 for p in parts if p["up"]),
+                "stocks": len(self.tokens), "stocks_sending": self.builder.tokens_seen(now.astimezone(IST).date())}
+
+    def status(self, now: datetime) -> str:
+        up = sum(1 for s in self.streams if s.covered_from(now) is not None)
+        sending = self.builder.tokens_seen(now.astimezone(IST).date())
+        return (f"live feed: {up} of {len(self.streams)} connections up, {sending} of {len(self.tokens)} stocks "
+                f"sending prices, "
+                f"{self.ticks} ticks" + (f" ({self.last_error})" if self.last_error and up < len(self.streams) else ""))
+
+
+def coverage(stream, now: datetime, token: str, check: bool = True) -> Optional[datetime]:
+    """When `token`'s feed bars are complete from (FeedGroup: per connection)."""
+    if hasattr(stream, "for_token"):
+        return stream.covered_from(now, token, check)
+    return stream.covered_from(now) if check else stream.covered_from(now, check=False)
+
+
 def _schedule_level_reset(logger, level, after: float = 5.0) -> None:
     """The close callback runs on the socket's thread just after close_connection returns."""
     import threading
@@ -276,7 +375,7 @@ class StreamingMarketData:
         self.base = base
         self._stream = stream
         self._history: Dict[Tuple[str, date], Tuple[datetime, List[Candle]]] = {}
-        self.served = {"feed": 0, "history": 0}
+        self.served = {"feed": 0, "saved": 0, "history": 0}
 
     @property
     def patient(self) -> bool:
@@ -297,12 +396,13 @@ class StreamingMarketData:
 
     def request_stats(self) -> str:
         base = self.base.request_stats() if hasattr(self.base, "request_stats") else ""
-        feed = f"bars from the live feed {self.served['feed']}, from history {self.served['history']} today"
+        feed = (f"bars from the live feed {self.served['feed']}, saved on disk {self.served['saved']}, "
+                f"from history {self.served['history']} today")
         return f"{base}; {feed}" if base else feed
 
     def intraday_candles(self, instrument: Instrument, now: datetime) -> List[Candle]:
         stream = self._stream()
-        cov = stream.covered_from(now) if stream is not None else None
+        cov = coverage(stream, now, instrument.token) if stream is not None else None
         if cov is None:
             self.served["history"] += 1
             return self.base.intraday_candles(instrument, now)
@@ -310,8 +410,18 @@ class StreamingMarketData:
         if cov <= session_open(now):
             self.served["feed"] += 1
             return live
-        # the feed started after the open: the earlier bars come from one history request, kept for
-        # the day (closed candles never change); asked again only once a reconnect moves `cov` on
+        # the feed started after the open (a late start, a restart or a reconnect). First choice: the
+        # bars saved to disk before it, if no more than MAX_GAP_BARS of the morning are missing
+        # (the data check accepts such a gap). Otherwise one history request, kept for the day
+        # (closed candles never change), asked again only once a reconnect moves `cov` on
+        journal = getattr(stream, "journal", None)
+        if journal is not None:
+            from axon.feed_journal import MAX_GAP_BARS
+
+            saved, missing = journal.before(instrument.token, session_open(now), cov)
+            if missing <= MAX_GAP_BARS:
+                self.served["saved"] += 1
+                return saved + live
         key = (instrument.token, now.date())
         cached = self._history.get(key)
         if cached is None or cached[0] < cov:
@@ -320,6 +430,12 @@ class StreamingMarketData:
             self._history[key] = (now, closed_candles(self.base.intraday_candles(instrument, now), now))
             self.served["history"] += 1
             cached = self._history[key]
+            if journal is not None:  # kept on disk too, so a later restart need not ask again
+                try:
+                    upto = min(cov, bar_start(now))  # only finished bars count as complete
+                    journal.add(instrument.token, [c for c in cached[1] if c.start < upto], session_open(now), upto)
+                except OSError as exc:
+                    log.warning("history bars not saved to disk: %s", exc)
         else:
             self.served["feed"] += 1
         return [c for c in cached[1] if c.start < cov] + live
@@ -331,6 +447,9 @@ def angel_feed(client) -> Callable[[], object]:
     logging.getLogger("logzero_default").setLevel(logging.WARNING)
 
     def connect():
+        from axon.broker.angel_one import load_smartapi
+
+        load_smartapi()  # the package import has a network call; time-limited there
         from SmartApi.smartWebSocketV2 import SmartWebSocketV2  # type: ignore
 
         api = client.api()  # logs in (or renews the day's session) when needed
