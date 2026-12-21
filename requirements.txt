@@ -3,10 +3,14 @@ Flask>=2.3,<4
 requests>=2.31
 smartapi-python>=1.4.0
 pyotp>=2.9.0
+streamlit>=1.40      # read-only monitor (python -m axon monitor)
 logzero>=1.7          # required by smartapi-python
 websocket-client>=1.6 # required by smartapi-python
 
 # Research tools (research/)
+numpy>=1.26           # imported directly by research/ and its tests
+pandas>=2.1
+scikit-learn>=1.4    # the nightly learner (src/axon/learner.py) and its research
 yfinance>=0.2.0
 
 # Tests

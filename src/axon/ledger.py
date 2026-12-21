@@ -12,14 +12,18 @@ units and payouts redeem them, so moving money in or out never looks like profit
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from axon.models import Mode, Part, Position
+
+log = logging.getLogger(__name__)
 
 START_NAV_PER_UNIT = 100.0
 
@@ -96,7 +100,33 @@ CREATE TABLE IF NOT EXISTS adtv (
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT
 );
+CREATE TABLE IF NOT EXISTS core_state (
+    book TEXT PRIMARY KEY, crash_stage INTEGER NOT NULL DEFAULT 0, nifty_peak REAL NOT NULL DEFAULT 0,
+    last_rebalance TEXT, updated_ts TEXT
+);
+CREATE TABLE IF NOT EXISTS marks (
+    ts TEXT NOT NULL, book TEXT NOT NULL, symbol TEXT NOT NULL, price REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_marks ON marks(book, symbol, ts);
+CREATE TABLE IF NOT EXISTS benchmark (
+    day TEXT PRIMARY KEY, close REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS core_screen (
+    symbol TEXT NOT NULL, quarter TEXT NOT NULL, passed INTEGER NOT NULL, ts TEXT NOT NULL,
+    PRIMARY KEY (symbol, quarter)
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, day TEXT NOT NULL, book TEXT NOT NULL,
+    part TEXT NOT NULL, strategy TEXT NOT NULL, symbol TEXT NOT NULL, sector TEXT, outcome TEXT NOT NULL,
+    reason TEXT, detail TEXT, score REAL, rank INTEGER, price REAL, price_ts TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_decisions_day ON decisions(book, day, part);
 """
+
+# Columns added after the first release; added to older databases on open.
+MIGRATIONS = [
+    ("positions", "realized_partial", "REAL NOT NULL DEFAULT 0"),
+]
 
 DEFAULT_MODES = {Part.CORE: Mode.OFF, Part.SWING: Mode.OFF, Part.INTRADAY: Mode.PAPER}
 
@@ -116,19 +146,48 @@ class Ledger:
         if str(path) != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        for table, column, decl in MIGRATIONS:
+            cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     def close(self) -> None:
         self._conn.close()
 
+    BEGIN_RETRIES = 2          # after the 30 s busy wait; nothing is written yet, so a retry is safe
+    BEGIN_RETRY_PAUSE = 2.0    # seconds
+
+    def _begin(self) -> None:
+        """Start a write transaction. On 18 Dec 2026 the file stayed locked past the 30 s wait four
+        times (no other Axon writer: most likely the antivirus scanning it), and each time a whole
+        swing cycle or scheduler tick was skipped; now the start is tried again before giving up."""
+        for attempt in range(self.BEGIN_RETRIES + 1):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == self.BEGIN_RETRIES:
+                    raise
+                log.warning("ledger locked by another program; trying again (%d of %d)", attempt + 1,
+                            self.BEGIN_RETRIES)
+                time.sleep(self.BEGIN_RETRY_PAUSE)
+
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._begin()
             try:
                 yield self._conn
                 self._conn.execute("COMMIT")
             except Exception:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    # when COMMIT itself fails (30 Nov 2026: "database or disk is full") SQLite
+                    # has already rolled back; a second ROLLBACK raised "cannot rollback - no
+                    # transaction is active" and hid the real error
+                    try:
+                        self._conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
                 raise
 
     def _q(self, sql: str, args: tuple = ()) -> List[sqlite3.Row]:
@@ -191,6 +250,8 @@ class Ledger:
         drawdown = 0.0 if peak <= 0 else max(0.0, (peak - npu) / peak * 100.0)
         with self.tx() as conn:
             conn.execute("UPDATE books SET peak_nav_per_unit=?, updated_ts=? WHERE book=?", (peak, _iso(ts), book))
+            # each part's cycle takes a snapshot at the same moment: keep one row per moment
+            conn.execute("DELETE FROM nav_history WHERE ts=? AND book=?", (_iso(ts), book))
             conn.execute(
                 "INSERT INTO nav_history(ts, book, nav, units, nav_per_unit, drawdown_pct) VALUES (?,?,?,?,?,?)",
                 (_iso(ts), book, nav, units, npu, drawdown),
@@ -294,7 +355,8 @@ class Ledger:
             r = conn.execute("SELECT * FROM positions WHERE id=? AND status='open'", (position_id,)).fetchone()
             if r is None:
                 raise ValueError(f"position {position_id} is not open")
-            pnl = r["quantity"] * (price - r["entry_price"]) - r["entry_costs"] - costs
+            pnl = (r["quantity"] * (price - r["entry_price"]) - r["entry_costs"] - costs
+                   + (r["realized_partial"] or 0.0))
             conn.execute(
                 """UPDATE positions SET status='closed', exit_price=?, exit_ts=?, exit_reason=?, exit_costs=?,
                    realized_pnl=?, last_price=? WHERE id=?""",
@@ -304,14 +366,104 @@ class Ledger:
                          (r["quantity"] * price - costs, _iso(ts), r["book"]))
             return pnl
 
-    def update_marks(self, prices: Dict[str, float], book: Optional[str] = None) -> None:
+    def reduce_position(self, position_id: int, quantity: int, *, ts: datetime, price: float, costs: float,
+                        reason: str) -> float:
+        """Sell part of a position. Returns the profit on the shares sold (after their share of
+        the entry costs). Selling everything closes the position."""
+        rows = self._q("SELECT * FROM positions WHERE id=? AND status='open'", (position_id,))
+        if not rows:
+            raise ValueError(f"position {position_id} is not open")
+        r = rows[0]
+        held = r["quantity"]
+        if quantity <= 0:
+            raise ValueError("quantity must be positive")
+        if quantity >= held:
+            before = float(r["realized_partial"] or 0.0)
+            return self.close_position(position_id, ts=ts, price=price, costs=costs, reason=reason) - before
+        with self.tx() as conn:
+            share = r["entry_costs"] * quantity / held
+            pnl = quantity * (price - r["entry_price"]) - share - costs
+            meta = json.loads(r["meta"] or "{}")
+            meta.setdefault("partials", []).append({"ts": _iso(ts), "quantity": quantity, "price": price,
+                                                    "reason": reason})
+            conn.execute(
+                """UPDATE positions SET quantity=quantity-?, entry_costs=entry_costs-?,
+                   realized_partial=realized_partial+?, last_price=?, meta=? WHERE id=?""",
+                (quantity, share, pnl, price, json.dumps(meta), position_id),
+            )
+            conn.execute("UPDATE books SET cash=cash+?, updated_ts=? WHERE book=?",
+                         (quantity * price - costs, _iso(ts), r["book"]))
+            return pnl
+
+    def add_to_position(self, position_id: int, quantity: int, *, ts: datetime, price: float,
+                        costs: float) -> None:
+        """Buy more of an open position (the core builds positions over several days)."""
+        with self.tx() as conn:
+            r = conn.execute("SELECT * FROM positions WHERE id=? AND status='open'", (position_id,)).fetchone()
+            if r is None:
+                raise ValueError(f"position {position_id} is not open")
+            total = r["quantity"] + quantity
+            avg = (r["quantity"] * r["entry_price"] + quantity * price) / total
+            conn.execute("UPDATE positions SET quantity=?, entry_price=?, entry_costs=entry_costs+?, last_price=? "
+                         "WHERE id=?", (total, avg, costs, price, position_id))
+            conn.execute("UPDATE books SET cash=cash-?, updated_ts=? WHERE book=?",
+                         (quantity * price + costs, _iso(ts), r["book"]))
+
+    def update_marks(self, prices: Dict[str, float], book: Optional[str] = None,
+                     ts: Optional[datetime] = None) -> None:
+        """Latest price for open positions; with `ts`, also kept as price history for
+        held stocks (the monitoring dashboard charts it)."""
         with self.tx() as conn:
             for symbol, price in prices.items():
                 if book:
-                    conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=? AND book=?",
-                                 (price, symbol, book))
+                    cur = conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=? AND book=?",
+                                       (price, symbol, book))
                 else:
-                    conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=?", (price, symbol))
+                    cur = conn.execute("UPDATE positions SET last_price=? WHERE status='open' AND symbol=?",
+                                       (price, symbol))
+                if ts is not None and book and cur.rowcount:
+                    conn.execute("INSERT INTO marks(ts, book, symbol, price) VALUES (?,?,?,?)",
+                                 (_iso(ts), book, symbol, price))
+
+    def adjust_for_corporate_action(self, position_id: int, qty_num: int, qty_den: int, ts: datetime,
+                                    label: str) -> dict:
+        """A bonus or split on a held stock: quantity times qty_num/qty_den (rounded down, as
+        the depository credits whole shares), entry, stop, target and last price divided by
+        the same ratio. Value, cost and risk are unchanged. Returns old and new figures."""
+        f = qty_den / qty_num
+        with self.tx() as conn:
+            r = conn.execute("SELECT * FROM positions WHERE id=? AND status='open'", (position_id,)).fetchone()
+            if r is None:
+                raise ValueError(f"no open position {position_id}")
+            meta = json.loads(r["meta"] or "{}")
+            new_qty = r["quantity"] * qty_num // qty_den
+
+            def scale(x):
+                return None if x is None else round(x * f, 4)
+
+            if meta.get("original_quantity"):
+                meta["original_quantity"] = meta["original_quantity"] * qty_num // qty_den
+            meta.setdefault("corporate_actions", []).append(
+                {"ts": _iso(ts), "action": label, "price_factor": f,
+                 "quantity_before": r["quantity"], "quantity_after": new_qty,
+                 "entry_before": r["entry_price"], "stop_before": r["stop"]})
+            conn.execute("UPDATE positions SET quantity=?, entry_price=?, stop=?, target=?, last_price=?, meta=? "
+                         "WHERE id=?",
+                         (new_qty, scale(r["entry_price"]), scale(r["stop"]), scale(r["target"]),
+                          scale(r["last_price"]), json.dumps(meta), position_id))
+            conn.execute("INSERT INTO events(ts, kind, detail) VALUES (?,?,?)",
+                         (_iso(ts), "corporate_action",
+                          json.dumps({"book": r["book"], "symbol": r["symbol"], "position": position_id,
+                                      "action": label, "quantity": [r["quantity"], new_qty]})))
+        return {"symbol": r["symbol"], "quantity": (r["quantity"], new_qty),
+                "entry": (r["entry_price"], scale(r["entry_price"])), "stop": (r["stop"], scale(r["stop"]))}
+
+    def mark_history(self, book: str, since: Optional[datetime] = None) -> List[dict]:
+        sql, args = "SELECT ts, symbol, price FROM marks WHERE book=?", [book]
+        if since:
+            sql += " AND ts>=?"
+            args.append(_iso(since))
+        return [dict(r) for r in self._q(sql + " ORDER BY ts", tuple(args))]
 
     def update_position_meta(self, position_id: int, **changes) -> None:
         with self.tx() as conn:
@@ -346,6 +498,13 @@ class Ledger:
             sql += " AND part=?"
             args.append(part.value)
         return [dict(r) for r in self._q(sql + " ORDER BY id", tuple(args))]
+
+    def symbols_entered_today(self, book: str, part: Part, day: date) -> set:
+        rows = self._q(
+            "SELECT DISTINCT symbol FROM orders WHERE book=? AND part=? AND side='BUY' AND status='FILLED' AND substr(ts,1,10)=?",
+            (book, part.value, day.isoformat()),
+        )
+        return {r["symbol"] for r in rows}
 
     def entries_today(self, book: str, part: Part, day: date) -> int:
         rows = self._q(
@@ -426,6 +585,18 @@ class Ledger:
         return bool(self._q("SELECT 1 FROM day_halts WHERE book=? AND part=? AND day=?",
                             (book, part.value, day.isoformat())))
 
+    def halt_reason(self, book: str, part: Part, day: date) -> Optional[str]:
+        rows = self._q("SELECT reason FROM day_halts WHERE book=? AND part=? AND day=?",
+                       (book, part.value, day.isoformat()))
+        return (rows[0]["reason"] or "") if rows else None
+
+    def last_mark_before(self, book: str, symbol: str, ts: datetime, since: datetime) -> Optional[float]:
+        """The last recorded price of a held stock before `ts` and not before `since` (the
+        position's entry: an earlier holding of the same stock has its own, older marks)."""
+        rows = self._q("SELECT price FROM marks WHERE book=? AND symbol=? AND ts<? AND ts>=? "
+                       "ORDER BY ts DESC LIMIT 1", (book, symbol, _iso(ts), _iso(since)))
+        return rows[0]["price"] if rows else None
+
     # ------------------------------------------------------------------ data checks, alerts, heartbeat
     def record_data_check(self, ts: datetime, book: str, symbol: str, check: str, ok: bool, detail: str = "") -> None:
         with self.tx() as conn:
@@ -461,21 +632,129 @@ class Ledger:
         rows = self._q("SELECT ts FROM heartbeat WHERE name=?", (name,))
         return datetime.fromisoformat(rows[0]["ts"]) if rows else None
 
+    def beat_detail(self, name: str) -> Optional[dict]:
+        """{'ts': datetime, 'detail': str} of a heartbeat, or None."""
+        rows = self._q("SELECT ts, detail FROM heartbeat WHERE name=?", (name,))
+        return {"ts": datetime.fromisoformat(rows[0]["ts"]), "detail": rows[0]["detail"] or ""} if rows else None
+
+    # ------------------------------------------------------------------ decision capture (peer review)
+    def record_decisions(self, rows: Sequence[dict]) -> int:
+        """One row per scanned symbol per decision cycle: its terminal outcome and why
+        (axon/decisions.py). Passive: written after the cycle's decisions are made."""
+        if not rows:
+            return 0
+        with self.tx() as conn:
+            conn.executemany(
+                "INSERT INTO decisions(ts, day, book, part, strategy, symbol, sector, outcome, reason, detail, "
+                "score, rank, price, price_ts) VALUES (:ts,:day,:book,:part,:strategy,:symbol,:sector,:outcome,"
+                ":reason,:detail,:score,:rank,:price,:price_ts)", rows)
+        return len(rows)
+
+    def decisions(self, book: str, day: Optional[date] = None, part: Optional[Part] = None,
+                  since: Optional[date] = None) -> List[dict]:
+        sql, args = "SELECT * FROM decisions WHERE book=?", [book]
+        if day:
+            sql += " AND day=?"
+            args.append(day.isoformat())
+        if since:
+            sql += " AND day>=?"
+            args.append(since.isoformat())
+        if part:
+            sql += " AND part=?"
+            args.append(part.value)
+        return [dict(r) for r in self._q(sql + " ORDER BY ts, id", tuple(args))]
+
     def log_event(self, ts: datetime, kind: str, detail: str) -> None:
         with self.tx() as conn:
             conn.execute("INSERT INTO events(ts, kind, detail) VALUES (?,?,?)", (_iso(ts), kind, detail))
 
-    def events(self, kind: Optional[str] = None) -> List[dict]:
-        sql, args = "SELECT * FROM events", ()
+    def events(self, kind: Optional[str] = None, since: Optional[datetime] = None) -> List[dict]:
+        where, args = [], []
         if kind:
-            sql, args = sql + " WHERE kind=?", (kind,)
-        return [dict(r) for r in self._q(sql + " ORDER BY id", args)]
+            where.append("kind=?")
+            args.append(kind)
+        if since:
+            where.append("ts>=?")
+            args.append(_iso(since))
+        sql = "SELECT * FROM events" + (" WHERE " + " AND ".join(where) if where else "")
+        return [dict(r) for r in self._q(sql + " ORDER BY id", tuple(args))]
+
+    # ------------------------------------------------------------------ savings and activity
+    def deposits(self, book: str, month: str) -> float:
+        """New money recorded in a month (YYYY-MM)."""
+        rows = self._q("SELECT COALESCE(SUM(amount),0) AS a FROM cash_flows WHERE book=? AND kind='deposit' "
+                       "AND substr(ts,1,7)=?", (book, month))
+        return float(rows[0]["a"])
+
+    def first_activity(self, book: str, part: Part) -> Optional[datetime]:
+        """When the part first held a position in this book (length of the paper run)."""
+        rows = self._q("SELECT MIN(entry_ts) AS t FROM positions WHERE book=? AND part=?", (book, part.value))
+        return datetime.fromisoformat(rows[0]["t"]) if rows and rows[0]["t"] else None
+
+    def order_counts(self, book: str, month: str) -> dict:
+        """Orders placed and filled in a month (order-to-trade ratio for the monthly review)."""
+        rows = self._q("SELECT COUNT(*) AS n, SUM(CASE WHEN status='FILLED' THEN 1 ELSE 0 END) AS f FROM orders "
+                       "WHERE book=? AND substr(ts,1,7)=?", (book, month))
+        return {"placed": int(rows[0]["n"] or 0), "filled": int(rows[0]["f"] or 0)}
+
+    # ------------------------------------------------------------------ core state
+    def core_state(self, book: str) -> dict:
+        with self.tx() as conn:
+            conn.execute("INSERT OR IGNORE INTO core_state(book) VALUES (?)", (book,))
+            return dict(conn.execute("SELECT * FROM core_state WHERE book=?", (book,)).fetchone())
+
+    def set_core_state(self, book: str, ts: datetime, **changes) -> None:
+        allowed = {"crash_stage", "nifty_peak", "last_rebalance"}
+        bad = set(changes) - allowed
+        if bad:
+            raise ValueError(f"unknown core state fields: {bad}")
+        self.core_state(book)
+        with self.tx() as conn:
+            for key, value in changes.items():
+                conn.execute(f"UPDATE core_state SET {key}=?, updated_ts=? WHERE book=?", (value, _iso(ts), book))
+
+    def record_screen(self, symbol: str, quarter: str, passed: bool, ts: datetime) -> None:
+        with self.tx() as conn:
+            conn.execute("INSERT OR REPLACE INTO core_screen(symbol, quarter, passed, ts) VALUES (?,?,?,?)",
+                         (symbol, quarter, 1 if passed else 0, _iso(ts)))
+
+    def screen_history(self, symbol: str) -> List[dict]:
+        """Newest quarter first."""
+        return [dict(r) for r in self._q("SELECT * FROM core_screen WHERE symbol=? ORDER BY quarter DESC",
+                                         (symbol,))]
+
+    # ------------------------------------------------------------------ benchmark (Nifty 50 daily close)
+    def save_benchmark(self, day: date, close: float) -> None:
+        with self.tx() as conn:
+            conn.execute("INSERT OR REPLACE INTO benchmark(day, close) VALUES (?,?)", (day.isoformat(), close))
+
+    def benchmark_series(self) -> Dict[str, float]:
+        return {r["day"]: float(r["close"]) for r in self._q("SELECT day, close FROM benchmark ORDER BY day")}
 
     # ------------------------------------------------------------------ liquidity
     def save_adtv(self, symbol: str, day: date, value: float) -> None:
         with self.tx() as conn:
             conn.execute("INSERT OR REPLACE INTO adtv(symbol, day, value) VALUES (?,?,?)",
                          (symbol, day.isoformat(), value))
+
+    def save_adtvs(self, rows: Sequence[Tuple[str, date, float]]) -> None:
+        """Many stocks' ADTV in one transaction (the intraday universe builder)."""
+        with self.tx() as conn:
+            conn.executemany("INSERT OR REPLACE INTO adtv(symbol, day, value) VALUES (?,?,?)",
+                             [(s, d.isoformat(), v) for s, d, v in rows])
+
+    def latest_adtv_day(self, symbol: str) -> Optional[date]:
+        rows = self._q("SELECT MAX(day) AS d FROM adtv WHERE symbol=?", (symbol,))
+        return date.fromisoformat(rows[0]["d"]) if rows and rows[0]["d"] else None
+
+    def latest_adtvs(self, symbols: Sequence[str]) -> Dict[str, float]:
+        """Each stock's latest ADTV in one query (1,000 stocks a cycle for intraday)."""
+        if not symbols:
+            return {}
+        rows = self._q("SELECT a.symbol, a.value FROM adtv a JOIN (SELECT symbol, MAX(day) AS d FROM adtv "
+                       "GROUP BY symbol) m ON a.symbol = m.symbol AND a.day = m.d")
+        want = set(symbols)
+        return {r["symbol"]: float(r["value"]) for r in rows if r["symbol"] in want}
 
     def latest_adtv(self, symbol: str) -> Optional[float]:
         rows = self._q("SELECT value FROM adtv WHERE symbol=? ORDER BY day DESC LIMIT 1", (symbol,))

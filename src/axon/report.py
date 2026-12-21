@@ -8,10 +8,13 @@ from datetime import date
 from pathlib import Path
 from typing import Dict, List
 
+from axon.evaluation import pass_test
+from axon.income import savings_line
 from axon.ledger import Ledger
+from axon.models import Part
 
 
-def build_daily_report(ledger: Ledger, day: date) -> Dict:
+def build_daily_report(ledger: Ledger, day: date, monthly_income: float = 0.0) -> Dict:
     orders = ledger.orders(day=day)
     fills = [o for o in orders if o["status"] == "FILLED"]
     not_filled = [o for o in orders if o["status"] != "FILLED"]
@@ -26,6 +29,7 @@ def build_daily_report(ledger: Ledger, day: date) -> Dict:
     halts = [e for e in ledger.events() if e["ts"][:10] == day.isoformat()]
     return {
         "day": day.isoformat(),
+        "savings": savings_line(ledger, monthly_income, day.strftime("%Y-%m")),
         "fills": fills,
         "not_filled": not_filled,
         "realized_pnl": dict(pnl),
@@ -39,7 +43,7 @@ def build_daily_report(ledger: Ledger, day: date) -> Dict:
 
 
 def render_markdown(report: Dict) -> str:
-    lines: List[str] = [f"# Axon daily report — {report['day']}", ""]
+    lines: List[str] = [f"# Axon daily report — {report['day']}", "", f"**{report['savings']}**", ""]
     lines.append(f"## Fills ({len(report['fills'])})")
     if report["fills"]:
         lines.append("| Time | Book | Part | Side | Qty | Symbol | Price | Reason |")
@@ -72,8 +76,29 @@ def render_markdown(report: Dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_daily_report(ledger: Ledger, day: date, reports_dir: Path) -> Path:
+def write_daily_report(ledger: Ledger, day: date, reports_dir: Path, monthly_income: float = 0.0) -> Path:
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / f"{day.isoformat()}.md"
-    path.write_text(render_markdown(build_daily_report(ledger, day)), encoding="utf-8")
+    path.write_text(render_markdown(build_daily_report(ledger, day, monthly_income)), encoding="utf-8")
     return path
+
+
+def monthly_review(ledger: Ledger, book: str, month: str, monthly_income: float = 0.0) -> str:
+    """Month-end review: savings, costs expected against actual by part, order-to-trade
+    ratio (compliance checklist) and each part's pass test."""
+    lines = [f"Axon monthly review {month} ({book} book)", savings_line(ledger, monthly_income, month)]
+    orders = [o for o in ledger.orders(book) if o["ts"][:7] == month]
+    for part in Part:
+        mine = [o for o in orders if o["part"] == part.value and o["status"] == "FILLED"]
+        if mine:
+            exp = sum(o["expected_cost"] or 0.0 for o in mine)
+            act = sum(o["actual_cost"] or 0.0 for o in mine)
+            lines.append(f"- {part.value}: {len(mine)} fills, costs expected {exp:,.0f}, actual {act:,.0f}")
+    counts = ledger.order_counts(book, month)
+    ratio = counts["placed"] / counts["filled"] if counts["filled"] else 0.0
+    lines.append(f"- orders placed {counts['placed']}, filled {counts['filled']} (order-to-trade ratio {ratio:.2f})")
+    for part in (Part.SWING, Part.INTRADAY):
+        t = pass_test(ledger, part, book)
+        lines.append(f"- {part.value} pass test: {t.trades}/{t.required} trades, "
+                     f"average net {t.avg_net:+.2f}: {t.reason}")
+    return "\n".join(lines)

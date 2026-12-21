@@ -16,11 +16,20 @@ class Alerter:
         self.token = token
         self.chat_id = chat_id
         self._sender = sender
+        self._unstored: set = set()  # dedupe keys of alerts the ledger could not store
 
     def send(self, message: str, now: datetime, key: Optional[str] = None) -> bool:
         """Store and send. Returns False if the same key was already sent."""
-        if not self.ledger.record_alert(now, message, key):
-            return False
+        try:
+            if not self.ledger.record_alert(now, message, key):
+                return False
+        except Exception as exc:  # noqa: BLE001 - a ledger that cannot write (disk full, 30 Nov
+            # 2026) crashed the scheduler from inside its own error handler; the alert matters more
+            log.error("alert not stored in the ledger (%s); sending it anyway", exc)
+            if key is not None:
+                if key in self._unstored:
+                    return False
+                self._unstored.add(key)
         log.warning("ALERT: %s", message)
         try:
             if self._sender is not None:

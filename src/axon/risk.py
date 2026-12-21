@@ -11,12 +11,17 @@ Brakes never touch the core.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Optional, Set
+from datetime import date, datetime, time
+from typing import TYPE_CHECKING, Optional, Set
 
+from axon.clock import IST
 from axon.config import Settings
 from axon.ledger import Ledger
 from axon.models import Part, Signal
+
+if TYPE_CHECKING:
+    from axon.clock import TradingCalendar
+    from axon.events import EventCalendar
 
 SATELLITES = {Part.SWING, Part.INTRADAY}
 
@@ -48,10 +53,13 @@ class Approval:
 
 
 class RiskEngine:
-    def __init__(self, settings: Settings, ledger: Ledger, surveillance: Optional[Set[str]] = None):
+    def __init__(self, settings: Settings, ledger: Ledger, surveillance: Optional[Set[str]] = None,
+                 events: Optional["EventCalendar"] = None, calendar: Optional["TradingCalendar"] = None):
         self.s = settings
         self.ledger = ledger
         self.surveillance = surveillance or set()
+        self.events = events        # known-event calendar (axon/events.py); None = no event rule
+        self.calendar = calendar
 
     # ---------------------------------------------------------------- portfolio brakes
     def level_for(self, drawdown_pct: float) -> float:
@@ -109,6 +117,67 @@ class RiskEngine:
                          if p.entry_ts.date() == day)
         return realized + unrealized
 
+    PROFIT_LOCK = "daily profit target"
+
+    def day_pnl(self, book: str, part: Part, now: datetime) -> float:
+        """Today's P&L for a part: intraday as for the loss stop; swing marked from the previous
+        session's last price (or the entry price, for a stock bought today), so a gain made on
+        earlier days does not count as today's."""
+        day = now.astimezone(IST).date()
+        if part is Part.INTRADAY:
+            return self.intraday_day_pnl(book, day)
+        start = datetime.combine(day, time(0, 0), IST)
+
+        def ref(symbol: str, entry_ts: datetime, entry_price: float) -> float:
+            if entry_ts.astimezone(IST).date() >= day:
+                return entry_price
+            # a stock bought at 15:15 has no mark that day (marks are taken before entries):
+            # then the entry price is the reference
+            prev = self.ledger.last_mark_before(book, symbol, start, since=entry_ts)
+            return prev if prev else entry_price
+
+        pnl = 0.0
+        for r in self.ledger.closed_positions(book, part, day):
+            entry_ts = datetime.fromisoformat(r["entry_ts"])
+            base = ref(r["symbol"], entry_ts, r["entry_price"])
+            pnl += r["quantity"] * ((r["exit_price"] or base) - base) - (r["exit_costs"] or 0.0)
+            if entry_ts.astimezone(IST).date() >= day:
+                pnl -= r["entry_costs"] or 0.0
+        for p in self.ledger.open_positions(book, part):
+            base = ref(p.symbol, p.entry_ts, p.entry_price)
+            pnl += p.quantity * ((p.last_price or base) - base)
+            if p.entry_ts.astimezone(IST).date() >= day:
+                pnl -= p.entry_costs
+        return pnl
+
+    def profit_lock_pct(self, part: Part) -> float:
+        if part is Part.INTRADAY:
+            return self.s.intraday.daily_profit_lock_pct
+        if part is Part.SWING:
+            return self.s.swing.daily_profit_lock_pct
+        return 0.0
+
+    def check_daily_profit_lock(self, book: str, part: Part, now: datetime, capital: float) -> Optional[str]:
+        """The owner's daily target (15 Dec 2026): once a part's P&L for the day reaches
+        `daily_profit_lock_pct` of its allocation, it is halted for the day. Returns the reason the
+        first time it is reached, so the engine closes the part's positions; None otherwise."""
+        pct = self.profit_lock_pct(part)
+        day = now.astimezone(IST).date()
+        if pct <= 0 or capital <= 0 or self.ledger.is_halted(book, part, day):
+            return None
+        sleeve = capital * self.s.capital_split[part] / 100.0
+        target = sleeve * pct / 100.0
+        pnl = self.day_pnl(book, part, now)
+        if pnl < target:
+            return None
+        reason = (f"{self.PROFIT_LOCK} reached: today {pnl:+,.0f} = {pnl / sleeve * 100:+.1f}% of the "
+                  f"{part.value} allocation (target {pct:g}%)")
+        self.ledger.halt_part_for_day(book, part, day, now, reason)
+        return reason
+
+    def profit_locked(self, book: str, part: Part, day: date) -> bool:
+        return (self.ledger.halt_reason(book, part, day) or "").startswith(self.PROFIT_LOCK)
+
     def check_intraday_daily_stop(self, book: str, now: datetime, capital: float) -> bool:
         """Halt intraday for the rest of the day after losing 1% of capital. Returns True if halted."""
         day = now.date()
@@ -137,6 +206,11 @@ class RiskEngine:
             return Approval(False, f"{sym} is on the restricted list")
         if sym in self.surveillance:
             return Approval(False, f"{sym} is under exchange surveillance")
+        if part in SATELLITES and self.s.event_filter and self.events is not None and self.calendar is not None:
+            why = self.events.block_reason(part, sym, now.astimezone(IST).date(), self.calendar,
+                                           self.s.results_lookahead_days)
+            if why:
+                return Approval(False, f"known event: {why}")
         holders = self.ledger.all_open_symbols().get(sym, [])
         if self.s.one_position_per_stock_across_parts:
             same_book = [h for h in holders if h.startswith(f"{book}:")]
@@ -144,9 +218,17 @@ class RiskEngine:
                 return Approval(False, f"{sym} already held ({', '.join(same_book)})")
         elif f"{book}:{part.value}" in holders:
             return Approval(False, f"{sym} already held by {part.value}")
-        if part is Part.INTRADAY:
+        if part is Part.INTRADAY and self.s.intraday.max_trades_per_day > 0:
             if self.ledger.entries_today(book, part, now.date()) >= self.s.intraday.max_trades_per_day:
                 return Approval(False, f"intraday limit of {self.s.intraday.max_trades_per_day} trades a day reached")
+        if part is Part.SWING:
+            open_swing = self.ledger.open_positions(book, part)
+            if 0 < self.s.swing.max_open <= len(open_swing):
+                return Approval(False, f"swing already has {self.s.swing.max_open} open positions")
+            sector = signal.instrument.sector or "unknown"
+            same = [p for p in open_swing if (p.meta.get("sector") or "unknown") == sector]
+            if signal.instrument.sector and 0 < self.s.swing.max_per_sector <= len(same):
+                return Approval(False, f"swing already has {self.s.swing.max_per_sector} positions in {sector}")
         sleeve = capital * self.s.capital_split[part] / 100.0
         exposure = sum(p.market_value for p in self.ledger.open_positions(book, part))
         if exposure >= sleeve:
@@ -154,7 +236,24 @@ class RiskEngine:
         multiplier = brakes.risk_multiplier if part in SATELLITES else 1.0
         return Approval(True, "approved", multiplier)
 
+    def approve_core_buy(self, symbol: str, book: str) -> Approval:
+        """The core is never stopped by the brakes, but the kill switch, the restricted and
+        surveillance lists and netting across parts still apply."""
+        if self.ledger.kill_switch().get("active"):
+            return Approval(False, "manual kill switch is on")
+        if symbol in self.s.restricted_symbols:
+            return Approval(False, f"{symbol} is on the restricted list")
+        if symbol in self.surveillance:
+            return Approval(False, f"{symbol} is under exchange surveillance")
+        holders = [h for h in self.ledger.all_open_symbols().get(symbol, []) if h.startswith(f"{book}:")]
+        if any(not h.endswith(":core") for h in holders):
+            return Approval(False, f"{symbol} already held by {', '.join(holders)}")
+        return Approval(True, "approved")
+
     def sleeve_room(self, book: str, part: Part, capital: float) -> float:
+        """Money a part may still put in: its allocation less what it holds, and never more than
+        the book's free cash (less 1% for charges), since swing and intraday may share the cash."""
         sleeve = capital * self.s.capital_split[part] / 100.0
         exposure = sum(p.market_value for p in self.ledger.open_positions(book, part))
-        return max(0.0, sleeve - exposure)
+        cash = self.ledger.book_state(book)["cash"]
+        return max(0.0, min(sleeve - exposure, cash * 0.99))

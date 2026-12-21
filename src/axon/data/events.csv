@@ -1,0 +1,20 @@
+# Known events that move stocks (axon/events.py). Trusted sources only: RBI, Finance Ministry,
+# Election Commission, NSE/BSE board-meeting notices. Never social media.
+#   kind market   every stock: RBI policy decision day, Union Budget, election counting day
+#   kind results  one stock's results date (symbol as in universe.csv, e.g. TCS-EQ)
+# Swing: no new entry the trading day before a market event, or within 5 trading days of the
+# stock's results. Intraday: no new entry on a market event day, or on/after results day.
+# Keep it current: add RBI dates each March (RBI publishes the year), the Budget each January,
+# election counting days when the Election Commission announces them, and results dates from
+# the NSE board-meeting notices each quarter. The morning brief warns when no future market
+# event is on file.
+date,kind,symbol,name
+# RBI MPC schedule for FY2026-27, published by RBI on 23 Mar 2026; the decision is on the last day
+2026-04-08,market,,RBI policy decision
+2026-06-05,market,,RBI policy decision
+2026-08-05,market,,RBI policy decision
+2026-10-07,market,,RBI policy decision
+2026-12-04,market,,RBI policy decision
+2027-02-05,market,,RBI policy decision
+# Union Budget: 1 February by custom; confirm when the Finance Ministry announces it
+2027-02-01,market,,Union Budget (expected; confirm)

@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import secrets
 import time
-from datetime import datetime
 from functools import wraps
 
 from flask import Flask, jsonify, redirect, render_template, request, session, url_for
@@ -23,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from axon.clock import now_ist
 from axon.context import Axon
 from axon.evaluation import pass_test
+from axon.income import savings_line
 from axon.models import Mode, Part
 from axon.modes import ModeChangeRefused, change_mode, live_confirmation_text
 from axon.risk import RiskEngine
@@ -125,7 +125,8 @@ def create_app(axon: Axon, *, username: str | None = None, password_hash: str | 
                 for b in books
             },
             "pass_tests": {p.value: pass_test(ledger, p).__dict__ | {"part": p.value}
-                           for p in (Part.INTRADAY, Part.SWING)},
+                           for p in (Part.SWING, Part.INTRADAY)},
+            "savings": savings_line(ledger, axon.settings.monthly_income, clock().strftime("%Y-%m")),
             "last_cycle": str(ledger.last_beat("cycle") or ""),
         }
 
@@ -133,6 +134,44 @@ def create_app(axon: Axon, *, username: str | None = None, password_hash: str | 
     @login_required
     def api_status():
         return jsonify(_status())
+
+    def _book() -> str:
+        """The requested book, else the one the running parts use (paper during the paper run)."""
+        wanted = request.args.get("book", "")
+        if wanted in {"test", "paper", "live"}:
+            return wanted
+        active = [m.book for m in axon.ledger.modes().values() if m is not Mode.OFF]
+        return "live" if "live" in active else ("paper" if "paper" in active or not active else active[0])
+
+    @app.get("/api/portfolio")
+    @login_required
+    def api_portfolio():
+        from axon.portfolio import by_part, core_mix, holdings, summary
+
+        book, now = _book(), clock()
+        roles = {i.symbol: r for r, i in axon.engine.core_assets.by_role().items()}
+        return jsonify({
+            "summary": summary(axon.ledger, book, now, risk.current_brakes(book).describe()),
+            "holdings": holdings(axon.ledger, book, now),
+            "parts": by_part(axon.ledger, book, now, axon.settings.capital_split),
+            "core_mix": core_mix(axon.ledger, book, roles, axon.settings.core),
+        })
+
+    @app.get("/api/trades")
+    @login_required
+    def api_trades():
+        from axon.portfolio import orders, trades
+
+        book = _book()
+        return jsonify({"book": book, "trades": trades(axon.ledger, book), "orders": orders(axon.ledger, book)})
+
+    @app.get("/api/performance")
+    @login_required
+    def api_performance():
+        from axon.portfolio import performance
+
+        book = _book()
+        return jsonify({"book": book, **performance(axon.ledger, book)})
 
     @app.get("/api/positions")
     @login_required

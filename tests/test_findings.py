@@ -50,6 +50,20 @@ def test_f1_forced_exit_closes_everything_at_2_45(system):
     assert system.ledger.closed_positions("paper")[0]["exit_reason"] == "forced exit 2:45 PM"
 
 
+def test_f1_an_intraday_position_left_open_overnight_closes_on_the_first_cycle(system):
+    """2 Dec 2026: the PC lost power at 11:41 and Axon missed the 2:45 PM forced exit."""
+    system.data.set_climb("AAA-EQ")
+    system.engine.run_cycle(at(10, 20))
+    assert system.ledger.open_positions("paper")
+    wednesday = MONDAY + timedelta(days=2)  # Tuesday 24 Nov is a holiday
+    system.data.set_climb("AAA-EQ", day=wednesday)
+    system.engine.run_cycle(at(9, 20, wednesday))
+    closed = system.ledger.closed_positions("paper")
+    assert system.ledger.open_positions("paper", Part.INTRADAY) == []
+    assert closed and "left open from 23 Nov" in closed[0]["exit_reason"]
+    assert any("still open from 23 Nov" in m for m in system.sent)
+
+
 # 2 ------------------------------------------------------------------ repeat buys
 def test_f2_repeating_signal_is_bought_once(system):
     system.data.set_climb("AAA-EQ")
@@ -60,15 +74,22 @@ def test_f2_repeating_signal_is_bought_once(system):
 
 
 def test_f2_daily_trade_limit_blocks_the_next_entry(system):
+    import dataclasses
+
     ledger, now = system.ledger, at(10, 20)
-    for sym in SYMBOLS[:3]:
+    limit = 3  # off by default in the paper phase (0 = no limit); still enforced when set
+    settings = dataclasses.replace(system.settings,
+                                   intraday=dataclasses.replace(system.settings.intraday, max_trades_per_day=limit))
+    for sym in [f"T{i}-EQ" for i in range(limit)]:
         ledger.record_order(ts=now, book="paper", part=Part.INTRADAY, symbol=sym, side="BUY", quantity=1,
                             order_type="MARKET", reference_price=100, status="FILLED", fill_price=100,
                             filled_quantity=1)
-    risk = RiskEngine(system.settings, ledger)
+    risk = RiskEngine(settings, ledger)
     sig = Signal(Part.INTRADAY, Instrument("DDD-EQ", "4"), 100, 98, 104, 1, "test")
     approval = risk.approve_entry(sig, "paper", now, risk.current_brakes("paper"), 1_000_000)
-    assert not approval.ok and "3 trades a day" in approval.reason
+    assert not approval.ok and f"{limit} trades a day" in approval.reason
+    unlimited = RiskEngine(system.settings, ledger)
+    assert unlimited.approve_entry(sig, "paper", now, unlimited.current_brakes("paper"), 1_000_000).ok
 
 
 # 3 ------------------------------------------------------------------ open order API
@@ -269,6 +290,9 @@ def test_f9_ranking_ignores_trade_history(system):
 
 # 10 ------------------------------------------------------------------ daily report
 def test_f10_report_lists_every_fill_and_matches_ledger(system):
+    # the real book's ₹1 crore: at the fixture's ₹10L a 2.5% position is so small that the flat
+    # brokerage fails the cost test
+    system.ledger.record_cash_flow("paper", "deposit", 9_000_000, MONDAY.replace(hour=8))
     system.data.set_climb("AAA-EQ")
     system.data.set_climb("BBB-EQ", start=1500)
     system.engine.run_cycle(at(10, 20))
@@ -306,9 +330,9 @@ def test_f11_live_refused_before_paper_test_and_from_test_mode(system):
     with pytest.raises(ModeChangeRefused, match="never go straight to LIVE"):
         change_mode(ledger=system.ledger, alerter=system.alerter, settings=system.settings, part=Part.INTRADAY,
                     new_mode=Mode.LIVE, actor="shiva", now=at(9, 1), confirm="LIVE intraday")
-    with pytest.raises(ModeChangeRefused, match="not built yet"):
+    with pytest.raises(ModeChangeRefused, match="paper run of 60 days"):
         change_mode(ledger=system.ledger, alerter=system.alerter, settings=system.settings, part=Part.SWING,
-                    new_mode=Mode.PAPER, actor="shiva", now=at(9, 2))
+                    new_mode=Mode.LIVE, actor="shiva", now=at(9, 2), confirm="LIVE swing")
 
 
 # 12 ------------------------------------------------------------------ holidays
@@ -328,8 +352,15 @@ def test_f13_one_web_server_one_trading_module_one_risk_engine():
     py = [p.relative_to(src).as_posix() for p in src.rglob("*.py")]
     assert [p for p in py if p.endswith("app.py") or "web_server" in p] == ["axon/web/app.py"]
     assert [p for p in py if p.endswith("risk.py") or "risk_engine" in p or "kill_switch" in p] == ["axon/risk.py"]
-    assert [p for p in py if p.startswith("axon/strategies/") and p.endswith(".py")
-            and not p.endswith(("__init__.py", "base.py"))] == ["axon/strategies/intraday_vwap.py"]
+    # one strategy module per part, except intraday: two strategies, one active, chosen by
+    # AXON_INTRADAY_STRATEGY (every module is wired in context.py, none is dead code)
+    assert sorted(p for p in py if p.startswith("axon/strategies/") and p.endswith(".py")
+                  and not p.endswith(("__init__.py", "base.py"))) == [
+        "axon/strategies/core.py", "axon/strategies/intraday_vwap.py", "axon/strategies/orb.py",
+        "axon/strategies/swing_trend.py"]
+    wiring = (src / "axon" / "context.py").read_text(encoding="utf-8")
+    assert "IntradayVwapStrategy(" in wiring and "OpeningRangeBreakoutStrategy(" in wiring
+    assert wiring.count("Part.INTRADAY:") == 1, "one intraday strategy at a time"
 
 
 # 14 ------------------------------------------------------------------ health check
@@ -343,3 +374,86 @@ def test_f14_health_fails_when_the_loop_stops(system):
     assert not ok and "10 minutes" in msg
     system.ledger.beat("alive", now - timedelta(minutes=20))
     assert not check(system.ledger, system.calendar, now)[0]
+
+
+def test_f5_a_broker_refusing_everything_stops_the_scan(system):
+    """A broker that keeps refusing must not stall a cycle: the scan pauses after every 3
+    refusals in a row and after 9 waits for the next cycle."""
+    from axon.engine import SCAN_GIVE_UP_AFTER, SCAN_PAUSE_AFTER, SCAN_PAUSE_SECONDS
+    from axon.market_data import DataUnavailable
+
+    calls, pauses = [], []
+
+    def refusing(inst, now):
+        calls.append(inst.symbol)
+        raise DataUnavailable("Access denied because of exceeding access rate")
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    system.data.intraday_candles = refusing
+    system.engine._sleep = pauses.append
+    many = system.engine.candidates(Part.INTRADAY) * 3
+    system.engine.candidates = lambda part: many
+    system.engine.run_cycle(at(10, 20))
+    assert (SCAN_PAUSE_AFTER, SCAN_GIVE_UP_AFTER) == (3, 9)
+    assert len(calls) == SCAN_GIVE_UP_AFTER, "scan stopped after 9 refusals in a row"
+    assert pauses == [SCAN_PAUSE_SECONDS] * 2
+    assert any(d["check_name"] == "scan" for d in system.ledger.data_checks(MONDAY.date()))
+
+
+def test_f5_a_randomly_refused_candidate_is_tried_once_more(system):
+    """Angel One refuses about 1 in 4 candle requests at random; the stock is asked again
+    at the end of the queue instead of being lost for the cycle."""
+    from axon.market_data import DataUnavailable
+
+    calls = []
+    original = system.data.intraday_candles
+
+    def flaky(inst, now):
+        calls.append(inst.symbol)
+        if calls.count(inst.symbol) == 1 and inst.symbol in {"AAA-EQ", "CCC-EQ"}:
+            raise DataUnavailable("Access denied because of exceeding access rate")
+        return original(inst, now)
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    system.data.intraday_candles = flaky
+    _, candles = system.engine._load(system.data, system.engine.candidates(Part.INTRADAY), at(10, 20),
+                                     required=False, book="paper", intraday=True)
+    assert set(candles) == set(SYMBOLS) and len(calls) == len(SYMBOLS) + 2
+
+
+def test_f5_the_scan_stops_on_its_time_budget(system):
+    from axon.engine import SCAN_BUDGET_SECONDS
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    clock = iter(range(0, 10_000, 100))  # every reading 100 s later: the budget runs out fast
+    system.engine._monotonic = lambda: next(clock)
+    _, candles = system.engine._load(system.data, system.engine.candidates(Part.INTRADAY), at(10, 20),
+                                     required=False, book="paper", intraday=True)
+    assert 0 < len(candles) < len(SYMBOLS) and SCAN_BUDGET_SECONDS == 150
+    assert any("budget" in d["detail"] for d in system.ledger.data_checks(MONDAY.date()))
+
+
+def test_f5_each_scan_starts_where_the_last_stopped(system, monkeypatch):
+    import axon.engine
+    from axon.market_data import DataUnavailable
+
+    monkeypatch.setattr(axon.engine, "SCAN_GIVE_UP_AFTER", 2)  # so a scan stops before reaching every stock
+
+    seen = []
+
+    def refusing(inst, now):
+        seen.append(inst.symbol)
+        raise DataUnavailable("exceeding access rate")
+
+    for sym in SYMBOLS:
+        system.data.set_climb(sym)
+    system.data.quotes = None  # rotation is for sources without batch quotes (ranked by strength otherwise)
+    system.data.intraday_candles = refusing
+    system.engine.run_cycle(at(10, 20))
+    first = list(seen)
+    seen.clear()
+    system.engine.run_cycle(at(10, 25))
+    assert first and seen and seen[0] != first[0], "the second scan starts on a different stock"

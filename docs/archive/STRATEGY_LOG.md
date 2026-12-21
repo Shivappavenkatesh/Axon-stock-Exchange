@@ -70,7 +70,7 @@ Purpose: record of every trading strategy, idea, rule, and implementation decisi
 
 9) Operational / Deployment Considerations
 - Docker + K8s manifests present (`Dockerfile`, `docker-compose.yml`, `k8s/`). For persistence, mount a volume for SQLite or switch to external DB for HA.
-- Secrets: inject broker and telegram secrets via environment or secrets manager. See `DEPLOYMENT.md` for env var list.
+- Secrets: inject broker and telegram secrets via environment or secrets manager. See `.env.example` for the env var list.
 
 10) Tests & CI
 - Tests added/updated: `tests/test_accounting.py`, `tests/test_persistence_and_vault.py`, plus placeholder tests.

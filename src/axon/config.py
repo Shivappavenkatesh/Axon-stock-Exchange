@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from axon.models import Part
 
@@ -61,15 +61,109 @@ class IntradayRules:
     forced_exit: str = "14:45"
     stop_atr: float = 1.5
     target_atr: float = 2.0
+    take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off; see the research note)
+    daily_profit_lock_pct: float = 5.0  # the day's intraday P&L reaches 5% of the intraday allocation: close
+                                        # everything and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
     atr_period: int = 14
     risk_pct: float = 0.25          # % of total capital per trade
-    adtv_cap_pct: float = 0.25      # % of the stock's ADTV
-    capital_cap_pct: float = 5.0    # % of total capital per position
-    max_trades_per_day: int = 3
+    adtv_cap_pct: float = 0.25      # capacity: at most 0.25% of the stock's ADTV
+    capital_cap_pct: float = 2.5    # % of total capital per position: 4 fit in the 10% sleeve at once
+    max_trades_per_day: int = 0     # 0 = no limit (paper phase, 27 Nov 2026; was 3). The money in the
+                                    # 10% allocation and the daily loss stop still limit the day
     daily_loss_stop_pct: float = 1.0  # % of total capital
     max_vix: float = 20.0           # review fix: the spec names India VIX but no level
+    cost_test: bool = True          # False: the PAPER book takes intraday trades that fail the cost
+                                    # test (owner, 17 Dec 2026); each one is still logged. LIVE always tests
     pass_test_trades: int = 60
     lucky_days_excluded: int = 3    # result must survive removing the best 3 days
+
+
+@dataclass(frozen=True)
+class OrbRules:
+    """5-minute opening-range breakout on stocks in play (Zarattini, Barbon and Aziz, 2024).
+    The paper's rules, with the session times moved to NSE. Sizing, the trade limit, the cost
+    test and the daily loss stop come from IntradayRules, as for every intraday strategy."""
+
+    lookback_days: int = 14         # relative volume and ATR: the previous 14 trading days
+    min_rvol: float = 1.0           # opening-range turnover at least the 14-day average
+    top: int = 5                    # most in play first; the paper's 20 of 7,000 stocks, scaled down
+    stop_atr: float = 0.10          # stop 10% of the 14-day ATR from the entry price
+    entry_end: str = "15:00"        # the paper allows a breakout at any time in the session
+    forced_exit: str = "15:15"      # held to the close; 15:15 is before Angel One's intraday square-off
+    gap_skip_pct: float = 25.0      # an overnight gap this large is a corporate action: skip 14 days
+    take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off)
+
+
+@dataclass(frozen=True)
+class SwingRules:
+    """Part 2: swing trend (spec rules)."""
+
+    decision_time: str = "15:15"     # daily decisions on the near-close price (review fix)
+    sma_fast: int = 20
+    sma_mid: int = 50
+    sma_slow: int = 200
+    pullback_lookback: int = 5       # sessions in which the pullback to the 20-day average must happen
+    pullback_tolerance_pct: float = 1.0  # a low within 1% above the 20-day average counts as a touch
+    atr_period: int = 14
+    stop_atr: float = 3.0            # spec said 2.0; 3.0 from research (docs/research/2026-11-22-...)
+    risk_pct: float = 0.75           # % of total capital per trade
+    adtv_cap_pct: float = 1.0        # capacity: at most 1% of the stock's ADTV
+    capital_cap_pct: float = 3.0     # % of total capital per position: 6 fit in the 20% sleeve (was 10.0)
+    target_r_low: float = 2.0        # 2R when costs are under 0.1R ...
+    target_r_high: float = 3.0       # ... rising to 3R when costs approach 0.2R
+    cost_r_low: float = 0.1
+    cost_r_high: float = 0.2
+    target_pct: float = 0.0          # research only: sell half at this % gain instead of the R target (0 = off)
+    take_profit_pct: float = 0.0     # per trade: sell all once up this % on entry (0 = off); checked before the
+                                     # half-sale target. Backtest mixed: docs/research/2026-12-15-profit-targets-5pct.md
+    daily_profit_lock_pct: float = 5.0  # the day's swing P&L reaches 5% of the swing allocation: sell every swing
+                                        # position and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
+    time_stop_days: int = 15         # trading days
+    # swing variant E, adopted 22 Nov 2026 after the in- and out-of-sample backtests in
+    # docs/research/2026-11-22-swing-and-core-mix.md; the spec's original rules are
+    # stop_atr=2.0, require_ma_stack=false, near_high_pct=0
+    require_ma_stack: bool = True    # also require the 50-day average above the 200-day (research: on)
+    near_high_pct: float = 10.0      # also require the price within this % of its 52-week high (0 = off)
+    max_open: int = 0                # 0 = no limit (paper phase, 27 Nov 2026; was 10)
+    max_per_sector: int = 0          # 0 = no limit (paper phase, 27 Nov 2026; was 3)
+    pass_test_trades: int = 30
+    daily_history_days: int = 260
+
+
+@dataclass(frozen=True)
+class CoreRules:
+    """Part 1: core compounder (spec rules)."""
+
+    decision_time: str = "10:00"     # one core decision a day
+    equity_pct: float = 50.0         # asset mix within the core: 50/25/25 adopted 22 Nov 2026 (spec said
+    gold_pct: float = 25.0           # 70/15/15, which fell 18.8% in 2020; 50/25/25 held 14.4%, see
+    debt_pct: float = 25.0           # docs/research/2026-11-22-swing-and-core-mix.md)
+    drift_points: float = 5.0        # rebalance when any asset drifts 5 points ...
+    rebalance_days: int = 365        # ... or once a year
+    next50_share_pct: float = 0.0    # share of the ETF equity in the Nifty Next 50 ETF (optional)
+    min_roe_pct: float = 15.0        # fundamental screen
+    max_debt_to_equity: float = 0.5
+    min_revenue_growth_3y_pct: float = 10.0
+    require_5y_profits: bool = True  # screen: positive EPS in each of the last 5 fiscal years (eps_min_5y > 0;
+                                     # Buffett's consistent earning power, added 16 Dec 2026)
+    quality_on_discount: bool = True  # a NEW stock buy also needs P/E below its own 10-year median and at most
+    max_pe_new_buy: float = 40.0      # max_pe_new_buy (owner's "buy low", 16 Dec 2026; docs/research/2026-12-16-buy-low.md);
+                                      # held stocks are kept; otherwise the money stays in the Nifty ETF
+    stock_cost_max_pct: float = 0.5  # a stock is bought only if round-trip costs <= 0.5% of the position
+    order_cost_max_pct: float = 0.5  # any core order waits until its costs are <= 0.5% of its value
+    min_stocks: int = 15             # 15-30 stocks at full scale
+    max_stocks: int = 30
+    max_stock_pct: float = 10.0      # % of the core per stock
+    max_sector_pct: float = 25.0
+    max_mid_pct: float = 30.0
+    max_small_pct: float = 20.0
+    adtv_cap_pct: float = 2.0        # capacity: one position at most 2% of ADTV
+    tier_c_tranches: int = 3         # tier C stocks are bought over at least 3 days
+    small_cap_limit_pct: float = 0.5  # small caps use limit orders this far from the quote
+    crash_first_pct: float = 20.0    # Nifty 20% below peak: a third of the debt into equity
+    crash_second_pct: float = 30.0   # 30% below: another third
+    fundamentals_max_age_days: int = 135
+    nifty_history_days: int = 750
 
 
 @dataclass(frozen=True)
@@ -119,6 +213,11 @@ class Settings:
     brakes: Brakes
     costs: CostSchedule
     tax: TaxRates
+    swing: SwingRules
+    core: CoreRules
+    monthly_income: float            # take-home pay per month, for the savings rate (0 = unknown)
+    payday: int                      # day of the month new savings arrive (0 = no reminder)
+    paper_run_days: int              # core and swing need this long on paper before LIVE
     cycle_minutes: int
     stale_after_seconds: int
     max_orders_per_second: float
@@ -128,13 +227,67 @@ class Settings:
     vix_token: str
     algo_id: str
     static_ip: str
+    backup_static_ip: str
     telegram_token: str
     telegram_chat_id: str
     reports_dir: Path
     universe_file: Path
     holidays_file: Path
     surveillance_file: Path
+    core_assets_file: Path
+    fundamentals_file: Path
     extra: dict = field(default_factory=dict)
+    live_stream: bool = True         # 5-minute bars from Angel One's live feed (False: price history requests)
+    intraday_strategy: str = "vwap"  # "vwap" (VWAP momentum) or "orb" (opening-range breakout)
+    orb: OrbRules = field(default_factory=OrbRules)
+    lab: bool = True                 # the lab book: every signal, no limits (axon/lab.py)
+    lab_db_path: Optional[Path] = None  # default: lab.sqlite3 next to the ledger
+    events_file: Path = DATA_DIR / "events.csv"  # known-event calendar (axon/events.py)
+    event_filter: bool = True        # skip new swing/intraday entries around known events
+    results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
+    # intraday's own, wider stock list (owner, 17 Dec 2026): top N of NSE + BSE by traded value,
+    # rebuilt nightly by axon/universe_builder.py. None = intraday uses universe_file like swing
+    intraday_universe_file: Optional[Path] = None
+    intraday_universe_top: int = 1000
+    intraday_min_tier: str = "A"     # "B": the PAPER book's intraday may also trade tier B (>= tier_b_min);
+                                     # LIVE intraday always needs tier A
+    market_files_dir: Path = Path("data/market_files")  # downloaded NSE/BSE daily files, Angel One list
+    feed_bars_dir: Path = Path("data/feed_bars")  # the live feed's bars, saved every minute for a restart
+
+
+INTRADAY_STRATEGIES = ("vwap", "orb")
+
+
+def _tier(value: str) -> str:
+    v = value.strip().upper()
+    if v not in ("A", "B"):
+        raise ValueError(f"AXON_INTRADAY_MIN_TIER must be A or B, not {value!r}")
+    return v
+
+
+def _capital_split(raw: str) -> Dict[Part, float]:
+    """"core/swing/intraday" percentages, e.g. "70/20/10" (default) or "0/100/100".
+
+    Swing and intraday may each go up to 100% because they share the cash: intraday is out of
+    the market by its forced exit (14:45), and swing decides at 15:15. Neither can share with the
+    core, which holds its money overnight, so core + swing and core + intraday must each be
+    <= 100. Every buy is also capped by the book's free cash (RiskEngine.sleeve_room)."""
+    bits = [b.strip() for b in raw.replace(",", "/").split("/")]
+    try:
+        core, swing, intraday = (float(b) for b in bits)
+    except ValueError:
+        raise ValueError(f"AXON_CAPITAL_SPLIT must be core/swing/intraday percentages like 70/20/10, not {raw!r}")
+    if not all(0 <= x <= 100 for x in (core, swing, intraday)) or core + swing > 100 or core + intraday > 100:
+        raise ValueError(f"AXON_CAPITAL_SPLIT {raw!r}: each 0-100, and core + swing and core + intraday "
+                         f"each at most 100")
+    return {Part.CORE: core, Part.SWING: swing, Part.INTRADAY: intraday}
+
+
+def _intraday_strategy(value: str) -> str:
+    v = value.strip().lower()
+    if v not in INTRADAY_STRATEGIES:
+        raise ValueError(f"AXON_INTRADAY_STRATEGY must be one of {', '.join(INTRADAY_STRATEGIES)}, not {value!r}")
+    return v
 
 
 def load_settings() -> Settings:
@@ -147,13 +300,22 @@ def load_settings() -> Settings:
     intraday = IntradayRules(
         max_vix=_f("AXON_INTRADAY_MAX_VIX", 20.0),
         risk_pct=_f("AXON_INTRADAY_RISK_PCT", 0.25),
+        capital_cap_pct=_f("AXON_INTRADAY_POSITION_CAP_PCT", 2.5),
+        max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
+        take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
+        daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
+        cost_test=_b("AXON_INTRADAY_COST_TEST", True),
     )
     restricted = frozenset(
         s.strip().upper() for s in os.getenv("AXON_RESTRICTED_SYMBOLS", "").split(",") if s.strip()
     )
     return Settings(
         db_path=Path(_s("AXON_DB_PATH", "data/axon.sqlite3")),
-        capital_split={Part.CORE: 60.0, Part.SWING: 30.0, Part.INTRADAY: 10.0},
+        # 70/20/10 from 15 Dec 2026 (was 60/30/10): swing cut to 20% at the owner's direction, the 10%
+        # to the core; out of sample 2022-26 it returned 10.7% a year against 9.3% (reports/
+        # allocation_backtest_2026-12-15.md). Intraday stays 10%: its allocation never limited a trade.
+        # AXON_CAPITAL_SPLIT overrides it (17 Dec 2026: the owner set 0/100/100 for the paper book).
+        capital_split=_capital_split(_s("AXON_CAPITAL_SPLIT", "70/20/10")),
         tiers=LiquidityTiers(
             tier_a_min=_f("AXON_TIER_A_MIN", 50e7),
             tier_b_min=_f("AXON_TIER_B_MIN", 5e7),
@@ -163,8 +325,30 @@ def load_settings() -> Settings:
         brakes=brakes,
         costs=CostSchedule(slippage_pct=_f("AXON_SLIPPAGE_PCT", 0.05)),
         tax=TaxRates(intraday_pct=_f("AXON_TAX_INTRADAY_PCT", 30.0)),
+        swing=SwingRules(
+            decision_time=_s("AXON_SWING_DECISION_TIME", "15:15"),
+            risk_pct=_f("AXON_SWING_RISK_PCT", 0.75),
+            capital_cap_pct=_f("AXON_SWING_POSITION_CAP_PCT", 3.0),
+            max_open=_i("AXON_SWING_MAX_OPEN", 0),
+            max_per_sector=_i("AXON_SWING_MAX_PER_SECTOR", 0),
+            take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
+            daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
+        ),
+        core=CoreRules(
+            decision_time=_s("AXON_CORE_DECISION_TIME", "10:00"),
+            next50_share_pct=_f("AXON_CORE_NEXT50_SHARE_PCT", 0.0),
+        ),
+        monthly_income=_f("AXON_MONTHLY_INCOME", 0.0),
+        payday=_i("AXON_PAYDAY", 0),
+        paper_run_days=_i("AXON_PAPER_RUN_DAYS", 60),
         cycle_minutes=_i("AXON_CYCLE_MINUTES", 5),
         stale_after_seconds=_i("AXON_STALE_AFTER_SECONDS", 600),
+        live_stream=_b("AXON_STREAM", True),
+        intraday_strategy=_intraday_strategy(_s("AXON_INTRADAY_STRATEGY", "vwap")),
+        lab=_b("AXON_LAB", True),
+        lab_db_path=Path(_s("AXON_LAB_DB_PATH", "")) if _s("AXON_LAB_DB_PATH", "") else None,
+        orb=OrbRules(stop_atr=_f("AXON_ORB_STOP_ATR", 0.10), top=_i("AXON_ORB_TOP", 5),
+                    take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0)),
         max_orders_per_second=rate,
         one_position_per_stock_across_parts=_b("AXON_ONE_POSITION_ACROSS_PARTS", True),
         restricted_symbols=restricted,
@@ -172,10 +356,19 @@ def load_settings() -> Settings:
         vix_token=_s("AXON_VIX_TOKEN", "99926017"),
         algo_id=_s("AXON_ALGO_ID", ""),
         static_ip=_s("AXON_STATIC_IP", ""),
+        backup_static_ip=_s("AXON_BACKUP_STATIC_IP", ""),
         telegram_token=_s("TELEGRAM_BOT_TOKEN", ""),
         telegram_chat_id=_s("TELEGRAM_CHAT_ID", ""),
         reports_dir=Path(_s("AXON_REPORTS_DIR", "reports")),
         universe_file=Path(_s("AXON_UNIVERSE_FILE", str(DATA_DIR / "universe.csv"))),
+        intraday_universe_file=Path(_s("AXON_INTRADAY_UNIVERSE_FILE", "")) if _s("AXON_INTRADAY_UNIVERSE_FILE", "") else None,
+        intraday_universe_top=_i("AXON_INTRADAY_UNIVERSE_TOP", 1000),
+        intraday_min_tier=_tier(_s("AXON_INTRADAY_MIN_TIER", "A")),
         holidays_file=Path(_s("AXON_HOLIDAYS_FILE", str(DATA_DIR / "nse_holidays.csv"))),
         surveillance_file=Path(_s("AXON_SURVEILLANCE_FILE", str(DATA_DIR / "surveillance.txt"))),
+        core_assets_file=Path(_s("AXON_CORE_ASSETS_FILE", str(DATA_DIR / "core_assets.csv"))),
+        fundamentals_file=Path(_s("AXON_FUNDAMENTALS_FILE", str(DATA_DIR / "fundamentals.csv"))),
+        events_file=Path(_s("AXON_EVENTS_FILE", str(DATA_DIR / "events.csv"))),
+        event_filter=_b("AXON_EVENT_FILTER", True),
+        results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
     )

@@ -1,7 +1,22 @@
 """Command line.
 
-  python -m axon run                     trading scheduler (the only process that trades)
+  python -m axon run                     trading scheduler for today (the only process that trades);
+                                         exits 0 after 15:50 or on a closed day, 3 if already running
+  python -m axon notify TEXT             send a Telegram alert
+  python -m axon preflight [--offline]   readiness check: settings, data files, Angel One connection
+  python -m axon setup-dashboard         set the dashboard login (written to .env)
+  python -m axon setup-telegram          connect a Telegram bot (written to .env)
+  python -m axon setup-angel             Angel One API key, PIN and TOTP secret, login-tested (written to .env)
+  python -m axon history download|check  owned daily price history (data/history.sqlite3)
+  python -m axon intraday download|check  owned 5-minute history for intraday research (data/intraday.sqlite3)
+  python -m axon vwap-backtest [--start D] [--end D]  the live intraday strategy on 5-minute history
+  python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
+  python -m axon peer-review [--day D]   what each book bought vs what it passed over, and why
+  python -m axon build-universe [--top N] intraday's stock list: top N of NSE + BSE by traded value
+  python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
+  python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
+  python -m axon monitor                 read-only Streamlit monitor on 127.0.0.1:8501
   python -m axon health                  exit 1 if the trading loop has stopped
   python -m axon status                  modes, money, brakes
   python -m axon cycle                   run one trading cycle now (testing)
@@ -11,6 +26,7 @@
   python -m axon kill-switch on|off
   python -m axon report [YYYY-MM-DD]
   python -m axon income BOOK YYYY-MM [--record]
+  python -m axon review BOOK YYYY-MM     monthly review: savings, costs, order-to-trade ratio, pass tests
   python -m axon hash-password           make AXON_WEB_PASSWORD_HASH
 """
 
@@ -23,15 +39,83 @@ import logging
 import sys
 from datetime import date
 
+import os
+from pathlib import Path
+
 from axon.clock import now_ist
 
 
+def load_env_file(path: Path | None = None) -> int:
+    """Read KEY=VALUE lines from .env into the environment (variables already set win).
+    Docker passes .env itself; this covers running directly with Python. AXON_ENV_FILE
+    points elsewhere (the tests point it at nothing, so they never see real secrets)."""
+    path = path or Path(os.getenv("AXON_ENV_FILE", ".env"))
+    if not path.exists():
+        return 0
+    n = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            n += 1
+    return n
+
+
 def main(argv=None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for stream in (sys.stdout, sys.stderr):  # the Windows console cannot print the rupee sign otherwise
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    load_env_file()
     p = argparse.ArgumentParser(prog="axon")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run")
+    sp = sub.add_parser("notify", help="send a Telegram alert (used by the start script)")
+    sp.add_argument("text", nargs="+")
+    sub.add_parser("setup-dashboard")
+    sub.add_parser("setup-telegram")
+    sub.add_parser("setup-angel")
+    sp = sub.add_parser("history", help="owned daily price history for research")
+    sp.add_argument("action", choices=["download", "check"])
+    sp.add_argument("--years", type=float, default=10.0)
+    sp = sub.add_parser("intraday", help="owned 5-minute history for intraday research")
+    sp.add_argument("action", choices=["download", "check"])
+    sp.add_argument("--since", default="2020-01-01")
+    sp = sub.add_parser("vwap-backtest", help="the VWAP intraday strategy on 5-minute history, exit rules compared")
+    sp.add_argument("--start", default="2020-03-01")
+    sp.add_argument("--end", default="")
+    sp = sub.add_parser("learner", help="paper learner: the walk-forward model replayed on each new day")
+    sp.add_argument("action", choices=["daily", "step", "report"])
+    sp.add_argument("--from", dest="first_day", default="", help="first day to trade (first run only)")
+    sp = sub.add_parser("lab", help="the lab book: every signal taken with no limits (data/lab.sqlite3)")
+    sp.add_argument("--since", default="")
+    sp = sub.add_parser("peer-review", help="what each book bought vs what it passed over, and why (one day)")
+    sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
+    sp = sub.add_parser("build-universe", help="intraday's stock list: top N of NSE + BSE by traded value")
+    sp.add_argument("--top", type=int, default=0, help="default AXON_INTRADAY_UNIVERSE_TOP (1000)")
+    sp.add_argument("--days", type=int, default=20)
+    sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
+    sp.add_argument("--start", default="")
+    sp.add_argument("--end", default="")
+    sp.add_argument("--stop-atr", default="")
+    sp.add_argument("--top", type=int, default=0)
+    sp = sub.add_parser("backtest", help="replay history through the trading engine")
+    sp.add_argument("--start", default="")
+    sp.add_argument("--end", default="")
+    sp.add_argument("--capital", type=float, default=10_000_000.0)
+    sp.add_argument("--parts", default="core,swing")
+    sp.add_argument("--set", action="append", default=[], metavar="SECTION.NAME=VALUE",
+                    help="change a rule for this run, e.g. swing.stop_atr=2.5")
+    sp = sub.add_parser("preflight")
+    sp.add_argument("--offline", action="store_true", help="skip the Angel One connection checks")
     sub.add_parser("web")
+    sp = sub.add_parser("monitor", help="read-only Streamlit monitor on 127.0.0.1:8501")
+    sp.add_argument("--port", type=int, default=8501)
     sub.add_parser("health")
     sub.add_parser("status")
     sub.add_parser("cycle")
@@ -52,13 +136,27 @@ def main(argv=None) -> int:
     sp.add_argument("book", choices=["test", "paper", "live"])
     sp.add_argument("month")
     sp.add_argument("--record", action="store_true")
+    sp = sub.add_parser("review")
+    sp.add_argument("book", choices=["test", "paper", "live"])
+    sp.add_argument("month")
     args = p.parse_args(argv)
+    from axon.logs import setup_logging
 
+    log_file = setup_logging(args.cmd)
+    logging.getLogger("axon").info("command: %s (log: %s)", args.cmd, log_file)
+
+    if args.cmd in {"setup-dashboard", "setup-telegram", "setup-angel"}:
+        from axon.setup_cmds import setup_angel, setup_dashboard, setup_telegram
+
+        return {"setup-dashboard": setup_dashboard, "setup-telegram": setup_telegram,
+                "setup-angel": setup_angel}[args.cmd]()
     if args.cmd == "hash-password":
         from werkzeug.security import generate_password_hash
 
         print(generate_password_hash(getpass.getpass("New dashboard password: ")))
         return 0
+    if args.cmd == "monitor":
+        return _monitor(args.port)
     if args.cmd == "web":
         from axon.web.app import main as web_main
 
@@ -72,8 +170,76 @@ def main(argv=None) -> int:
     if args.cmd == "run":
         from axon.scheduler import Scheduler
 
-        Scheduler(axon).run_forever()
+        lock = _single_instance()
+        if lock is None:
+            print("Axon is already running; this copy stops (two copies would trade the same book).")
+            logging.getLogger("axon").warning("second copy of the scheduler refused")
+            return 3
+        try:
+            return 0 if Scheduler(axon).run_day() in {"done", "closed"} else 1
+        finally:
+            lock.close()
+    if args.cmd == "notify":
+        axon.alerter.send(" ".join(args.text), now)
         return 0
+    if args.cmd == "history":
+        return _history(axon, args)
+    if args.cmd == "intraday":
+        return _intraday(axon, args)
+    if args.cmd == "orb-backtest":
+        return _orb_backtest(axon, args)
+    if args.cmd == "vwap-backtest":
+        return _vwap_backtest(axon, args)
+    if args.cmd == "learner":
+        return _learner(axon, args, now)
+    if args.cmd == "lab":
+        from datetime import date as _date
+
+        from axon.lab import render, report
+
+        if axon.engine.lab is None:
+            print("The lab book is off (AXON_LAB=false).")
+            return 1
+        print(render(report(axon.engine.lab.ledger, _date.fromisoformat(args.since) if args.since else None)))
+        return 0
+    if args.cmd == "peer-review":
+        from datetime import date as _date
+
+        from axon.costs import CostModel
+        from axon.intraday_history import IntradayStore, default_path
+        from axon.peer_review import build, render, write
+
+        day = _date.fromisoformat(args.day) if args.day else now.date()
+        store = IntradayStore(default_path())
+        done = 0
+        for book in ("paper", "live"):
+            if not axon.ledger.decisions(book, day):
+                continue
+            rep = build(axon.ledger, day, book, lambda s: store.days(s, day, day).get(day, []),
+                        CostModel(axon.settings.costs), bars_note="rebuilt from stored decisions and bars")
+            path = write(rep, axon.settings.reports_dir)
+            print(render(rep).encode("ascii", "replace").decode())
+            print(f"saved {path}")
+            done += 1
+        if not done:
+            print(f"No decisions recorded on {day} (capture began 16 Dec 2026).")
+        return 0
+    if args.cmd == "build-universe":
+        from axon.universe_builder import run as build_universe
+
+        if axon.settings.intraday_universe_file is None:
+            print("Set AXON_INTRADAY_UNIVERSE_FILE (e.g. data/intraday_universe.csv) in .env first.")
+            return 1
+        summary = build_universe(axon.settings, axon.ledger, now.date(),
+                                 top=args.top or axon.settings.intraday_universe_top, days=args.days)
+        print(f"intraday universe written to {axon.settings.intraday_universe_file}: {summary}")
+        return 0
+    if args.cmd == "backtest":
+        return _backtest(axon, args)
+    if args.cmd == "preflight":
+        from axon.preflight import run as preflight
+
+        return preflight(axon, now, offline=args.offline)
     if args.cmd == "health":
         from axon.health import check
 
@@ -121,7 +287,12 @@ def main(argv=None) -> int:
         from axon.report import write_daily_report
 
         day = date.fromisoformat(args.day) if args.day else now.date()
-        print(write_daily_report(axon.ledger, day, axon.settings.reports_dir))
+        print(write_daily_report(axon.ledger, day, axon.settings.reports_dir, axon.settings.monthly_income))
+        return 0
+    if args.cmd == "review":
+        from axon.report import monthly_review
+
+        print(monthly_review(axon.ledger, args.book, args.month, axon.settings.monthly_income))
         return 0
     if args.cmd == "income":
         from axon.income import month_end_income
@@ -133,6 +304,211 @@ def main(argv=None) -> int:
             print(f"payout of {d.payout:,.2f} recorded")
         return 0
     return 1
+
+
+def _monitor(port: int) -> int:
+    """Run the read-only Streamlit monitor, on this PC only."""
+    import subprocess
+
+    app = Path(__file__).resolve().parent / "web" / "monitor.py"
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.address=127.0.0.1",
+           f"--server.port={port}", "--server.headless=true", "--browser.gatherUsageStats=false",
+           "--global.developmentMode=false"]
+    logging.getLogger("axon").info("monitor on http://127.0.0.1:%d", port)
+    return subprocess.call(cmd, env=env)
+
+
+RUN_LOCK_PORT = 47811
+
+
+def _single_instance():
+    """Hold a local port while the scheduler runs, so a second copy cannot start. The port
+    is released automatically when the process ends, even after a crash."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        s.bind(("127.0.0.1", int(os.getenv("AXON_RUN_LOCK_PORT", RUN_LOCK_PORT))))
+        s.listen(1)
+    except OSError:
+        s.close()
+        return None
+    return s
+
+
+def _history(axon, args) -> int:
+    from datetime import timedelta
+
+    from axon.history import NIFTY, HistoryStore, check_quality, default_path, download
+
+    store = HistoryStore(default_path())
+    instruments = list(axon.engine.universe) + list(axon.engine.core_assets.by_role().values()) + [NIFTY]
+    if args.action == "download":
+        end = now_ist().date()
+        start = end - timedelta(days=int(args.years * 365.25))
+        log = logging.getLogger("axon.history")
+        log.info("downloading %d instruments from %s", len(instruments), start)
+        with _awake():
+            result = download(store, axon.angel(), instruments, start, end,
+                              progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
+        failed = {k: v for k, v in result.items() if v.startswith("failed")}
+        print(f"history: {len(result) - len(failed)} of {len(result)} instruments stored in {store.path}")
+        for k, v in failed.items():
+            print(f"  {k}: {v}")
+        axon.logout()
+        return 1 if failed else 0
+    days = [c.start.date() for c in store.candles(NIFTY.symbol)]
+    rows = store.summary()
+    print(f"{len(rows)} instruments; Nifty days {days[0] if days else '-'} to {days[-1] if days else '-'}")
+    issues = check_quality(store, days)
+    for i in issues[:60]:
+        print(f"  {i.kind:<8} {i.symbol:<16} {i.day}  {i.detail}")
+    print(f"{len(issues)} issue(s)")
+    return 0
+
+
+class _awake:
+    """Keep Windows awake for a long download: an unattended overnight download stopped on
+    27 Nov 2026 when the PC went to sleep at 02:16 and resumed only at 08:07."""
+
+    def __enter__(self):
+        from axon.keepawake import keep_awake
+
+        keep_awake()
+        return self
+
+    def __exit__(self, *exc):
+        from axon.keepawake import allow_sleep
+
+        allow_sleep()
+        return False
+
+
+def _intraday(axon, args) -> int:
+    from datetime import date
+
+    from axon.intraday_history import IntradayStore, default_path, download
+
+    store = IntradayStore(default_path())
+    if args.action == "download":
+        instruments = [i for i in axon.engine.universe if i.token]
+        log = logging.getLogger("axon.intraday_history")
+        start, end = date.fromisoformat(args.since), now_ist().date()
+        log.info("downloading 5-minute history for %d stocks from %s", len(instruments), start)
+        with _awake():
+            result = download(store, axon.angel(), instruments, start, end,
+                              progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg))
+        bad = {k: v for k, v in result.items() if not (v.startswith("ok") or v == "up to date")}
+        print(f"intraday history: {len(result) - len(bad)} of {len(instruments)} stocks complete in {store.path}")
+        for k, v in bad.items():
+            print(f"  {k}: {v}")
+        axon.logout()
+        return 1 if bad or len(result) < len(instruments) else 0
+    rows = store.summary()
+    for r in rows:
+        print(f"  {r['symbol']:<14} {r['first_day']} to {r['last_day']} (requested to {r['done_to']})")
+    print(f"{len(rows)} stocks in {store.path}")
+    return 0
+
+
+def _learner(axon, args, now) -> int:
+    from axon.intraday_history import IntradayStore, default_path, download, quiet_hours
+    from axon.learner import LearnerBook, render, report, step
+    from axon.learner import default_path as learner_path
+
+    book = LearnerBook(learner_path(axon.settings.db_path))
+    if args.action == "report":
+        print(render(report(book)))
+        return 0
+    store = IntradayStore(default_path())
+    if args.action == "daily":
+        if quiet_hours(now):
+            print("Trading hours: the learner runs after 16:00.")
+            return 1
+        instruments = [i for i in axon.engine.universe if i.token]
+        try:
+            with _awake():
+                result = download(store, axon.angel(), instruments, date.fromisoformat("2020-01-01"), now.date())
+        finally:
+            axon.logout()
+        bad = {k: v for k, v in result.items() if not (v.startswith("ok") or v == "up to date")}
+        if bad:
+            logging.getLogger("axon.learner").warning("bars missing for %d stocks: %s", len(bad), bad)
+    sectors = {i.symbol: i.sector for i in axon.engine.universe if i.sector}
+    from axon.history import default_path as history_path
+
+    lines = step(book, axon.settings, intraday_db=store.path, history_db=history_path(),
+                 sectors=sectors, now=now, first_day=args.first_day or None)
+    for line in lines:
+        print(line)
+    text = render(report(book))
+    print(text)
+    if args.action == "daily" and lines:
+        axon.alerter.send(text, now, key=f"learner:{now.date()}")
+    return 0
+
+
+def _orb_backtest(axon, args) -> int:
+    from datetime import date
+
+    from axon.intraday_history import IntradayStore, default_path
+    from axon.orb_backtest import run_grid, save_report
+
+    store = IntradayStore(default_path())
+    stops = [float(x) for x in args.stop_atr.split(",") if x] or None
+    report = run_grid(store, axon.settings, [i for i in axon.engine.universe if i.token],
+                      start=date.fromisoformat(args.start) if args.start else None,
+                      end=date.fromisoformat(args.end) if args.end else None,
+                      stops=stops, top=args.top or None)
+    path = save_report(report, axon.settings.reports_dir)
+    print(report)
+    print(f"report saved: {path}")
+    return 0
+
+
+def _vwap_backtest(axon, args) -> int:
+    from datetime import date
+
+    from axon.intraday_history import IntradayStore, default_path
+    from axon.vwap_backtest import render, run, save_report
+
+    store = IntradayStore(default_path())
+    universe = [i for i in axon.engine.universe if i.token]
+    start = date.fromisoformat(args.start)
+    end = date.fromisoformat(args.end) if args.end else now_ist().date()
+    results = run(store, axon.settings, universe, start, end,
+                  progress=lambda k, n, s: print(f"{k}/{n} {s}", flush=True))
+    report = render(results, start, end, len(universe))
+    path = save_report(report, axon.settings.reports_dir)
+    print(report)
+    print(f"report saved: {path}")
+    return 0
+
+
+def _backtest(axon, args) -> int:
+    from datetime import date as _date
+
+    from axon.backtest import run_backtest, save_report
+    from axon.history import HistoryStore, default_path
+    from axon.models import Part
+
+    store = HistoryStore(default_path())
+    end = _date.fromisoformat(args.end) if args.end else now_ist().date()
+    start = _date.fromisoformat(args.start) if args.start else end.replace(year=end.year - 8)
+    overrides = dict(item.split("=", 1) for item in args.set)
+    parts = [Part(p.strip()) for p in args.parts.split(",") if p.strip()]
+    log = logging.getLogger("axon.backtest")
+    log.info("backtest %s to %s, parts %s, capital %.0f, overrides %s", start, end, args.parts, args.capital,
+             overrides or "none")
+    result = run_backtest(store, start=start, end=end, capital=args.capital, parts=parts, overrides=overrides,
+                          progress=lambda i, n, day, value: log.info("%d/%d %s value %.0f", i, n, day, value))
+    path = save_report(result, axon.settings.reports_dir / "backtests")
+    print(path.read_text(encoding="utf-8"))
+    print(f"Report: {path}")
+    return 0
 
 
 if __name__ == "__main__":

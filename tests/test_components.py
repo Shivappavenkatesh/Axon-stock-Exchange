@@ -176,7 +176,7 @@ def test_test_mode_runs_a_full_day_without_real_data(tmp_settings):
     ax = build(tmp_settings, alert_sender=lambda m: None)
     ax.ledger.set_mode(Part.INTRADAY, Mode.TEST, at(8, 0), "test")
     ax.ledger.record_cash_flow("test", "deposit", 1_000_000, at(8, 0))
-    assert ax.engine.refresh_liquidity(Mode.TEST, at(8, 45)) == 4
+    assert ax.engine.refresh_liquidity(Mode.TEST, at(8, 45)) == 4 + 3  # stocks + core ETFs
     t = at(9, 15)
     while t < at(15, 30):
         ax.engine.run_cycle(t)
@@ -196,3 +196,52 @@ def test_scheduler_routine_runs_brief_cycles_and_report(system):
     assert "morning brief" in msgs and "Daily report written" in msgs
     assert (system.settings.reports_dir / f"{MONDAY.date()}.md").exists()
     assert system.ledger.open_positions("paper") == []
+
+
+def test_pass_test_needs_the_scope_bars_net_and_profit_factor(system):
+    ledger = system.ledger
+    for i in range(60):
+        _closed_trade(ledger, i, 2 if i % 2 else 1)  # always positive but only ~0.1% a trade after tax
+    assert pass_test(ledger, Part.INTRADAY).passed  # the step-down test only asks for a positive average
+    r = pass_test(ledger, Part.INTRADAY, live_gate=True)
+    assert not r.passed and "below 0.30%" in r.reason and r.net_pct < 0.30
+
+
+def test_failed_intraday_paper_test_keeps_researching_in_paper(system):
+    from axon.models import Mode
+
+    ledger = system.ledger
+    for i in range(60):
+        ledger_ts = MONDAY - timedelta(days=90 - i)
+        pid = ledger.open_position(ts=ledger_ts, book="paper", part=Part.INTRADAY, symbol=f"S{i}", token="1",
+                                   exchange="NSE", quantity=1, price=1000, costs=0, stop=None, target=None)
+        ledger.close_position(pid, ts=ledger_ts + timedelta(hours=1), price=990, costs=0, reason="t")
+    ledger.set_mode(Part.INTRADAY, Mode.PAPER, MONDAY - timedelta(days=1), "test")
+    assert system.engine._evidence_verdict(Part.INTRADAY, Mode.PAPER, MONDAY) == ""
+    assert ledger.get_mode(Part.INTRADAY) is Mode.PAPER
+    assert any("stays in PAPER for research" in m for m in system.sent)
+
+
+def test_per_trade_take_profit_when_set_sells_everything_for_intraday_strategies():
+    from datetime import datetime
+
+    from axon.clock import IST
+    from axon.config import IntradayRules, OrbRules
+    from axon.models import Position
+    from axon.strategies.base import MarketView, take_profit
+    from axon.strategies.intraday_vwap import IntradayVwapStrategy
+    from axon.strategies.orb import OpeningRangeBreakoutStrategy
+
+    now = datetime(2026, 12, 16, 11, 0, tzinfo=IST)
+    pos = Position(1, "paper", Part.INTRADAY, "AAA-EQ", "1", "NSE", 10, 100.0, now - timedelta(hours=1),
+                   stop=95.0, target=200.0)
+    assert take_profit(pos, 104.99, 5.0) is None
+    assert take_profit(pos, 105.0, 0.0) is None, "0 switches it off"
+    assert IntradayRules().take_profit_pct == 0 and OrbRules().take_profit_pct == 0, "off by default"
+    for strat in (IntradayVwapStrategy(IntradayRules(take_profit_pct=5.0)),
+                  OpeningRangeBreakoutStrategy(OrbRules(take_profit_pct=5.0), lambda d: {})):
+        view = MarketView(now=now, quotes={"AAA-EQ": Quote("AAA-EQ", 105.2, now)}, intraday={})
+        out = strat.exits([pos], view)
+        assert len(out) == 1 and out[0].quantity is None and out[0].reason.startswith("take profit: up 5.2%")
+        view = MarketView(now=now, quotes={"AAA-EQ": Quote("AAA-EQ", 94.0, now)}, intraday={})
+        assert strat.exits([pos], view)[0].reason.startswith("stop-loss"), "the stop still comes first"

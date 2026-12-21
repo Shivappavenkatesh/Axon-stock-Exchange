@@ -27,6 +27,9 @@ from axon.models import Candle, Instrument, Mode, OrderResult, Part, Quote  # no
 MONDAY = datetime(2026, 11, 23, 10, 20, tzinfo=IST)   # a normal trading day
 HOLIDAY = datetime(2026, 11, 24, 10, 20, tzinfo=IST)  # Guru Nanak Jayanti
 SYMBOLS = ["AAA-EQ", "BBB-EQ", "CCC-EQ", "DDD-EQ"]
+CORE_ETFS = [("nifty50", "NIFTYETF-EQ", "101"), ("gold", "GOLDETF-EQ", "102"), ("debt", "LIQUIDETF-EQ", "103")]
+FUNDAMENTALS_HEADER = ("symbol,as_of,roe_pct,debt_to_equity,revenue_growth_3y_pct,free_cash_flow,pe,pe_10y_p90,"
+                       "cap_class,sector,pe_10y_median,eps_min_5y\n")
 
 
 def at(hh: int, mm: int, day: datetime = MONDAY) -> datetime:
@@ -57,6 +60,10 @@ class FakeData:
         self.price_override: Dict[str, float] = {}
         self.fail = False
         self.daily: Dict[str, List[Candle]] = {}
+        self.vwap_override: Dict[str, float] = {}
+        self.batch_calls = 0
+        self.candle_requests: List[str] = []
+        self.refuse_candles: set = set()   # symbols whose candles the "broker" refuses ("*" = all)
 
     def set_climb(self, symbol: str, day: datetime = MONDAY, start: float = 1000.0, step: float = 2.0):
         self.candles[symbol] = climb(day, start, step)
@@ -64,6 +71,9 @@ class FakeData:
     def intraday_candles(self, inst: Instrument, now: datetime):
         if self.fail:
             raise DataUnavailable("simulated data login failure")
+        self.candle_requests.append(inst.symbol)
+        if inst.symbol in self.refuse_candles or "*" in self.refuse_candles:
+            raise DataUnavailable(f"candles failed for {inst.symbol}: Access denied because of exceeding access rate")
         return [c for c in self.candles.get(inst.symbol, []) if c.start <= now]
 
     def quote(self, inst: Instrument, now: datetime) -> Quote:
@@ -72,11 +82,30 @@ class FakeData:
         if inst.symbol in {"NIFTY 50", "INDIA VIX"}:
             return Quote(inst.symbol, 24000.0 if inst.symbol == "NIFTY 50" else 14.0, now)
         if inst.symbol in self.price_override:
-            return Quote(inst.symbol, self.price_override[inst.symbol], now)
+            return Quote(inst.symbol, self.price_override[inst.symbol], now,
+                         vwap=self.vwap_override.get(inst.symbol))
         closed = [c for c in self.candles.get(inst.symbol, []) if c.start + timedelta(minutes=5) <= now]
         if not closed:
             raise DataUnavailable(f"no data for {inst.symbol}")
         return Quote(inst.symbol, closed[-1].close + 1.0, now)
+
+    def quotes(self, insts, now: datetime) -> Dict[str, Quote]:
+        """Like Angel One's batch quote: price plus the day's average traded price."""
+        from axon.indicators import vwap_series
+
+        if self.fail:
+            raise DataUnavailable("simulated data login failure")
+        self.batch_calls += 1
+        out = {}
+        for inst in insts:
+            try:
+                q = self.quote(inst, now)
+            except DataUnavailable:
+                continue
+            closed = [c for c in self.candles.get(inst.symbol, []) if c.start + timedelta(minutes=5) <= now]
+            vwap = self.vwap_override.get(inst.symbol) or (vwap_series(closed)[-1] if closed else None)
+            out[inst.symbol] = dataclasses.replace(q, vwap=vwap)
+        return out
 
     def daily_candles(self, inst: Instrument, now: datetime, days: int):
         if self.fail:
@@ -99,6 +128,26 @@ class RecordingBroker:
         pass
 
 
+SECRET_PREFIXES = ("ANGEL_ONE_", "TELEGRAM_", "AXON_WEB_", "AXON_STATIC_IP", "AXON_BACKUP_STATIC_IP")
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch, tmp_path):
+    """Tests never see the real .env or real credentials, and leave the environment as they found it."""
+    import os
+
+    saved = dict(os.environ)
+    monkeypatch.setenv("AXON_ENV_FILE", str(tmp_path / "no-such.env"))
+    monkeypatch.setenv("AXON_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("AXON_INTRADAY_DB", str(tmp_path / "intraday.sqlite3"))  # never the real 5-minute history
+    for key in list(os.environ):
+        if key.startswith(SECRET_PREFIXES):
+            monkeypatch.delenv(key)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+
+
 @pytest.fixture
 def tmp_settings(tmp_path, monkeypatch):
     monkeypatch.delenv("AXON_RESTRICTED_SYMBOLS", raising=False)
@@ -106,9 +155,18 @@ def tmp_settings(tmp_path, monkeypatch):
     universe.write_text("symbol,token,exchange,sector\n" + "".join(f"{s},{i + 1},NSE,\n" for i, s in enumerate(SYMBOLS)))
     surveillance = tmp_path / "surveillance.txt"
     surveillance.write_text("")
+    assets = tmp_path / "core_assets.csv"
+    assets.write_text("role,symbol,token,exchange\n" + "".join(f"{r},{s},{t},NSE\n" for r, s, t in CORE_ETFS))
+    fundamentals = tmp_path / "fundamentals.csv"
+    fundamentals.write_text(FUNDAMENTALS_HEADER)
+    events = tmp_path / "events.csv"
+    events.write_text("date,kind,symbol,name\n")  # no known events unless a test adds them
     s = load_settings()
     return dataclasses.replace(s, db_path=tmp_path / "axon.sqlite3", reports_dir=tmp_path / "reports",
-                               universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10")
+                               events_file=events,
+                               universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",
+                               core_assets_file=assets, fundamentals_file=fundamentals, monthly_income=0.0,
+                               payday=0, telegram_token="", telegram_chat_id="")
 
 
 @pytest.fixture
@@ -119,6 +177,8 @@ def system(tmp_settings):
     sent: list = []
     ax = build(tmp_settings, alert_sender=sent.append, real_data=data, live_broker=live)
     ax.engine._filter_override = lambda part, now: FilterState(True, "test: filter open")
+    ax.engine._sleep = lambda seconds: None  # the scan's refusal pauses are instant in tests
+    ax.engine._free_gb = lambda path: 100.0  # the test PC's own disk must not add alerts
     ax.ledger.record_cash_flow("paper", "deposit", 1_000_000, MONDAY.replace(hour=8))
     for sym in SYMBOLS:
         ax.ledger.save_adtv(sym, MONDAY.date(), 1e10)  # tier A
@@ -135,4 +195,4 @@ def reopen(ledger: Ledger) -> Ledger:
     return Ledger(path)
 
 
-__all__ = ["MONDAY", "HOLIDAY", "SYMBOLS", "at", "climb", "FakeData", "RecordingBroker", "reopen", "Mode", "Part"]
+__all__ = ["MONDAY", "HOLIDAY", "SYMBOLS", "CORE_ETFS", "FUNDAMENTALS_HEADER", "at", "climb", "FakeData", "RecordingBroker", "reopen", "Mode", "Part"]

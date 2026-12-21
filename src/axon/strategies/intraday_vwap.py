@@ -5,8 +5,10 @@ Entry (9:30 AM - 1:00 PM, tier A only):
   - steady climb: the last 3 closed 5-minute candles each closed above their VWAP, or
   - bounce: the previous candle closed at or below VWAP and the latest closed higher
     without making a lower low.
-Stop 1.5 x ATR (5-minute) below entry. Target 2 x ATR above entry.
-Trail: exit when a closed candle finishes below VWAP.
+Stop 1.5 x ATR (5-minute) below entry. Target 2 x ATR above entry (or take_profit_pct
+on entry, if set and reached first; off by default).
+Trail: exit when a closed candle finishes below VWAP (if the broker refuses the candles, when the
+price is below the exchange's VWAP in the quote).
 Forced exit: everything closed by 2:45 PM.
 
 Ranking uses only today's prices (finding 9: no bonus for past results).
@@ -14,14 +16,17 @@ Ranking uses only today's prices (finding 9: no bonus for past results).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional, Sequence
 
 from axon.clock import IST, parse_hhmm
 from axon.config import IntradayRules
 from axon.indicators import atr, vwap_series
 from axon.models import Candle, ExitRequest, Instrument, Part, Position, Signal
-from axon.strategies.base import MarketView
+from axon.strategies.base import MarketView, take_profit
+
+
+CANDLE_MINUTES = 5
 
 
 class IntradayVwapStrategy:
@@ -56,15 +61,22 @@ class IntradayVwapStrategy:
             price = quote.price
             if pos.stop is not None and price <= pos.stop:
                 out.append(ExitRequest(pos.id, f"stop-loss hit ({price:.2f} <= {pos.stop:.2f})"))
+            elif (tp := take_profit(pos, price, self.r.take_profit_pct)) is not None:
+                out.append(tp)
             elif pos.target is not None and price >= pos.target:
                 out.append(ExitRequest(pos.id, f"target hit ({price:.2f} >= {pos.target:.2f})"))
-            else:
-                candles = view.intraday.get(pos.symbol) or []
+            elif pos.symbol in view.intraday:
+                candles = view.intraday[pos.symbol] or []
                 after_entry = [c for c in candles if c.start >= pos.entry_ts]
                 if after_entry:
                     vwap = vwap_series(candles)[-1]
                     if candles[-1].close < vwap:
                         out.append(ExitRequest(pos.id, f"closed below VWAP ({candles[-1].close:.2f} < {vwap:.2f})"))
+            elif quote.vwap and view.now - pos.entry_ts >= timedelta(minutes=CANDLE_MINUTES) and price < quote.vwap:
+                # no candles this cycle (the broker refused them): the trail uses the exchange's
+                # VWAP from the quote, once a full candle has passed since entry, as the candle rule does
+                out.append(ExitRequest(pos.id, f"below VWAP on the quote ({price:.2f} < {quote.vwap:.2f}; "
+                                               f"candles unavailable)"))
         return out
 
     # ------------------------------------------------------------------ entries
@@ -82,21 +94,38 @@ class IntradayVwapStrategy:
                 signals.append(sig)
         return sorted(signals, key=lambda s: s.score, reverse=True)
 
-    def evaluate(self, inst: Instrument, candles: Sequence[Candle], price: float) -> Optional[Signal]:
-        if len(candles) < max(4, self.r.atr_period // 2):
+    def explain(self, inst: Instrument, view: MarketView) -> str:
+        """Why `inst` gave no signal this cycle (first failed rule), for the peer review."""
+        quote = view.quotes.get(inst.symbol)
+        if quote is None:
+            return "no price"
+        why: List[str] = []
+        self.evaluate(inst, view.intraday.get(inst.symbol) or [], quote.price, why)
+        return why[0] if why else ""
+
+    def evaluate(self, inst: Instrument, candles: Sequence[Candle], price: float,
+                 why: Optional[List[str]] = None) -> Optional[Signal]:
+        """The entry rules. `why`, when given, receives the first rule that failed and its values
+        (decision capture for the peer review); it never changes the result."""
+        def no(text: str) -> None:
+            if why is not None:
+                why.append(text)
             return None
+
+        if len(candles) < max(4, self.r.atr_period // 2):
+            return no(f"candles: {len(candles)} closed, needs {max(4, self.r.atr_period // 2)}")
         vwaps = vwap_series(candles)
         if price <= vwaps[-1]:
-            return None
+            return no(f"VWAP: price {price:.2f} not above VWAP {vwaps[-1]:.2f}")
         last3 = list(zip(candles[-3:], vwaps[-3:]))
         steady = all(c.close > v for c, v in last3)
         prev, cur = candles[-2], candles[-1]
         bounce = prev.close <= vwaps[-2] and cur.close > prev.close and cur.low >= prev.low
         if not (steady or bounce):
-            return None
+            return no("setup: neither 3 closes above VWAP nor a VWAP bounce")
         a = atr(candles, self.r.atr_period)
         if a is None or a <= 0:
-            return None
+            return no("ATR unavailable")
         stop = price - self.r.stop_atr * a
         target = price + self.r.target_atr * a
         momentum = (cur.close - candles[-4].close) / candles[-4].close
