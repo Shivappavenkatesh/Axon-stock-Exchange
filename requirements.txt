@@ -8,6 +8,8 @@ logzero>=1.7          # required by smartapi-python
 websocket-client>=1.6 # required by smartapi-python
 
 # Research tools (research/)
+numpy>=1.26           # imported directly by research/ and its tests
+pandas>=2.1
 yfinance>=0.2.0
 
 # Tests
