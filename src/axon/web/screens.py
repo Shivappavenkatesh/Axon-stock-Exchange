@@ -629,3 +629,53 @@ def me_screen() -> None:
                       'orders or change anything. Your phone reaches it through Tailscale, which only your own '
                       'signed-in devices can use. Rules change in <span class="ax-mono">.env</span> on the PC.</div>'))
     _tabs("me")
+
+
+# ---------------------------------------------------------------------- 12 The eight agents
+def _agent_card(c: dict) -> str:
+    rows = "".join(f'<div class="ax-check"><span class="i" style="color:{c["accent"]}">·</span>'
+                   f'<span>{ui.esc(k)}</span><span class="r">{ui.esc(v)}</span></div>' for k, v in c["counts"])
+    err = (f'<div class="ax-note" style="color:var(--loss)">last error: {ui.esc(c["last_error"][:160])}</div>'
+           if c["last_error"] else "")
+    body = (f'<div class="ax-note">{ui.esc(c["job"])}</div>'
+            f'<div class="ax-body" style="margin:6px 0"><b>{ui.esc(c["line"])}</b></div>{rows}'
+            f'<div class="ax-note">last heard {ui.esc(c["heard"])}</div>{err}')
+    return ui.card(f'{c["title"]} agent', body, right=ui.chip(c["state"], c["colour"]),
+                   style=f'border-top:3px solid {c["accent"]}')
+
+
+@st.fragment(run_every="15s")
+def _agents_live() -> None:
+    ledger, settings, cal, now, book = _ctx()
+    who = st.session_state.get("agent_filter", "All")
+    v = views.agents(ledger, now, who)
+    if not v["running"]:
+        _html(ui.banner("Axon is not running right now: the cards show each agent's last state. "
+                        "Agents start with Axon at 08:30 on trading days."))
+    _html(ui.grid([_agent_card(c) for c in v["cards"]], four=True))
+    if v["trail"]:
+        head = ('<tr><th>Time</th><th>Order</th><th>Part</th><th>Risk</th><th>Compliance</th><th>Outcome</th>'
+                '<th>Why</th></tr>')
+
+        def pill(d: str) -> str:
+            return ui.chip(d or "–", views.DECISION_COLOUR.get(d, ui.MUTED)) if d else "–"
+
+        rows = "".join(f'<tr><td class="ax-mono">{ui.esc(r["time"])}</td><td>{ui.esc(r["order"])}</td>'
+                       f'<td>{ui.esc(r["part"])}</td><td>{pill(r["risk"])}</td><td>{pill(r["compliance"])}</td>'
+                       f'<td>{ui.esc(r["outcome"])}</td><td class="ax-note">{ui.esc(r["why"][:120])}</td></tr>'
+                       for r in v["trail"])
+        table = f'<div style="overflow-x:auto"><table class="ax-table">{head}{rows}</table></div>'
+    else:
+        table = '<div class="ax-note">No orders proposed today.</div>'
+    _html(ui.card("Every order today: Trading proposes, Risk and Compliance check", table,
+                  note="Newest first. An order reaches the broker only after both approve."))
+    _html(ui.card(f"Message board · {v['messages_today']} messages today", ui.feed(v["board"], wide_time=True),
+                  note="Every job, result, order proposal, verdict and alarm, newest first."))
+
+
+def agents_screen() -> None:
+    _html(ui.header("Agents", "Eight agents, one job each. Who is doing what, right now.", []))
+    st.segmented_control("Board", ["All", "Supervisor", "Data", "Research", "Trading", "Risk", "Compliance",
+                                   "Analytics", "Learning"], default="All", key="agent_filter",
+                         label_visibility="collapsed")
+    _agents_live()

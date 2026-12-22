@@ -40,6 +40,7 @@ class Axon:
     _stream: Optional[object] = None
     _market: Optional[object] = None
     orb_planner: Optional[object] = None  # the opening-range setups, when intraday runs that strategy
+    agents: Optional[object] = None       # the eight agents and their message board (axon/agents.py)
 
     def angel(self):
         """One Angel One client (one API key), created only when PAPER or LIVE needs it."""
@@ -147,4 +148,29 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
     axon = Axon(settings, ledger, calendar, alerter, engine,
                 stream_enabled=settings.live_stream and real_data is None, orb_planner=orb_planner)
     holder["axon"] = axon
+    install_agents(axon)
     return axon
+
+
+def install_agents(axon: Axon):
+    """The eight agents (axon/agents.py). Risk and Compliance check every order from here on;
+    the Supervisor (axon/scheduler.py) registers the scheduled jobs of the others. Inline until
+    `python -m axon run` starts their threads."""
+    from axon.agents import AgentHub, Compliance, OrderGate, risk_check_order
+
+    hub = AgentHub(axon.ledger, axon.alerter)
+    compliance = Compliance(axon.engine)
+
+    def halt(p: dict) -> str:
+        book = p.get("book") or "paper"
+        parts = [Part(p["part"])] if p.get("part") else [Part.SWING, Part.INTRADAY]
+        now = hub.clock()
+        for part in parts:
+            axon.ledger.halt_part_for_day(book, part, now.date(), now, f"alarm: {p.get('text', '')}"[:200])
+        return f"new {', '.join(x.value for x in parts)} entries halted for today ({book})"
+
+    hub.register("risk", check_order=lambda p: risk_check_order(axon.engine, p), halt=halt)
+    hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()))
+    axon.engine.gate = OrderGate(hub)
+    axon.agents = hub
+    return hub

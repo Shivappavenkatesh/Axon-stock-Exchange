@@ -222,6 +222,10 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-pos {{ display:grid; grid-template-columns:1.3fr 1fr 2.4fr .9fr 1fr; align-items:center; gap:var(--s-sm);
   padding:var(--s-sm) 0; border-bottom:1px solid var(--line); }}
 .ax-pos:last-child {{ border-bottom:none; }}
+.ax-table {{ width:100%; border-collapse:collapse; font:400 var(--t-body-sm) var(--body); }}
+.ax-table th {{ text-align:left; padding:var(--s-3xs) var(--s-xs); font:500 var(--t-body-sm) var(--mono); color:var(--muted); border-bottom:1px solid var(--line); white-space:nowrap; }}
+.ax-table td {{ padding:var(--s-xs); border-bottom:1px solid var(--line); vertical-align:top; }}
+.ax-table tr:last-child td {{ border-bottom:none; }}
 .ax-pos.h {{ padding:var(--s-xs) 0 var(--s-3xs); border:none; font:500 var(--t-body-sm) var(--mono); color:var(--muted); }}
 .ax-pos .sym {{ font:600 var(--t-body) var(--body); }}
 .ax-pos .why {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
