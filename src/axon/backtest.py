@@ -227,6 +227,7 @@ def _summarise(ax, ledger: Ledger, days: List[date], capital: float, parts, over
         if part in parts:
             t = pass_test(ledger, part, BOOK)
             tests[part.value] = {"trades": t.trades, "required": t.required, "avg_net": round(t.avg_net, 2),
+                                 "net_pct": round(t.net_pct, 4), "profit_factor": round(t.profit_factor, 3),
                                  "passed": t.passed, "reason": t.reason}
     caveats = [
         "Survivorship bias: only today's 72-stock universe is tested; stocks delisted or dropped since are missing, "

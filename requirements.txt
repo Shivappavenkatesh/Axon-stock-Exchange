@@ -6,6 +6,7 @@ pyotp>=2.9.0
 streamlit>=1.40      # read-only monitor (python -m axon monitor)
 logzero>=1.7          # required by smartapi-python
 websocket-client>=1.6 # required by smartapi-python
+anthropic>=2.24       # optional AI reviewer of the peer review (AXON_AI_REVIEWER=true)
 
 # Research tools (research/)
 numpy>=1.26           # imported directly by research/ and its tests

@@ -616,5 +616,10 @@ def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) 
                       "sub": str(detail)[:200],
                       "colour": ui.LOSS if m["kind"] in ("alarm", "error", "data.bad") else
                                 AGENT_COLOUR.get(m["sender"], ui.MUTED)})
+    gate = ledger.gate_runs(limit=1) if hasattr(ledger, "gate_runs") else []
+    gate_line = ("no release-gate run yet: LIVE orders are blocked until the tests pass" if not gate else
+                 f"code {gate[0]['fingerprint']}: tests {'passed' if gate[0]['passed'] else 'FAILED'} "
+                 f"{gate[0]['ts'][:16].replace('T', ' ')} ({gate[0]['detail'][:90]})")
+    register = ledger.strategies() if hasattr(ledger, "strategies") else []
     return {"cards": cards, "trail": trail, "board": board, "running": running,
-            "messages_today": len(today)}
+            "messages_today": len(today), "gate": gate_line, "register": register}

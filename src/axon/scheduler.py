@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import time as _time
 from datetime import datetime, time, timedelta
+from pathlib import Path
 from typing import Callable, Optional
 
 from axon.clock import MARKET_CLOSE, MARKET_OPEN, now_ist
@@ -83,7 +84,16 @@ class Scheduler:
                      month_end=lambda p: self._month_end(when(p)))
         hub.register("research", verdicts=lambda p: self._verdicts(when(p)))
         hub.register("peer_review", daily=lambda p: self.peer_review(when(p)),
-                     aggregate=lambda p: self._peer_aggregate(when(p)))
+                     aggregate=lambda p: self._peer_aggregate(when(p)),
+                     ai_review=lambda p: self._ai_review(when(p)))
+        hub.register("supervisor", release_gate=lambda p: self._release_gate(when(p)))
+        hub.register("data", outside_data=lambda p: self._outside_data(when(p)))
+        hub.register("research", expectations=lambda p: self._expectations(when(p)))
+        hub.register("analytics", reconcile=lambda p: self._reconcile(when(p)),
+                     weekly_report=lambda p: self._weekly_report(when(p)))
+        hub.register("learning", weekly_review=lambda p: self._weekly_review(when(p)))
+        self.gate_runner = None  # tests replace the release gate's test run
+        self.nse_client = None   # tests replace the NSE client (None: the real one)
 
     def _ask(self, agent: str, task: str, now: datetime, timeout: float = 600.0, **payload):
         """Hand `task` to `agent` (the Supervisor waits for it, as it always waited for the job)."""
@@ -351,8 +361,12 @@ class Scheduler:
         Analytics (month-end income). One failing job never holds up the rest."""
         a = self.axon
         steps = [("analytics", "benchmark"), ("analytics", "daily_report"), ("data", "bar_audit"),
-                 ("peer_review", "daily"), ("peer_review", "aggregate"), ("data", "rebuild_universe"),
-                 ("research", "verdicts")]
+                 ("peer_review", "daily"), ("peer_review", "aggregate")]
+        from axon.ai_reviewer import enabled as ai_on
+
+        if ai_on():
+            steps.append(("peer_review", "ai_review"))
+        steps += [("data", "rebuild_universe"), ("research", "verdicts"), ("data", "outside_data")]
         for agent, task in steps:
             try:
                 self._ask(agent, task, now)
@@ -372,6 +386,11 @@ class Scheduler:
                           + (f" ({before} placed before the agents started, not checked)" if before else ""), audit)
         except Exception as exc:  # noqa: BLE001
             log.warning("compliance audit failed: %s", exc)
+        for agent, task in (("compliance", "keep_records"), ("analytics", "reconcile")):
+            try:
+                self._ask(agent, task, now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s %s failed: %s", agent, task, exc)
         try:
             self._ask("data", "stop_feed", now)
         except Exception as exc:  # noqa: BLE001
@@ -384,6 +403,20 @@ class Scheduler:
             self._ask("analytics", "month_end", now)
         except Exception as exc:  # noqa: BLE001
             log.warning("month-end income failed: %s", exc)
+        from axon.reconcile import is_last_trading_day_of_week
+
+        if is_last_trading_day_of_week(now.date(), a.calendar):
+            for agent, task, timeout in (("analytics", "weekly_report", 600.0), ("research", "expectations", 3600.0),
+                                         ("learning", "weekly_review", 600.0)):
+                try:
+                    self._ask(agent, task, now, timeout=timeout)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("%s %s failed: %s", agent, task, exc)
+        if self.threaded_agents:  # the real run only: the release gate runs the test suite itself
+            try:
+                self._ask("supervisor", "release_gate", now, timeout=2400.0)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("release gate failed to run: %s", exc)
 
     def rebuild_universe(self, now: datetime) -> None:
         """Intraday's stock list for tomorrow (axon/universe_builder.py): NSE and BSE daily files up
@@ -437,6 +470,108 @@ class Scheduler:
                 for f in found:
                     a.agents.post("peer_review", "finding", f"{f['name']}: {f['verdict']}", f, recipient="learning")
         return "; ".join(lines) or "no daily reports yet"
+
+    # ------------------------------------------------------------------ the agents' other duties
+    def _ai_review(self, now: datetime) -> str:
+        """Peer review: the optional AI reviewer of the across-days report (advisory)."""
+        from axon.ai_reviewer import run
+
+        out = run(self.axon.settings.reports_dir, "paper", now)
+        if out.get("file"):
+            self.axon.agents.post("peer_review", "review", f"AI review: {Path(out['file']).name}", out,
+                                  recipient="learning")
+            return Path(out["file"]).name
+        return out.get("skipped") or out.get("error", "")
+
+    def _release_gate(self, now: datetime) -> str:
+        """Supervisor: run the test suite when the code on disk has changed since its last passing
+        run. LIVE orders need a passing run of the code actually running (axon/release_gate.py)."""
+        from axon import release_gate as rg
+
+        a = self.axon
+        if not a.settings.release_gate:
+            return "release gate switched off (AXON_RELEASE_GATE=false)"
+        fp = rg.fingerprint()
+        if a.ledger.gate_passed(fp):
+            return f"code {fp} unchanged since its passing run"
+        res = rg.run_gate(a.ledger, now, fp, runner=self.gate_runner or rg.run_tests)
+        line = f"code {fp}: tests {'passed' if res['passed'] else 'FAILED'} - {res['detail'][:200]}"
+        if res["passed"]:
+            a.agents.post("supervisor", "info", f"release gate: {line}")
+        else:
+            a.agents.alarm("supervisor", f"release gate: {line}; LIVE orders stay blocked on this code", "note",
+                           key=f"gate:{fp}")
+        return line
+
+    def _outside_data(self, now: datetime) -> dict:
+        """Data: NSE's FII/DII figures and the day's filings for the stocks Axon trades, as facts
+        for Research (axon/nse_feeds.py). Nothing here changes a list, a gate or an order."""
+        from axon.nse_feeds import collect
+
+        a = self.axon
+        if not a.settings.nse_feeds:
+            return {"skipped": "NSE feeds switched off (AXON_NSE_FEEDS=false)"}
+        symbols = {i.symbol for i in a.engine.intraday_universe + a.engine.universe}
+        out = collect(now.date(), symbols, Path(a.settings.db_path).parent, client_factory=self.nse_client)
+        for k in ("flows_error", "filings_error"):
+            if k in out:
+                a.agents.post("data", "data.bad", f"{k.split('_')[0]}: {out[k]}", out)
+        if "filings" in out:
+            types = ", ".join(f"{k} {v}" for k, v in list(out["filing_types"].items())[:6])
+            a.agents.post("data", "data.ready", f"{out['filings']} filings for our stocks ({types})", out,
+                          recipient="research")
+        if "flows" in out:
+            a.agents.post("data", "data.ready", out["flows"], out, recipient="research")
+        return out
+
+    def _expectations(self, now: datetime) -> dict:
+        """Research (weekly): each paper strategy's recent backtest, for Learning to compare with."""
+        from axon.expectations import refresh
+
+        a = self.axon
+        parts = [p.value for p, m in a.ledger.modes().items() if m is not Mode.OFF]
+        out = refresh(a.settings.reports_dir / "expectations.json", a.settings, now.date(),
+                      a.engine.intraday_universe, parts)
+        line = "; ".join(f"{p}: {v.get('trades', 0)} trades, avg {v.get('avg_net_pct')}% a trade"
+                         if "error" not in v else f"{p}: {v['error']}"
+                         for p, v in out.items() if isinstance(v, dict))
+        a.agents.post("research", "verdict", f"expectations: {line}", out, recipient="learning")
+        return out
+
+    def _reconcile(self, now: datetime) -> dict:
+        """Analytics: LIVE fills against Angel One's trade book (axon/reconcile.py)."""
+        from axon.reconcile import reconcile
+
+        a = self.axon
+        live = any(m is Mode.LIVE for m in a.ledger.modes().values())
+        out = reconcile(a.ledger, now.date(), (lambda: a.angel().trade_book()) if live else None)
+        if out["problems"]:
+            a.agents.alarm("analytics", f"reconciliation {out['day']}: " + "; ".join(out["problems"][:5]), "warn",
+                           key=f"reconcile:{out['day']}")
+        a.agents.post("analytics", "info", out.get("note") or
+                      f"reconciliation: {out['ledger_fills']} LIVE fills, {len(out['problems'])} problems", out)
+        return out
+
+    def _weekly_report(self, now: datetime) -> str:
+        from axon.reconcile import write_weekly
+
+        path = write_weekly(self.axon.ledger, now.date(), self.axon.calendar, self.axon.settings.reports_dir)
+        self.axon.alerter.send(f"Weekly report written: {path.name}", now, key=f"weekly:{path.name}")
+        return path.name
+
+    def _weekly_review(self, now: datetime) -> str:
+        """Learning: a review after a losing week or a brake event (axon/learning_review.py)."""
+        from axon.expectations import load
+        from axon.learning_review import maybe_review
+
+        a = self.axon
+        path = maybe_review(a.ledger, a.settings, a.calendar, now.date(),
+                            load(a.settings.reports_dir / "expectations.json"))
+        if path is None:
+            return "no losing part and no brake this week: no review needed"
+        a.agents.post("learning", "review", path.name, {"file": str(path)})
+        a.alerter.send(f"Learning review written: {path.name}", now, key=f"learning:{path.name}")
+        return path.name
 
     def bar_audit(self, now: datetime) -> None:
         """Measure the live feed's bars against Angel One's own candles (a few stocks, after the

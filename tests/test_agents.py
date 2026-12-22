@@ -153,9 +153,9 @@ def test_the_supervisor_hands_the_close_to_each_agent_in_order(system):
     tasks = [(m["recipient"], m["subject"]) for m in reversed(system.ledger.messages(kinds=["task"]))]
     assert tasks == [("analytics", "benchmark"), ("analytics", "daily_report"), ("data", "bar_audit"),
                      ("peer_review", "daily"), ("peer_review", "aggregate"), ("data", "rebuild_universe"),
-                     ("research", "verdicts"),
-                     ("compliance", "audit"), ("data", "stop_feed"), ("trading", "logout"),
-                     ("analytics", "month_end")]
+                     ("research", "verdicts"), ("data", "outside_data"),
+                     ("compliance", "audit"), ("compliance", "keep_records"), ("analytics", "reconcile"),
+                     ("data", "stop_feed"), ("trading", "logout"), ("analytics", "month_end")]
 
 
 def test_a_trading_cycle_goes_through_the_trading_agent(system):

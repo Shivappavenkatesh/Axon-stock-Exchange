@@ -677,6 +677,17 @@ def _agents_live() -> None:
                   note="Newest first. An order reaches the broker only after both approve."))
     _html(ui.card(f"Message board · {v['messages_today']} messages today", ui.feed(v["board"], wide_time=True),
                   note="Every job, result, order proposal, verdict and alarm, newest first."))
+    if v["register"]:
+        rows = "".join(f'<tr><td>{ui.esc(r["name"])}</td><td>{ui.esc(r["part"])}</td><td>{ui.esc(r["stage"])}</td>'
+                       f'<td class="ax-mono">{ui.esc(r["since"][:10])}</td><td class="ax-note">{ui.esc(r["note"][:140])}</td></tr>'
+                       for r in v["register"])
+        table = ('<div style="overflow-x:auto"><table class="ax-table"><tr><th>Strategy</th><th>Part</th><th>Stage</th>'
+                 f'<th>Since</th><th>Note</th></tr>{rows}</table></div>')
+        _html(ui.card("Strategy register (Learning)", table,
+                      note="A stage changes only on your decision: python -m axon strategy NAME STAGE --note ..."))
+    _html(ui.card("Release gate (Supervisor)", f'<div class="ax-body">{ui.esc(v["gate"])}</div>',
+                  note="The tests run after the close whenever the code changes. LIVE orders need a passing "
+                       "run of the running code; paper is not affected."))
 
 
 def agents_screen() -> None:

@@ -151,6 +151,7 @@ def isolated_env(monkeypatch, tmp_path):
 @pytest.fixture
 def tmp_settings(tmp_path, monkeypatch):
     monkeypatch.delenv("AXON_RESTRICTED_SYMBOLS", raising=False)
+    monkeypatch.setenv("ANGEL_ONE_CLIENT_ID", "TEST1")  # a family account (Compliance's LIVE check)
     universe = tmp_path / "universe.csv"
     universe.write_text("symbol,token,exchange,sector\n" + "".join(f"{s},{i + 1},NSE,\n" for i, s in enumerate(SYMBOLS)))
     surveillance = tmp_path / "surveillance.txt"
@@ -166,7 +167,10 @@ def tmp_settings(tmp_path, monkeypatch):
                                events_file=events,
                                universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",
                                core_assets_file=assets, fundamentals_file=fundamentals, monthly_income=0.0,
-                               payday=0, telegram_token="", telegram_chat_id="")
+                               payday=0, telegram_token="", telegram_chat_id="",
+                               family_client_ids=frozenset({"TEST1"}), records_dir=tmp_path / "records",
+                               release_gate=False,  # the gate itself is tested in test_agent_duties.py
+                               nse_feeds=False)  # no calls to NSE from tests
 
 
 @pytest.fixture

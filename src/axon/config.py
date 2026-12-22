@@ -253,6 +253,13 @@ class Settings:
                                      # LIVE intraday always needs tier A
     market_files_dir: Path = Path("data/market_files")  # downloaded NSE/BSE daily files, Angel One list
     feed_bars_dir: Path = Path("data/feed_bars")  # the live feed's bars, saved every minute for a restart
+    # Compliance (base scope section 10): LIVE orders only from a family member's own Angel One
+    # account. The client ids allowed, e.g. AXON_FAMILY_CLIENT_IDS=A123,B456; empty = no LIVE orders.
+    family_client_ids: frozenset = frozenset()
+    records_dir: Path = Path("records")  # Compliance's daily archive of orders and the message board
+    records_keep_years: int = 5          # SEBI: algo order records are kept at least five years
+    release_gate: bool = True            # Supervisor: LIVE orders only on code whose tests passed
+    nse_feeds: bool = True               # Data: NSE FII/DII flows and filings after the close
 
 
 INTRADAY_STRATEGIES = ("vwap", "orb")
@@ -371,4 +378,9 @@ def load_settings() -> Settings:
         events_file=Path(_s("AXON_EVENTS_FILE", str(DATA_DIR / "events.csv"))),
         event_filter=_b("AXON_EVENT_FILTER", True),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
+        family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
+                                    if s.strip()),
+        records_dir=Path(_s("AXON_RECORDS_DIR", "records")),
+        release_gate=_b("AXON_RELEASE_GATE", True),
+        nse_feeds=_b("AXON_NSE_FEEDS", True),
     )

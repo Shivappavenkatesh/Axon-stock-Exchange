@@ -309,6 +309,15 @@ class AngelOneClient:
             return OrderResult(False, "ERROR", message="placeOrder returned no order id")
         return self._await_fill(str(order_id))
 
+    def trade_book(self) -> List[dict]:
+        """Today's executed trades as Angel One records them (the figures its contract note uses):
+        order id, symbol, side, quantity and price of each fill."""
+        rows = (self.api().tradeBook() or {}).get("data") or []
+        return [{"order_id": str(r.get("orderid") or ""), "symbol": str(r.get("tradingsymbol") or ""),
+                 "side": str(r.get("transactiontype") or "").upper(),
+                 "quantity": int(float(r.get("fillsize") or 0)), "price": float(r.get("fillprice") or 0)}
+                for r in rows]
+
     def _await_fill(self, order_id: str, timeout_s: float = 15.0) -> OrderResult:
         deadline = time.monotonic() + timeout_s
         last_status = "PENDING"

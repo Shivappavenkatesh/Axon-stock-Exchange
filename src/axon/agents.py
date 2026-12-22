@@ -33,12 +33,14 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import queue
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional
 
 from axon.clock import IST, MARKET_CLOSE, MARKET_OPEN, now_ist
@@ -65,6 +67,8 @@ JOBS = {a[0]: a[2] for a in AGENTS}
 IDLE_BEAT = 30.0        # seconds between heartbeats of an idle agent
 DOWN_AFTER = 120.0      # an agent not heard from for this long counts as down
 CHECK_TIMEOUT = 15.0    # seconds Trading waits for each of Risk and Compliance
+HALTING = ("warn", "halt")  # alarm levels that make Risk halt new entries; "note" does not
+ALL_CLEAR_QUIET = 10        # minutes without an alarm before Risk gives its all-clear
 SATELLITES = {Part.SWING, Part.INTRADAY}
 
 
@@ -216,16 +220,21 @@ class AgentHub:
 
     def alarm(self, sender: str, text: str, level: str = "warn", key: Optional[str] = None,
               part: Optional[Part] = None, book: Optional[str] = None) -> None:
-        """Any agent may raise an alarm: it goes on the board and to you. A 'halt' alarm makes the
-        Risk agent stop new entries for the rest of the day (questions later)."""
+        """Any agent may raise an alarm: it goes on the board and to you, and Risk halts new swing
+        and intraday entries for the rest of the day, first, questions later (base scope, section
+        10). Exits and stops keep running. Only level 'note' is information that does not halt.
+        You lift an alarm halt with /clear on Telegram, after Risk's all-clear."""
         k = key or text
         if k in self._alarmed:
             return
         self._alarmed.add(k)
         ref = self.post(sender, "alarm", text, {"level": level, "part": part.value if part else "", "book": book or ""})
+        halts = level in HALTING and "halt" in self.agents["risk"].handlers
         if self.alerter is not None:
-            self.alerter.send(f"Axon {TITLES.get(sender, sender)} alarm: {text}", self.clock(), key=f"alarm:{k}")
-        if level == "halt" and "halt" in self.agents["risk"].handlers:
+            self.alerter.send(f"Axon {TITLES.get(sender, sender)} alarm: {text}"
+                              + (". New entries halted for today; /clear asks Risk to lift it." if halts else ""),
+                              self.clock(), key=f"alarm:{k}")
+        if halts:
             try:
                 self.ask(sender, "risk", "halt", {"text": text, "part": part.value if part else "",
                                                   "book": book or "", "ref": ref}, timeout=CHECK_TIMEOUT)
@@ -381,6 +390,16 @@ class Compliance:
         if mode is Mode.LIVE:
             if not s.static_ip:
                 return "block", 0, "LIVE order without a static IP (SEBI)"
+            if not s.family_client_ids:
+                return "block", 0, "no family accounts set (AXON_FAMILY_CLIENT_IDS): LIVE orders not allowed"
+            client = os.getenv("ANGEL_ONE_CLIENT_ID", "").strip().upper()
+            if client not in s.family_client_ids:
+                return "block", 0, "the broker account is not on the family list"
+            if s.release_gate:
+                from axon.release_gate import LOADED
+
+                if not self.engine.ledger.gate_passed(LOADED):
+                    return "block", 0, f"release gate: the running code ({LOADED}) has no passing test run"
             t = datetime.fromisoformat(p["ts"]).astimezone(IST).time()
             if not (MARKET_OPEN <= t < MARKET_CLOSE):
                 return "block", 0, "outside market hours"
@@ -434,6 +453,47 @@ class Compliance:
             elif v.get("compliance") != "approve" and o["side"] == "BUY":
                 findings.append(f"{what}: Compliance did not approve ({v.get('compliance') or 'no verdict'})")
         return {"day": day.isoformat(), "orders": checked, "findings": findings, "before_agents": before}
+
+    def _archive(self, day: date, log_file: Optional[Path] = None) -> tuple:
+        import gzip
+        import json as _json
+        import shutil
+
+        ledger, s = self.engine.ledger, self.engine.s
+        folder = Path(s.records_dir) / f"{day.year}"
+        folder.mkdir(parents=True, exist_ok=True)
+        since = datetime.combine(day, datetime.min.time(), IST)
+        upto = since + timedelta(days=1)
+        rows = ([{"type": "order", **o} for o in ledger.orders(day=day)]
+                + [{"type": "closed_position", **p} for p in ledger.closed_positions(day=day)]
+                + [{"type": "brake_event", **b} for b in ledger.brake_events(day=day)]
+                + [{"type": "message", **m} for m in reversed(ledger.messages(since=since, limit=1_000_000))
+                   if _as_dt(m["ts"]) < upto])
+        path = folder / f"{day.isoformat()}.jsonl.gz"
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            for r in rows:
+                f.write(_json.dumps(r, default=str) + "\n")
+        if log_file is not None and Path(log_file).exists():
+            with open(log_file, "rb") as src, gzip.open(folder / f"{day.isoformat()}.run.log.gz", "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        return path, len(rows)
+
+    def keep_records(self, now: datetime, log_file: Optional[Path] = None) -> dict:
+        """After the close: the day's orders, closed trades, brake events and the whole message board
+        (every proposal and verdict) to records/<year>/<day>.jsonl.gz, plus the day's run log.
+        SEBI asks for algo order records to be kept for at least five years; nothing in Axon deletes
+        these files. Earlier trading days in that span that have orders but no file are rebuilt from
+        the ledger (without their log, which is kept for 90 days only)."""
+        ledger, s = self.engine.ledger, self.engine.s
+        day = now.astimezone(IST).date()
+        path, n = self._archive(day, log_file)
+        kept = {p.name[:10] for p in Path(s.records_dir).glob("*/*.jsonl.gz")}
+        start = day.replace(year=day.year - s.records_keep_years).isoformat()
+        missing = sorted({o["ts"][:10] for o in ledger.orders() if start <= o["ts"][:10] < day.isoformat()} - kept)
+        for d in missing[:400]:
+            self._archive(date.fromisoformat(d))
+        return {"day": day.isoformat(), "file": str(path), "rows": n,
+                "log": log_file is not None and Path(log_file).exists(), "backfilled": missing[:400]}
 
 
 def _as_dt(ts) -> datetime:

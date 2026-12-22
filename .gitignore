@@ -27,3 +27,4 @@ backtest_results.json
 /data/
 /reports/
 *.sqlite3*
+/records/
