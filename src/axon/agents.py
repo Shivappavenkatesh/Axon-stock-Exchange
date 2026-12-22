@@ -409,9 +409,17 @@ class Compliance:
         for m in ledger.messages(since=since, kinds=["risk.verdict", "compliance.verdict"], limit=100000):
             if m["ref"] is not None:
                 verdicts.setdefault(int(m["ref"]), {})[m["kind"].split(".")[0]] = m["body"].get("decision", "")
-        findings, checked = [], 0
+        # Orders placed before the agents first started today (by a program that had no agents,
+        # e.g. the day the agents were installed) cannot have a proposal; they are counted, not flagged.
+        starts = [m["ts"] for m in ledger.messages(since=since, agent="supervisor", kinds=["info"], limit=1000)
+                  if m["subject"] == "agents started"]
+        first_start = _as_dt(min(starts)) if starts else None
+        findings, checked, before = [], 0, 0
         for o in ledger.orders(day=day):
             if o.get("status") != "FILLED":
+                continue
+            if first_start is not None and _as_dt(o["ts"]) < first_start:
+                before += 1
                 continue
             checked += 1
             pid = o.get("proposal_id")
@@ -423,7 +431,13 @@ class Compliance:
                 findings.append(f"{what}: Risk did not approve ({v.get('risk') or 'no verdict'})")
             elif v.get("compliance") != "approve" and o["side"] == "BUY":
                 findings.append(f"{what}: Compliance did not approve ({v.get('compliance') or 'no verdict'})")
-        return {"day": day.isoformat(), "orders": checked, "findings": findings}
+        return {"day": day.isoformat(), "orders": checked, "findings": findings, "before_agents": before}
+
+
+def _as_dt(ts) -> datetime:
+    """A ledger timestamp (ISO text or datetime) as an IST-aware datetime."""
+    d = ts if isinstance(ts, datetime) else datetime.fromisoformat(str(ts))
+    return d.replace(tzinfo=IST) if d.tzinfo is None else d
 
 
 # ---------------------------------------------------------------------- research and data reports

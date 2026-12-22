@@ -363,8 +363,10 @@ class Scheduler:
                 a.agents.alarm("compliance", f"audit {audit['day']}: {len(audit['findings'])} order(s) without "
                                f"full approval: " + "; ".join(audit["findings"][:5]), "warn",
                                key=f"audit:{audit['day']}")
+            before = audit.get("before_agents", 0)
             a.agents.post("compliance", "audit", f"{audit['orders']} orders checked, "
-                          f"{len(audit['findings'])} findings", audit)
+                          f"{len(audit['findings'])} findings"
+                          + (f" ({before} placed before the agents started, not checked)" if before else ""), audit)
         except Exception as exc:  # noqa: BLE001
             log.warning("compliance audit failed: %s", exc)
         try:

@@ -640,7 +640,7 @@ def _agent_card(c: dict) -> str:
     body = (f'<div class="ax-note">{ui.esc(c["job"])}</div>'
             f'<div class="ax-body" style="margin:6px 0"><b>{ui.esc(c["line"])}</b></div>{rows}'
             f'<div class="ax-note">last heard {ui.esc(c["heard"])}</div>{err}')
-    return ui.card(f'{c["title"]} agent', body, right=ui.chip(c["state"], c["colour"]),
+    return ui.card(c["title"], body, right=ui.chip(c["state"], c["colour"]),
                    style=f'border-top:3px solid {c["accent"]}')
 
 
@@ -648,6 +648,12 @@ def _agent_card(c: dict) -> str:
 def _agents_live() -> None:
     ledger, settings, cal, now, book = _ctx()
     who = st.session_state.get("agent_filter", "All")
+    if not hasattr(ledger, "messages"):
+        # Streamlit reloads the page code on a code update but keeps the database object it opened
+        # at start; the old one cannot read the message board until the monitor restarts.
+        _html(ui.banner("This monitor started before the agents were installed. The Agents page works "
+                        "after the monitor restarts (it does at the next 08:30 start)."))
+        return
     v = views.agents(ledger, now, who)
     if not v["running"]:
         _html(ui.banner("Axon is not running right now: the cards show each agent's last state. "
