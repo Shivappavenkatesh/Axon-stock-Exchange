@@ -2,7 +2,7 @@
 
 6 Dec 2026 · @Shiva
 
-> **Status note (added 22 Dec 2026; the document below is unchanged).** Where the running system differs from this version:
+> **Status note (added 22 Dec 2026; the document below is unchanged except section 10, which now includes the ninth agent, Peer review).** Where the running system differs from this version:
 >
 > - **Capital split.** The code's default is **70/20/10** (core/swing/intraday), adopted on 15 Dec 2026 after the allocation backtest; 40/20/40 was rejected by that test (`docs/research/2026-12-15-what-past-data-teaches.md`). Since 17 Dec the **paper book** runs a test override of **0/100/100** (no core; intraday by day, swing from 15:15), set in `.env` as `AXON_CAPITAL_SPLIT`.
 > - **Intraday.** None of the strategies in section 5 passed (opening breakout, VWAP momentum and bounce, sector leader, last hour, results-day drift, shorts, morning move; see `docs/research/`). Intraday trades **only in paper**, on the top 1,000 NSE+BSE stocks, as a one-month test to about 21 Jan 2027. LIVE stays blocked by the gates.
@@ -147,9 +147,9 @@ These are the choices still open; we settle them one at a time and record the an
 
 This is a system design and research plan, not investment advice; backtests do not guarantee future returns, and tax treatment should be confirmed with a chartered accountant.
 
-## 10. The eight Axon agents
+## 10. The nine Axon agents
 
-Axon is run by eight agents, each with one job and clear limits, so that no agent can both invent a strategy and put money behind it, and no agent polices itself. You (Shiva) stay the approver for anything that moves real money or changes risk.
+Axon is run by nine agents (eight in v1, plus Peer review added on 22 Dec 2026), each with one job and clear limits, so that no agent can both invent a strategy and put money behind it, and no agent polices itself. You (Shiva) stay the approver for anything that moves real money or changes risk.
 
 | Agent | Owns (only this agent does it) | Does not do (owned elsewhere) |
 |---|---|---|
@@ -161,6 +161,7 @@ Axon is run by eight agents, each with one job and clear limits, so that no agen
 | Axon Compliance Agent | The rule check on every order (static IP, order-rate limit, Algo ID, family-only accounts, restricted list); private alerts; the regulatory go-live checklist; keeping records for the required period; daily audit of the message log | Money and risk limits (Risk); calculating tax (Analytics); engineering tests (Supervisor) |
 | Axon Analytics Agent | The official books: P&L, positions, costs and tax, reconciled daily with Angel One's contract notes; the daily regime label; the monthly payout figure; benchmark comparison with a Nifty 50 fund; scheduled daily, weekly and monthly reports | Explaining why results changed (Learning); urgent alerts (Supervisor) |
 | Axon Learning Agent | Comparing live results (from Analytics) with backtest expectations (from Research); spotting strategies that stop working; reviews after losing weeks and brake events; improvement proposals; the strategy register, recording each strategy's stage after your decisions | Calculating performance figures (Analytics); testing fixes (Research); changing live rules (nobody does this without Research and you) |
+| Axon Peer Review Agent | The daily peer review after the close: what the strategies bought compared with the whole universe and with random picks; the pattern check across days (earlier days explore, later days must confirm, nothing judged before 20 days); findings for Learning; the optional AI review of its own reports | Placing or changing orders, settings or strategy stages; deciding what a finding means for trading (Learning, Research and you); any LIVE action. Its output is advice only |
 | You (Shiva) | Approving a strategy for live trading or retirement; adding or removing capital; changing any risk limit; withdrawing the monthly payout | Day-to-day running, which the agents handle |
 
 **Who owns what: one owner per job**
@@ -185,7 +186,8 @@ Axon is run by eight agents, each with one job and clear limits, so that no agen
 | Monthly payout figure | Analytics | Books | You |
 | Tax calculation | Analytics | Books | Compliance (records), you |
 | Record keeping and audit | Compliance | Message log | You |
-| Drift detection and reviews | Learning | Analytics, Research | Research, you |
+| Drift detection and reviews | Learning | Analytics, Research, Peer review (findings) | Research, you |
+| Daily peer review and pattern check across days | Peer review | Analytics (books), Data (saved feed bars) | Learning, you |
 | Strategy register (stages) | Learning | Your decisions | Trading, Supervisor |
 | Urgent alerts | Supervisor | Any agent | You |
 | Scheduled reports | Analytics | Books | You |
@@ -203,12 +205,12 @@ Every order follows the bottom row left to right: Trading proposes, Risk and Com
 | 8:55 AM | Supervisor wakes the agents → Data checks overnight data and posts "data ready" or "data bad" → Analytics posts today's regime → Trading loads the approved strategies |
 | Every order | Trading proposes an order → Risk approves, reduces or blocks → Compliance approves or blocks → only then Trading sends it to Angel One → the fill goes to Analytics |
 | Any alarm | Any agent posts an alarm → Risk halts new trades first, questions later → Supervisor alerts you |
-| After close | Analytics updates ledgers and reports → Compliance audits the day's log → Learning compares results with expectations |
+| After close | Analytics updates ledgers and reports → Peer review writes the day's review and the pattern check, and sends findings to Learning → Compliance audits the day's log → Learning compares results with expectations |
 | New idea | Learning or you suggest an idea → Research tests it → evidence report to you → your approval → Trading runs it on paper, then live |
 
 **Rules every agent follows**
 
-- One source of truth: all eight read and write the same Axon database and message board.
+- One source of truth: all nine read and write the same Axon database and message board.
 - Separate permissions: only the Trading Agent holds the broker login, and it cannot use it without Risk and Compliance approval on each order.
 - Two independent checks: Risk (money) and Compliance (rules) are separate agents, so one failing does not silence the other.
 - Human gate: moving a strategy to live, adding capital or changing a risk limit needs your approval.
