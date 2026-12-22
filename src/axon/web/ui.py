@@ -180,7 +180,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
   display:flex; justify-content:space-between; align-items:center; gap:var(--stack); flex-wrap:wrap;
   font:500 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-banner.alarm {{ background:rgba(255,107,107,.12); border-color:var(--loss); color:var(--loss); font-weight:600; }}
-.ax-row {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-sm); }}
+.ax-row {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-sm); flex-wrap:wrap; }}
 .ax-stack {{ display:grid; gap:var(--gutter); }}
 .ax-grid {{ display:grid; gap:var(--gutter); grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));
   align-items:stretch; }}

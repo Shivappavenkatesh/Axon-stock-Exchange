@@ -274,11 +274,11 @@ def write(report: dict, folder: Path) -> Path:
     return md
 
 
-def save_feed_bars(stream, universe, store, now: datetime) -> str:
+def save_feed_bars(stream, universe, store, now: datetime, journal_dir: Optional[Path] = None) -> str:
     """Keep the live feed's 5-minute bars for the day in the intraday history file (only the
     part of the day the feed fully covered). Returns a note on the coverage."""
     if stream is None:
-        return "live feed off today: intraday outcomes use only bars already in the history file"
+        return _save_journal_bars(universe, store, now, journal_dir)
     from axon.stream import coverage
 
     group = hasattr(stream, "for_token")  # FeedGroup: each stock's own connection's coverage
@@ -307,6 +307,30 @@ def save_feed_bars(stream, universe, store, now: datetime) -> str:
     return f"{saved} live-feed bars of {stocks} stocks saved{since}"
 
 
+def _save_journal_bars(universe, store, now: datetime, journal_dir: Optional[Path]) -> str:
+    """No live feed now (e.g. Axon restarted after a crash, after the market): keep the bars the
+    feed saved to disk earlier in the day (axon/feed_journal.py), if any."""
+    off = "live feed off now: intraday outcomes use only bars already in the history file"
+    day = now.astimezone(IST).date()
+    if journal_dir is None or not (Path(journal_dir) / f"{day:%Y-%m-%d}.jsonl").exists():
+        return off
+    from axon.feed_journal import BarJournal
+
+    journal = BarJournal(journal_dir, clock=lambda: now)
+    saved = stocks = 0
+    seen = set()
+    for inst in universe:
+        if inst.symbol in seen:
+            continue
+        seen.add(inst.symbol)
+        bars = [b for b in journal.bars(inst.token, day) if b.start.astimezone(IST).time() < time(15, 30)]
+        if bars:
+            saved += store.save(inst.symbol, bars)
+            stocks += 1
+    return (f"live feed off now; {saved} bars of {stocks} stocks restored from the feed's saved file "
+            f"(covers only the part of the day the feed was up)")
+
+
 def run_for_day(axon, now: datetime) -> List[Path]:
     """Scheduler hook (15:35): save the day's bars, then one peer review per active book."""
     from axon.intraday_history import IntradayStore, default_path
@@ -317,7 +341,8 @@ def run_for_day(axon, now: datetime) -> List[Path]:
     note = ""
     try:
         note = save_feed_bars(getattr(axon, "_stream", None),
-                              axon.engine.intraday_universe + axon.engine.universe, store, now)
+                              axon.engine.intraday_universe + axon.engine.universe, store, now,
+                              journal_dir=getattr(axon.settings, "feed_bars_dir", None))
     except Exception as exc:  # noqa: BLE001 - the review still runs on what is stored
         note = f"live-feed bars not saved: {exc}"
 

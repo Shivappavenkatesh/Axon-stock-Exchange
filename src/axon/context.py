@@ -5,6 +5,7 @@ path is the one that trades (finding 4)."""
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -153,7 +154,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
 
 
 def install_agents(axon: Axon):
-    """The eight agents (axon/agents.py). Risk and Compliance check every order from here on;
+    """The agents (axon/agents.py). Risk and Compliance check every order from here on;
     the Supervisor (axon/scheduler.py) registers the scheduled jobs of the others. Inline until
     `python -m axon run` starts their threads."""
     from axon.agents import AgentHub, Compliance, OrderGate, risk_check_order
@@ -162,15 +163,55 @@ def install_agents(axon: Axon):
     compliance = Compliance(axon.engine)
 
     def halt(p: dict) -> str:
-        book = p.get("book") or "paper"
+        from axon.models import Mode
+
+        books = [p["book"]] if p.get("book") else sorted(
+            {m.book for m in axon.ledger.modes().values() if m is not Mode.OFF}) or ["paper"]
         parts = [Part(p["part"])] if p.get("part") else [Part.SWING, Part.INTRADAY]
         now = hub.clock()
-        for part in parts:
-            axon.ledger.halt_part_for_day(book, part, now.date(), now, f"alarm: {p.get('text', '')}"[:200])
-        return f"new {', '.join(x.value for x in parts)} entries halted for today ({book})"
+        for book in books:
+            for part in parts:
+                axon.ledger.halt_part_for_day(book, part, now.date(), now, f"alarm: {p.get('text', '')}"[:200])
+        return f"new {', '.join(x.value for x in parts)} entries halted for today ({', '.join(books)})"
 
-    hub.register("risk", check_order=lambda p: risk_check_order(axon.engine, p), halt=halt)
-    hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()))
+    def all_clear(p: dict) -> dict:
+        """Risk's all-clear before an alarm halt is lifted: every agent running and none stuck, no
+        alarm in the last ALL_CLEAR_QUIET minutes, and the kill switch (yours alone) is not touched."""
+        from datetime import timedelta
+
+        from axon.agents import ALL_CLEAR_QUIET, DOWN_AFTER
+
+        now = hub.clock()
+        problems = []
+        if hub.threaded:
+            for a in hub.agents.values():
+                if a.name != "supervisor" and not a.alive():
+                    problems.append(f"{a.title} agent is not running")
+                elif a.state == "working" and a.since and (now - a.since).total_seconds() > 900:
+                    problems.append(f"{a.title} agent stuck on {a.task}")
+            beat = axon.ledger.last_beat("agent:supervisor")
+            if beat is not None and (now - beat).total_seconds() > DOWN_AFTER:
+                problems.append("the Supervisor has not checked in")
+        recent = axon.ledger.messages(since=now - timedelta(minutes=ALL_CLEAR_QUIET), kinds=["alarm"], limit=5)
+        if recent:
+            problems.append(f"an alarm {ALL_CLEAR_QUIET} min ago or less: {recent[0]['subject'][:100]}")
+        return {"ok": not problems, "problems": problems}
+
+    def lift(p: dict) -> str:
+        n = axon.ledger.lift_alarm_halts(hub.clock().date())
+        return f"{n} alarm halt(s) lifted for today"
+
+    hub.register("risk", check_order=lambda p: risk_check_order(axon.engine, p), halt=halt,
+                 all_clear=all_clear, lift=lift)
+    log_file = Path(os.getenv("AXON_LOG_DIR", "logs")) / "axon-run.log"
+    hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()),
+                 keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file))
+    try:  # Learning's strategy register, seeded once from the decisions made before it existed
+        from axon.learning_review import seed
+
+        seed(axon.ledger, hub.clock())
+    except Exception as exc:  # noqa: BLE001 - never stops a start
+        log.warning("strategy register not seeded: %s", exc)
     axon.engine.gate = OrderGate(hub)
     axon.agents = hub
     return hub

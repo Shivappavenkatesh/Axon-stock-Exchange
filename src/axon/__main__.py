@@ -12,6 +12,11 @@
   python -m axon vwap-backtest [--start D] [--end D]  the live intraday strategy on 5-minute history
   python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
   python -m axon peer-review [--day D]   what each book bought vs what it passed over, and why
+  python -m axon peer-review --across-days   the pattern check over every daily review so far
+  python -m axon release-gate            run the tests on the code now on disk (LIVE needs a pass)
+  python -m axon strategy [NAME STAGE [--part P] [--note T]]   the strategy register; a stage only you set
+  python -m axon outside-data [--day D]  NSE FII/DII figures and the day's filings for our stocks
+  python -m axon expectations            each paper strategy's recent backtest (Research, weekly)
   python -m axon build-universe [--top N] intraday's stock list: top N of NSE + BSE by traded value
   python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
@@ -96,6 +101,17 @@ def main(argv=None) -> int:
     sp.add_argument("--since", default="")
     sp = sub.add_parser("peer-review", help="what each book bought vs what it passed over, and why (one day)")
     sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
+    sp.add_argument("--across-days", action="store_true",
+                    help="the pattern check over every daily review so far (advisory only)")
+    sub.add_parser("release-gate", help="run the test suite on the code now on disk; LIVE orders need a pass")
+    sp = sub.add_parser("strategy", help="the strategy register; NAME STAGE records your decision")
+    sp.add_argument("name", nargs="?", default="")
+    sp.add_argument("stage", nargs="?", default="")
+    sp.add_argument("--part", default="", help="core, swing or intraday (a new strategy only)")
+    sp.add_argument("--note", default="")
+    sp = sub.add_parser("outside-data", help="NSE FII/DII figures and the day's filings for our stocks")
+    sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
+    sub.add_parser("expectations", help="each paper strategy's recent backtest (Research's weekly job)")
     sp = sub.add_parser("build-universe", help="intraday's stock list: top N of NSE + BSE by traded value")
     sp.add_argument("--top", type=int, default=0, help="default AXON_INTRADAY_UNIVERSE_TOP (1000)")
     sp.add_argument("--days", type=int, default=20)
@@ -204,6 +220,63 @@ def main(argv=None) -> int:
             return 1
         print(render(report(axon.engine.lab.ledger, _date.fromisoformat(args.since) if args.since else None)))
         return 0
+    if args.cmd == "release-gate":
+        from axon import release_gate as rg
+
+        print("running the test suite (about 5 minutes)...", flush=True)
+        res = rg.run_gate(axon.ledger, now)
+        print(f"code {res['fingerprint']}: {'PASSED' if res['passed'] else 'FAILED'} - {res['detail']}")
+        print(rg.status(axon.ledger, res["fingerprint"]))
+        return 0 if res["passed"] else 1
+    if args.cmd == "strategy":
+        from axon.learning_review import render_register, set_stage
+
+        if args.name or args.stage:
+            if not (args.name and args.stage):
+                print("Give both NAME and STAGE, e.g.: python -m axon strategy \"swing trend\" live-eligible "
+                      "--note \"passed 60 trades\"")
+                return 1
+            try:
+                row = set_stage(axon.ledger, args.name, args.stage, now, args.note, args.part)
+            except ValueError as exc:
+                print(exc)
+                return 1
+            print(f"recorded: {row['name']} ({row['part']}) is now {row['stage']}")
+        print(render_register(axon.ledger))
+        return 0
+    if args.cmd == "outside-data":
+        from datetime import date as _date
+        from pathlib import Path as _Path
+
+        from axon.nse_feeds import collect
+
+        day = _date.fromisoformat(args.day) if args.day else now.date()
+        symbols = {i.symbol for i in axon.engine.intraday_universe + axon.engine.universe}
+        out = collect(day, symbols, _Path(axon.settings.db_path).parent)
+        for k, v in out.items():
+            print(f"{k}: {v}")
+        return 0
+    if args.cmd == "expectations":
+        from axon.expectations import refresh
+        from axon.models import Mode as _Mode
+
+        parts = [p.value for p, m in axon.ledger.modes().items() if m is not _Mode.OFF]
+        out = refresh(axon.settings.reports_dir / "expectations.json", axon.settings, now.date(),
+                      axon.engine.intraday_universe, parts)
+        for k, v in out.items():
+            print(f"{k}: {v}")
+        return 0
+    if args.cmd == "peer-review" and args.across_days:
+        from axon.peer_aggregate import render as render_agg
+        from axon.peer_aggregate import run as run_agg
+
+        aggs = run_agg(axon.settings.reports_dir, ["paper", "live"])
+        for agg in aggs:
+            print(render_agg(agg).encode("ascii", "replace").decode())
+            print(f"saved {agg['path']}")
+        if not aggs:
+            print("No daily peer reviews yet (reports/peer_review_<day>_<book>.json).")
+        return 0
     if args.cmd == "peer-review":
         from datetime import date as _date
 
@@ -213,6 +286,14 @@ def main(argv=None) -> int:
 
         day = _date.fromisoformat(args.day) if args.day else now.date()
         store = IntradayStore(default_path())
+        from datetime import datetime as _dt
+        from datetime import time as _time
+
+        from axon.clock import IST as _IST
+        from axon.peer_review import _save_journal_bars
+
+        print(_save_journal_bars(axon.engine.intraday_universe + axon.engine.universe, store,
+                                 _dt.combine(day, _time(15, 35), _IST), axon.settings.feed_bars_dir))
         done = 0
         for book in ("paper", "live"):
             if not axon.ledger.decisions(book, day):

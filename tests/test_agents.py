@@ -1,4 +1,4 @@
-"""The eight agents (axon/agents.py): every order checked by Risk and Compliance, every job on
+"""The agents (axon/agents.py): every order checked by Risk and Compliance, every job on
 the message board, separate threads, health checks, the Compliance audit and the Agents page."""
 
 from __future__ import annotations
@@ -85,6 +85,18 @@ def test_the_compliance_audit_finds_an_order_that_skipped_the_checks(system):
     assert len(audit["findings"]) == 1 and "BBB-EQ" in audit["findings"][0] and "no proposal" in audit["findings"][0]
 
 
+def test_the_audit_skips_orders_placed_before_the_agents_started(system):
+    # the day the agents were installed: the morning's orders came from a program without agents
+    system.ledger.record_order(ts=at(9, 56), book="paper", part=Part.SWING, symbol="OLD-EQ", side="BUY", quantity=5,
+                               order_type="MARKET", reference_price=50.0, status="FILLED", fill_price=50.0,
+                               filled_quantity=5)
+    system.ledger.post_message(at(10, 0), "supervisor", "info", "agents started", {})
+    _buy(system)
+    system.agents.clock = lambda: at(15, 35)
+    audit = system.agents.ask("supervisor", "compliance", "audit", {})
+    assert audit["orders"] == 1 and audit["before_agents"] == 1 and audit["findings"] == []
+
+
 def test_a_halt_alarm_makes_risk_stop_new_entries_for_the_day(system):
     system.agents.clock = lambda: at(10, 0)
     system.agents.alarm("data", "prices look wrong", "halt", part=Part.INTRADAY, book="paper")
@@ -140,9 +152,10 @@ def test_the_supervisor_hands_the_close_to_each_agent_in_order(system):
     sched.post_close(at(15, 35))
     tasks = [(m["recipient"], m["subject"]) for m in reversed(system.ledger.messages(kinds=["task"]))]
     assert tasks == [("analytics", "benchmark"), ("analytics", "daily_report"), ("data", "bar_audit"),
-                     ("learning", "peer_review"), ("data", "rebuild_universe"), ("research", "verdicts"),
-                     ("compliance", "audit"), ("data", "stop_feed"), ("trading", "logout"),
-                     ("analytics", "month_end")]
+                     ("peer_review", "daily"), ("peer_review", "aggregate"), ("data", "rebuild_universe"),
+                     ("research", "verdicts"), ("data", "outside_data"),
+                     ("compliance", "audit"), ("compliance", "keep_records"), ("analytics", "reconcile"),
+                     ("data", "stop_feed"), ("trading", "logout"), ("analytics", "month_end")]
 
 
 def test_a_trading_cycle_goes_through_the_trading_agent(system):

@@ -54,6 +54,17 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS ix_messages_ts ON messages(ts);
 CREATE INDEX IF NOT EXISTS ix_messages_ref ON messages(ref);
+CREATE TABLE IF NOT EXISTS release_gate (
+    fingerprint TEXT NOT NULL, ts TEXT NOT NULL, passed INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS strategies (
+    name TEXT PRIMARY KEY, part TEXT NOT NULL, stage TEXT NOT NULL, since TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS strategy_stages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, name TEXT NOT NULL, stage TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS books (
     book TEXT PRIMARY KEY, cash REAL NOT NULL DEFAULT 0, units REAL NOT NULL DEFAULT 0,
     peak_nav_per_unit REAL NOT NULL DEFAULT 0, brake_level REAL NOT NULL DEFAULT 0,
@@ -587,7 +598,53 @@ class Ledger:
                 "INSERT OR IGNORE INTO day_halts(book, part, day, ts, reason) VALUES (?,?,?,?,?)",
                 (book, part.value, day.isoformat(), _iso(ts), reason),
             )
+            if cur.rowcount == 0 and not str(reason).startswith("alarm:"):
+                # A rule halt (loss stop, profit lock, brake) after an alarm halt takes its place,
+                # so /clear, which lifts only alarm halts, cannot lift the rule's halt.
+                conn.execute("UPDATE day_halts SET reason=?, ts=? WHERE book=? AND part=? AND day=? "
+                             "AND reason LIKE 'alarm:%'", (reason, _iso(ts), book, part.value, day.isoformat()))
             return cur.rowcount > 0
+
+    def lift_alarm_halts(self, day: date) -> int:
+        """Remove today's halts that an alarm caused (Risk's all-clear plus the owner's confirmation).
+        Halts from the daily loss stop, the profit lock or brakes are never lifted here."""
+        with self.tx() as conn:
+            return conn.execute("DELETE FROM day_halts WHERE day=? AND reason LIKE 'alarm:%'",
+                                (day.isoformat(),)).rowcount
+
+    # ------------------------------------------------------------------ release gate (Supervisor)
+    def record_gate(self, fingerprint: str, ts: datetime, passed: bool, detail: str = "") -> None:
+        with self.tx() as conn:
+            conn.execute("INSERT INTO release_gate(fingerprint, ts, passed, detail) VALUES (?,?,?,?)",
+                         (fingerprint, _iso(ts), int(passed), detail[:2000]))
+
+    def gate_runs(self, fingerprint: Optional[str] = None, limit: int = 20) -> List[dict]:
+        sql, args = "SELECT * FROM release_gate", ()
+        if fingerprint:
+            sql, args = sql + " WHERE fingerprint=?", (fingerprint,)
+        return [dict(r) for r in self._q(sql + " ORDER BY rowid DESC LIMIT ?", args + (limit,))]
+
+    def gate_passed(self, fingerprint: str) -> bool:
+        runs = self.gate_runs(fingerprint, limit=1)
+        return bool(runs and runs[0]["passed"])
+
+    # ------------------------------------------------------------------ strategy register (Learning)
+    def set_strategy(self, name: str, part: str, stage: str, ts: datetime, note: str = "", by: str = "") -> None:
+        with self.tx() as conn:
+            conn.execute("INSERT INTO strategies(name, part, stage, since, note) VALUES (?,?,?,?,?) "
+                         "ON CONFLICT(name) DO UPDATE SET part=excluded.part, stage=excluded.stage, "
+                         "since=excluded.since, note=excluded.note", (name, part, stage, _iso(ts), note))
+            conn.execute("INSERT INTO strategy_stages(ts, name, stage, note, by) VALUES (?,?,?,?,?)",
+                         (_iso(ts), name, stage, note, by))
+
+    def strategies(self) -> List[dict]:
+        return [dict(r) for r in self._q("SELECT * FROM strategies ORDER BY part, name")]
+
+    def strategy_history(self, name: Optional[str] = None) -> List[dict]:
+        sql, args = "SELECT * FROM strategy_stages", ()
+        if name:
+            sql, args = sql + " WHERE name=?", (name,)
+        return [dict(r) for r in self._q(sql + " ORDER BY id", args)]
 
     def is_halted(self, book: str, part: Part, day: date) -> bool:
         return bool(self._q("SELECT 1 FROM day_halts WHERE book=? AND part=? AND day=?",

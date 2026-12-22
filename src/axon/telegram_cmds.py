@@ -3,6 +3,9 @@
   /kill     kill switch ON at once: no new entries in any part, the core skips its
             decision; stops and exits on open positions keep running
   /resume   asks you to reply RESUME within 5 minutes, then turns the kill switch OFF
+  /clear    lifts today's alarm halts: Risk checks first (all agents running, no alarm in the
+            last 10 minutes), then you reply CLEAR within 5 minutes. Halts from the daily loss
+            stop, the profit lock and the brakes are not lifted.
   /status   modes, book values, brakes, kill switch and open positions
   /pnl      profit and loss, best and worst holdings, Axon against the Nifty 50
   /help     this list
@@ -24,6 +27,7 @@ log = logging.getLogger(__name__)
 
 RESUME_WINDOW = timedelta(minutes=5)
 HELP = ("Axon commands:\n/kill - stop all new entries now\n/resume - turn the kill switch off (asks to confirm)\n"
+        "/clear - lift today's alarm halts after Risk's all-clear (asks to confirm)\n"
         "/status - modes, money, brakes, positions\n/pnl - profit and loss, best and worst holdings, vs Nifty\n"
         "/help - this list")
 
@@ -118,6 +122,28 @@ class TelegramCommands:
             a.ledger.beat("telegram_resume_pending", datetime.min.replace(tzinfo=now.tzinfo))
             self.reply("Kill switch OFF. Axon trades again from the next cycle.", now)
             return "resume"
+        if word == "/clear":
+            hub = getattr(a, "agents", None)
+            if hub is None:
+                self.reply("The agents are not running.", now)
+                return "clear-noop"
+            verdict = hub.ask("supervisor", "risk", "all_clear", {}, timeout=30)
+            if not verdict["ok"]:
+                self.reply("Risk does not give the all-clear yet: " + "; ".join(verdict["problems"]), now)
+                return "clear-refused"
+            a.ledger.beat("telegram_clear_pending", sent_at)
+            self.reply("Risk gives the all-clear. Reply CLEAR within 5 minutes to lift today's alarm halts.", now)
+            return "clear-asked"
+        if text.strip().upper() == "CLEAR":
+            since = a.ledger.last_beat("telegram_clear_pending")
+            if since is None or since.year < 2000 or not (timedelta(0) <= sent_at - since <= RESUME_WINDOW):
+                self.reply("No /clear waiting (or it expired). Send /clear first.", now)
+                return "clear-expired"
+            a.ledger.beat("telegram_clear_pending", datetime.min.replace(tzinfo=now.tzinfo))
+            done = a.agents.ask("supervisor", "risk", "lift", {}, timeout=30)
+            a.agents.post("risk", "info", f"{done} (all-clear, confirmed by you)")
+            self.reply(f"{done}. New entries allowed again from the next cycle.", now)
+            return "clear"
         if word == "/status":
             self.reply(self.status_text(), now)
             return "status"

@@ -631,7 +631,7 @@ def me_screen() -> None:
     _tabs("me")
 
 
-# ---------------------------------------------------------------------- 12 The eight agents
+# ---------------------------------------------------------------------- 12 The agents
 def _agent_card(c: dict) -> str:
     rows = "".join(f'<div class="ax-check"><span class="i" style="color:{c["accent"]}">·</span>'
                    f'<span>{ui.esc(k)}</span><span class="r">{ui.esc(v)}</span></div>' for k, v in c["counts"])
@@ -640,7 +640,7 @@ def _agent_card(c: dict) -> str:
     body = (f'<div class="ax-note">{ui.esc(c["job"])}</div>'
             f'<div class="ax-body" style="margin:6px 0"><b>{ui.esc(c["line"])}</b></div>{rows}'
             f'<div class="ax-note">last heard {ui.esc(c["heard"])}</div>{err}')
-    return ui.card(f'{c["title"]} agent', body, right=ui.chip(c["state"], c["colour"]),
+    return ui.card(c["title"], body, right=ui.chip(c["state"], c["colour"]),
                    style=f'border-top:3px solid {c["accent"]}')
 
 
@@ -648,6 +648,12 @@ def _agent_card(c: dict) -> str:
 def _agents_live() -> None:
     ledger, settings, cal, now, book = _ctx()
     who = st.session_state.get("agent_filter", "All")
+    if not hasattr(ledger, "messages"):
+        # Streamlit reloads the page code on a code update but keeps the database object it opened
+        # at start; the old one cannot read the message board until the monitor restarts.
+        _html(ui.banner("This monitor started before the agents were installed. The Agents page works "
+                        "after the monitor restarts (it does at the next 08:30 start)."))
+        return
     v = views.agents(ledger, now, who)
     if not v["running"]:
         _html(ui.banner("Axon is not running right now: the cards show each agent's last state. "
@@ -671,11 +677,23 @@ def _agents_live() -> None:
                   note="Newest first. An order reaches the broker only after both approve."))
     _html(ui.card(f"Message board · {v['messages_today']} messages today", ui.feed(v["board"], wide_time=True),
                   note="Every job, result, order proposal, verdict and alarm, newest first."))
+    if v["register"]:
+        rows = "".join(f'<tr><td>{ui.esc(r["name"])}</td><td>{ui.esc(r["part"])}</td><td>{ui.esc(r["stage"])}</td>'
+                       f'<td class="ax-mono">{ui.esc(r["since"][:10])}</td><td class="ax-note">{ui.esc(r["note"][:140])}</td></tr>'
+                       for r in v["register"])
+        table = ('<div style="overflow-x:auto"><table class="ax-table"><tr><th>Strategy</th><th>Part</th><th>Stage</th>'
+                 f'<th>Since</th><th>Note</th></tr>{rows}</table></div>')
+        _html(ui.card("Strategy register (Learning)", table,
+                      note="A stage changes only on your decision: python -m axon strategy NAME STAGE --note ..."))
+    _html(ui.card("Release gate (Supervisor)", f'<div class="ax-body">{ui.esc(v["gate"])}</div>',
+                  note="The tests run after the close whenever the code changes. LIVE orders need a passing "
+                       "run of the running code; paper is not affected."))
 
 
 def agents_screen() -> None:
-    _html(ui.header("Agents", "Eight agents, one job each. Who is doing what, right now.", []))
-    st.segmented_control("Board", ["All", "Supervisor", "Data", "Research", "Trading", "Risk", "Compliance",
-                                   "Analytics", "Learning"], default="All", key="agent_filter",
+    from axon.agents import AGENTS
+
+    _html(ui.header("Agents", f"{len(AGENTS)} agents, one job each. Who is doing what, right now.", []))
+    st.segmented_control("Board", ["All"] + [t for _, t, _ in AGENTS], default="All", key="agent_filter",
                          label_visibility="collapsed")
     _agents_live()
