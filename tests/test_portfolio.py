@@ -152,7 +152,7 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
                            ("wrap_screen", "Evening wrap"), ("replay_screen", "Receipt"),
                            ("modes_screen", "Going live"), ("alerts_screen", "Alerts"),
                            ("income_screen", "The rule"), ("me_screen", "Rules in force"),
-                           ("agents_screen", "Eight agents")]:
+                           ("agents_screen", "agents, one job each")]:
         app = AppTest.from_function(_render_screen, args=(screen,), default_timeout=60)
         app.run()
         assert not app.exception, (screen, app.exception)

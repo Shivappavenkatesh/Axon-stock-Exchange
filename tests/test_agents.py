@@ -1,4 +1,4 @@
-"""The eight agents (axon/agents.py): every order checked by Risk and Compliance, every job on
+"""The agents (axon/agents.py): every order checked by Risk and Compliance, every job on
 the message board, separate threads, health checks, the Compliance audit and the Agents page."""
 
 from __future__ import annotations
@@ -152,7 +152,8 @@ def test_the_supervisor_hands_the_close_to_each_agent_in_order(system):
     sched.post_close(at(15, 35))
     tasks = [(m["recipient"], m["subject"]) for m in reversed(system.ledger.messages(kinds=["task"]))]
     assert tasks == [("analytics", "benchmark"), ("analytics", "daily_report"), ("data", "bar_audit"),
-                     ("learning", "peer_review"), ("data", "rebuild_universe"), ("research", "verdicts"),
+                     ("peer_review", "daily"), ("peer_review", "aggregate"), ("data", "rebuild_universe"),
+                     ("research", "verdicts"),
                      ("compliance", "audit"), ("data", "stop_feed"), ("trading", "logout"),
                      ("analytics", "month_end")]
 

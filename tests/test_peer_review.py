@@ -98,5 +98,22 @@ def test_the_close_writes_a_peer_review_from_a_real_cycle(system, monkeypatch, t
     paths = peer_review.run_for_day(system, at(15, 35))
     assert len(paths) == 1 and paths[0].exists()
     text = paths[0].read_text(encoding="utf-8")
-    assert "AAA-EQ" in text and "filled" in text and "live feed off today" in text
+    assert "AAA-EQ" in text and "filled" in text and "live feed off now" in text
     assert paths[0].with_suffix(".json").exists()
+
+
+def test_with_the_feed_off_the_bars_saved_to_disk_earlier_are_used(tmp_path):
+    # 22 Dec 2026: power lost at 14:57, Axon restarted at 15:54 with no live feed
+    from axon.feed_journal import BarJournal
+    from axon.intraday_history import IntradayStore
+    from axon.models import Instrument
+    from axon.peer_review import save_feed_bars
+
+    inst = Instrument("AAA-EQ", "101", "NSE")
+    morning = bars(MONDAY, [100.0 + i for i in range(12)])          # 09:15 to 10:15
+    BarJournal(tmp_path / "feed").add(inst.token, morning, morning[0].start, morning[-1].start + timedelta(minutes=5))
+    store = IntradayStore(tmp_path / "intraday.sqlite3")
+    note = save_feed_bars(None, [inst, inst], store, at(15, 55), journal_dir=tmp_path / "feed")
+    assert "12 bars of 1 stocks restored" in note
+    assert len(store.days("AAA-EQ", MONDAY.date(), MONDAY.date())[MONDAY.date()]) == 12
+    assert "live feed off now" in save_feed_bars(None, [inst], store, at(15, 55), journal_dir=tmp_path / "none")

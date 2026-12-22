@@ -54,7 +54,9 @@ AGENTS = [
     ("risk", "Risk", "Money check on every order: kill switch, brakes, day halts, size and cash"),
     ("compliance", "Compliance", "Rule check on every order; daily audit of the message log"),
     ("analytics", "Analytics", "Morning brief, regime label, daily report, benchmark, month-end income"),
-    ("learning", "Learning", "Peer review after the close; nightly learner results"),
+    ("learning", "Learning", "Nightly learner results; receives Research verdicts and Peer review findings"),
+    ("peer_review", "Peer review", "After the close: what Axon bought vs what it passed over, and a pattern "
+                                   "check across days (advisory only)"),
 ]
 NAMES = [a[0] for a in AGENTS]
 TITLES = {a[0]: a[1] for a in AGENTS}

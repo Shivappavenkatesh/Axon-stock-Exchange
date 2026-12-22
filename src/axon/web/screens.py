@@ -631,7 +631,7 @@ def me_screen() -> None:
     _tabs("me")
 
 
-# ---------------------------------------------------------------------- 12 The eight agents
+# ---------------------------------------------------------------------- 12 The agents
 def _agent_card(c: dict) -> str:
     rows = "".join(f'<div class="ax-check"><span class="i" style="color:{c["accent"]}">·</span>'
                    f'<span>{ui.esc(k)}</span><span class="r">{ui.esc(v)}</span></div>' for k, v in c["counts"])
@@ -680,8 +680,9 @@ def _agents_live() -> None:
 
 
 def agents_screen() -> None:
-    _html(ui.header("Agents", "Eight agents, one job each. Who is doing what, right now.", []))
-    st.segmented_control("Board", ["All", "Supervisor", "Data", "Research", "Trading", "Risk", "Compliance",
-                                   "Analytics", "Learning"], default="All", key="agent_filter",
+    from axon.agents import AGENTS
+
+    _html(ui.header("Agents", f"{len(AGENTS)} agents, one job each. Who is doing what, right now.", []))
+    st.segmented_control("Board", ["All"] + [t for _, t, _ in AGENTS], default="All", key="agent_filter",
                          label_visibility="collapsed")
     _agents_live()

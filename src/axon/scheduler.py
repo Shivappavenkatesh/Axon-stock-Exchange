@@ -82,7 +82,8 @@ class Scheduler:
                      daily_report=lambda p: self._daily_report(when(p)),
                      month_end=lambda p: self._month_end(when(p)))
         hub.register("research", verdicts=lambda p: self._verdicts(when(p)))
-        hub.register("learning", peer_review=lambda p: self.peer_review(when(p)))
+        hub.register("peer_review", daily=lambda p: self.peer_review(when(p)),
+                     aggregate=lambda p: self._peer_aggregate(when(p)))
 
     def _ask(self, agent: str, task: str, now: datetime, timeout: float = 600.0, **payload):
         """Hand `task` to `agent` (the Supervisor waits for it, as it always waited for the job)."""
@@ -343,13 +344,15 @@ class Scheduler:
             log.warning("Nifty close not recorded: %s", exc)
 
     def post_close(self, now: datetime) -> None:
-        """15:35, in this order: Analytics (benchmark, daily report), Data (bar audit), Learning
-        (peer review, while the feed is still up), Data (tomorrow's stock list), Research (pass
+        """15:35, in this order: Analytics (benchmark, daily report), Data (bar audit), Peer review
+        (the day's review while the feed is still up, then the check across days), Data (tomorrow's
+        stock list), Research (pass
         tests), Compliance (audit of the day's orders), Data (feed off), Trading (broker logout),
         Analytics (month-end income). One failing job never holds up the rest."""
         a = self.axon
         steps = [("analytics", "benchmark"), ("analytics", "daily_report"), ("data", "bar_audit"),
-                 ("learning", "peer_review"), ("data", "rebuild_universe"), ("research", "verdicts")]
+                 ("peer_review", "daily"), ("peer_review", "aggregate"), ("data", "rebuild_universe"),
+                 ("research", "verdicts")]
         for agent, task in steps:
             try:
                 self._ask(agent, task, now)
@@ -408,8 +411,32 @@ class Scheduler:
 
             for path in run_for_day(a, now):
                 a.alerter.send(f"Peer review written: {path.name}", now, key=f"peer:{path.name}")
+                if a.agents is not None:
+                    a.agents.post("peer_review", "review", path.name, {"file": str(path)})
         except Exception as exc:  # noqa: BLE001
             log.warning("peer review failed: %s", exc)
+
+    def _peer_aggregate(self, now: datetime) -> str:
+        """Peer review across all days so far (axon/peer_aggregate.py). Confirmed or consistent
+        patterns go to Learning as advice, each citing the daily reports it rests on; nothing
+        changes a setting, a rule or an order."""
+        from axon.models import Mode
+        from axon.peer_aggregate import findings, run
+
+        a = self.axon
+        books = sorted({m.book for m in a.ledger.modes().values() if m is not Mode.OFF})
+        lines = []
+        for agg in run(a.settings.reports_dir, books):
+            found = findings(agg)
+            judged = sum(not r["verdict"].startswith("inconclusive") for r in agg["results"])
+            line = (f"{agg['book']}: {agg['coverage']['days_with_intraday_outcomes']} days with outcomes, "
+                    f"{len(agg['results'])} comparisons, {judged} judged, {len(found)} for Learning")
+            lines.append(line)
+            if a.agents is not None:
+                a.agents.post("peer_review", "review", f"across days: {line}", {"file": agg["path"]})
+                for f in found:
+                    a.agents.post("peer_review", "finding", f"{f['name']}: {f['verdict']}", f, recipient="learning")
+        return "; ".join(lines) or "no daily reports yet"
 
     def bar_audit(self, now: datetime) -> None:
         """Measure the live feed's bars against Angel One's own candles (a few stocks, after the

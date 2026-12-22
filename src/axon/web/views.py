@@ -519,9 +519,10 @@ def income(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict
             "payouts": [dict(p) for p in payouts]}
 
 
-# ---------------------------------------------------------------------- 12 the eight agents
+# ---------------------------------------------------------------------- 12 the agents
 AGENT_COLOUR = {"supervisor": ui.SWING, "data": ui.CORE, "research": ui.SWING, "trading": ui.PROFIT,
-                "risk": ui.BRAKE, "compliance": ui.BRAKE, "analytics": ui.CORE, "learning": ui.SWING}
+                "risk": ui.BRAKE, "compliance": ui.BRAKE, "analytics": ui.CORE, "learning": ui.SWING,
+                "peer_review": ui.PROFIT}
 DECISION_COLOUR = {"approve": ui.PROFIT, "reduce": ui.BRAKE, "block": ui.LOSS, "no answer": ui.LOSS}
 
 
@@ -573,6 +574,9 @@ def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) 
             counts.append(("orders blocked", str(c.get("v:block", 0) + c.get("v:no answer", 0))))
         if name == "trading":
             counts.append(("orders proposed", str(c.get("order.proposed", 0))))
+        if name == "peer_review":
+            counts.append(("reviews written", str(c.get("review", 0))))
+            counts.append(("findings for Learning", str(c.get("finding", 0))))
         if c.get("alarm"):
             counts.append(("alarms raised", str(c["alarm"])))
         if snap.get("restarts"):
@@ -602,7 +606,8 @@ def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) 
             r["outcome"] = "not sent" if "block" in (r["risk"], r["compliance"]) or "no answer" in (
                 r["risk"], r["compliance"]) else "pending"
     board = []
-    for m in ledger.messages(agent=None if agent == "All" else agent.lower(), limit=limit):
+    for m in ledger.messages(agent=None if agent == "All" else
+                                {t.lower(): n for n, t, _ in AGENTS}.get(agent.lower(), agent.lower()), limit=limit):
         to = f" → {m['recipient']}" if m["recipient"] else ""
         body = m["body"]
         detail = body.get("reason") or body.get("result") or body.get("error") or body.get("label") or ""

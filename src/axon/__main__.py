@@ -12,6 +12,7 @@
   python -m axon vwap-backtest [--start D] [--end D]  the live intraday strategy on 5-minute history
   python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
   python -m axon peer-review [--day D]   what each book bought vs what it passed over, and why
+  python -m axon peer-review --across-days   the pattern check over every daily review so far
   python -m axon build-universe [--top N] intraday's stock list: top N of NSE + BSE by traded value
   python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
@@ -96,6 +97,8 @@ def main(argv=None) -> int:
     sp.add_argument("--since", default="")
     sp = sub.add_parser("peer-review", help="what each book bought vs what it passed over, and why (one day)")
     sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
+    sp.add_argument("--across-days", action="store_true",
+                    help="the pattern check over every daily review so far (advisory only)")
     sp = sub.add_parser("build-universe", help="intraday's stock list: top N of NSE + BSE by traded value")
     sp.add_argument("--top", type=int, default=0, help="default AXON_INTRADAY_UNIVERSE_TOP (1000)")
     sp.add_argument("--days", type=int, default=20)
@@ -204,6 +207,17 @@ def main(argv=None) -> int:
             return 1
         print(render(report(axon.engine.lab.ledger, _date.fromisoformat(args.since) if args.since else None)))
         return 0
+    if args.cmd == "peer-review" and args.across_days:
+        from axon.peer_aggregate import render as render_agg
+        from axon.peer_aggregate import run as run_agg
+
+        aggs = run_agg(axon.settings.reports_dir, ["paper", "live"])
+        for agg in aggs:
+            print(render_agg(agg).encode("ascii", "replace").decode())
+            print(f"saved {agg['path']}")
+        if not aggs:
+            print("No daily peer reviews yet (reports/peer_review_<day>_<book>.json).")
+        return 0
     if args.cmd == "peer-review":
         from datetime import date as _date
 
@@ -213,6 +227,14 @@ def main(argv=None) -> int:
 
         day = _date.fromisoformat(args.day) if args.day else now.date()
         store = IntradayStore(default_path())
+        from datetime import datetime as _dt
+        from datetime import time as _time
+
+        from axon.clock import IST as _IST
+        from axon.peer_review import _save_journal_bars
+
+        print(_save_journal_bars(axon.engine.intraday_universe + axon.engine.universe, store,
+                                 _dt.combine(day, _time(15, 35), _IST), axon.settings.feed_bars_dir))
         done = 0
         for book in ("paper", "live"):
             if not axon.ledger.decisions(book, day):
