@@ -9,6 +9,11 @@
 15:50  stop (the Windows task starts Axon again the next weekday at 08:30)
 Weekends and NSE holidays: one log line, nothing else.
 Every tick (about 20 seconds, any hour): Telegram commands (/kill, /resume, /status).
+
+The scheduler is the Supervisor agent (axon/agents.py): it keeps the clock and the calendar and
+hands each job to the agent that owns it (Data, Trading, Analytics, Research, Compliance,
+Learning), in the same order and at the same times as before. Every job and its result go on the
+message board. Every minute it checks the agents' health and restarts one that died.
 """
 
 from __future__ import annotations
@@ -44,8 +49,144 @@ class Scheduler:
         self.telegram = telegram if telegram is not None else TelegramCommands(axon)
         self.clock = clock
         self.sleep = sleep
+        self.threaded_agents = False  # `python -m axon run` sets True: each agent on its own thread
         self._done: set = set()
         self._last_cycle_slot: Optional[datetime] = None
+        self._last_watch: Optional[datetime] = None
+        self._register_agents()
+
+    # ------------------------------------------------------------------ the agents' jobs
+    def _register_agents(self) -> None:
+        """Give each agent its scheduled jobs (Risk and Compliance get theirs in context.build)."""
+        hub = getattr(self.axon, "agents", None)
+        if hub is None:
+            return
+        a = self.axon
+        mode_of = lambda p: Mode(p["mode"])  # noqa: E731
+        when = lambda p: p.get("now") or self.clock()  # noqa: E731
+        hub.register("data",
+                     refresh_liquidity=lambda p: a.engine.refresh_liquidity(mode_of(p), when(p)),
+                     orb_setups=lambda p: a.orb_planner.refresh(a.angel(), when(p)),
+                     start_feed=lambda p: a.start_stream(),
+                     feed_status=lambda p: self._feed_status(when(p)),
+                     check=lambda p: self._data_check(when(p)),
+                     bar_audit=lambda p: self.bar_audit(when(p)),
+                     rebuild_universe=lambda p: self.rebuild_universe(when(p)),
+                     stop_feed=lambda p: self._stop_feed(when(p)))
+        hub.register("trading", cycle=lambda p: self._cycle_summary(a.engine.run_cycle(when(p))),
+                     logout=lambda p: a.logout())
+        hub.register("analytics",
+                     morning_brief=lambda p: self._brief(when(p)),
+                     regime=lambda p: self._regime(when(p)),
+                     benchmark=lambda p: self.record_benchmark(when(p)),
+                     daily_report=lambda p: self._daily_report(when(p)),
+                     month_end=lambda p: self._month_end(when(p)))
+        hub.register("research", verdicts=lambda p: self._verdicts(when(p)))
+        hub.register("learning", peer_review=lambda p: self.peer_review(when(p)))
+
+    def _ask(self, agent: str, task: str, now: datetime, timeout: float = 600.0, **payload):
+        """Hand `task` to `agent` (the Supervisor waits for it, as it always waited for the job)."""
+        hub = getattr(self.axon, "agents", None)
+        if hub is None:
+            raise RuntimeError("agents not installed")
+        return hub.ask("supervisor", agent, task, {"now": now, **payload}, timeout=timeout)
+
+    @staticmethod
+    def _cycle_summary(result) -> str:
+        parts = getattr(result, "parts", None) or []
+        return "; ".join(f"{p.part}: {p.status}, {len(p.entries)} in, {len(p.exits)} out" for p in parts) or "no parts"
+
+    def _feed_status(self, now: datetime) -> str:
+        a = self.axon
+        stream = getattr(a, "_stream", None)
+        if stream is None:
+            return "feed off"
+        import json
+
+        a.ledger.beat("feed", now, json.dumps(stream.state(now)))  # for the monitor
+        slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
+        if slot.minute % 30 == 0:
+            market = a.market_data()
+            log.info("%s; %s", stream.status(now), market.request_stats())
+        return stream.status(now)
+
+    def _data_check(self, now: datetime) -> str:
+        from axon.agents import data_check
+
+        hub = self.axon.agents
+        r = data_check(self.axon, now)
+        if r["ok"]:
+            hub.post("data", "data.ready", "data ready", r, recipient="trading")
+            return "data ready: " + "; ".join(r["notes"])
+        hub.post("data", "data.bad", "data bad: " + "; ".join(r["problems"]), r, recipient="trading")
+        hub.alarm("data", "data bad: " + "; ".join(r["problems"]), "warn", key=f"databad:{now.date()}")
+        return "data bad: " + "; ".join(r["problems"])
+
+    def _stop_feed(self, now: datetime) -> str:
+        a = self.axon
+        a.stop_stream()
+        if getattr(a, "_stream", None) is not None:
+            a.ledger.beat("feed", now, '{"up": false, "off": true}')
+        return "feed stopped"
+
+    def _brief(self, now: datetime) -> str:
+        text = self.morning_brief(now)
+        self.axon.alerter.send(text, now, key=f"brief:{now.date()}")
+        self.payday_reminder(now)
+        return text.splitlines()[0] if text else ""
+
+    def _regime(self, now: datetime) -> str:
+        """Today's market label for Trading and Risk: the swing market filter on the Nifty 50."""
+        a = self.axon
+        mode = a.ledger.get_mode(Part.SWING)
+        if mode is Mode.OFF:
+            mode = next((m for m in a.ledger.modes().values() if m is not Mode.OFF), Mode.PAPER)
+        label = a.engine.nifty_status(mode, now)
+        a.agents.post("analytics", "regime", label, {"label": label}, recipient="trading")
+        return label
+
+    def _daily_report(self, now: datetime) -> str:
+        a = self.axon
+        path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir, a.settings.monthly_income)
+        a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
+        return path.name
+
+    def _verdicts(self, now: datetime) -> str:
+        from axon.agents import research_verdicts
+
+        lines = research_verdicts(self.axon, now)
+        self.axon.agents.post("research", "verdict", "pass tests", {"lines": lines}, recipient="learning")
+        return "; ".join(lines) or "no part trading"
+
+    def _month_end(self, now: datetime) -> str:
+        a = self.axon
+        nxt = now.date() + timedelta(days=1)
+        while not a.calendar.is_trading_day(nxt):
+            nxt += timedelta(days=1)
+        if nxt.month == now.month:
+            return "not month end"
+        month = now.strftime("%Y-%m")
+        for book in sorted({m.book for m in a.ledger.modes().values() if m is not Mode.OFF}):
+            d = month_end_income(a.ledger, book, month)
+            a.alerter.send(f"Income {month} ({book}): net {d.net_profit:+.2f}, payout {d.payout:.2f} — {d.reason}",
+                           now, key=f"income:{book}:{month}")
+            a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
+                           key=f"review:{book}:{month}")
+        return f"income for {month} sent"
+
+    def _supervise(self, now: datetime) -> None:
+        """The Supervisor's own heartbeat, and the agents' health check once a minute."""
+        hub = getattr(self.axon, "agents", None)
+        if hub is None:
+            return
+        sup = hub.agents["supervisor"]
+        sup.state, sup.task = "working", "schedule"
+        sup.since = sup.since or now
+        sup.beat()
+        if self._last_watch is None or (now - self._last_watch).total_seconds() >= 60:
+            self._last_watch = now
+            for note in hub.watch(now):
+                log.warning(note)
 
     def _once(self, key: str) -> bool:
         if key in self._done:
@@ -56,53 +197,72 @@ class Scheduler:
     def tick(self, now: datetime) -> None:
         a = self.axon
         a.ledger.beat("alive", now)
+        self._supervise(now)
         self.telegram.poll(now)  # /kill and /status work at any hour, and before this tick's cycle
         day = now.date()
         if not a.calendar.has_year(day.year) and self._once(f"nocal:{day}"):
             a.alerter.send(f"NSE holiday list for {day.year} is missing. Add it to the holidays file.", now,
                            key=f"nocal:{day}")
         if not a.calendar.is_trading_day(day):
-            a.engine.run_cycle(now)  # logs the skip once a day
+            self._ask("trading", "cycle", now)  # logs the skip once a day
             return
         t = now.time()
         active = {m for m in a.ledger.modes().values() if m is not Mode.OFF}
         if t >= LIQUIDITY_AT and self._once(f"adtv:{day}"):
             for mode in active:
                 try:
-                    n = a.engine.refresh_liquidity(mode, now)
+                    n = self._ask("data", "refresh_liquidity", now, mode=mode.value)
                     log.info("liquidity refreshed for %d stocks (%s)", n, mode.value)
                 except Exception as exc:  # noqa: BLE001
                     a.alerter.send(f"Liquidity refresh failed ({mode.value}): {exc}", now, key=f"adtv:{day}:{mode}")
         if (t >= LIQUIDITY_AT and a.orb_planner is not None and a.ledger.get_mode(Part.INTRADAY) in (Mode.PAPER, Mode.LIVE)
                 and self._once(f"orb:{day}")):
             try:
-                log.info(a.orb_planner.refresh(a.angel(), now))
+                log.info(self._ask("data", "orb_setups", now))
             except Exception as exc:  # noqa: BLE001 - the strategy uses the setups already stored
                 a.alerter.send(f"Opening-range setups not refreshed ({exc}); using stored history.", now,
                                key=f"orb:{day}")
         if t >= BRIEF_AT and self._once(f"brief:{day}"):
-            a.alerter.send(self.morning_brief(now), now, key=f"brief:{day}")
-            self.payday_reminder(now)
+            try:
+                self._ask("analytics", "morning_brief", now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("morning brief failed: %s", exc)
         if STREAM_AT <= t < MARKET_CLOSE and active & {Mode.PAPER, Mode.LIVE} and self._once(f"stream:{day}"):
             try:
-                if a.start_stream():
+                if self._ask("data", "start_feed", now):
                     log.info("live feed starting")
             except Exception as exc:  # noqa: BLE001 - trading carries on with price-history requests
                 a.alerter.send(f"Live price feed did not start ({exc}); using price-history requests today.", now,
                                key=f"stream:{day}")
+        if STREAM_AT <= t < MARKET_CLOSE and active and self._once(f"datacheck:{day}"):
+            try:
+                self._ask("data", "check", now, timeout=120)  # posts "data ready" or "data bad"
+            except Exception as exc:  # noqa: BLE001
+                log.warning("morning data check failed: %s", exc)
         if MARKET_OPEN <= t < MARKET_CLOSE:
             slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
             if slot != self._last_cycle_slot:
                 self._last_cycle_slot = slot
-                a.engine.run_cycle(now)
-                stream = getattr(a, "_stream", None)
-                if stream is not None:
-                    import json
-
-                    a.ledger.beat("feed", now, json.dumps(stream.state(now)))  # for the monitor
-                if stream is not None and slot.minute % 30 == 0:
-                    market = a.market_data()
-                    log.info("%s; %s", stream.status(now), market.request_stats())
+                hub = a.agents
+                if hub.threaded and hub.busy("trading"):
+                    log.warning("cycle %s skipped: the Trading agent is still on the last one", f"{slot:%H:%M}")
+                    hub.post("supervisor", "info", f"cycle {slot:%H:%M} skipped: Trading still busy")
+                else:
+                    try:
+                        self._ask("trading", "cycle", now)
+                    except Exception as exc:  # noqa: BLE001 - one bad cycle must not stop the day
+                        log.exception("trading cycle failed")
+                        a.alerter.send(f"Trading cycle error: {exc}", now, key=f"cycle:{now:%Y-%m-%d %H}")
+                if getattr(a, "_stream", None) is not None:
+                    try:
+                        self._ask("data", "feed_status", now, timeout=60)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("feed status not saved: %s", exc)
+                if slot.time() >= time(9, 20) and self._once(f"regime:{day}"):
+                    try:
+                        self._ask("analytics", "regime", now, timeout=120)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("regime label not set: %s", exc)
         if t >= POST_CLOSE_AT and self._once(f"close:{day}"):
             self.post_close(now)
 
@@ -183,34 +343,42 @@ class Scheduler:
             log.warning("Nifty close not recorded: %s", exc)
 
     def post_close(self, now: datetime) -> None:
+        """15:35, in this order: Analytics (benchmark, daily report), Data (bar audit), Learning
+        (peer review, while the feed is still up), Data (tomorrow's stock list), Research (pass
+        tests), Compliance (audit of the day's orders), Data (feed off), Trading (broker logout),
+        Analytics (month-end income). One failing job never holds up the rest."""
         a = self.axon
-        self.record_benchmark(now)
-        path = write_daily_report(a.ledger, now.date(), a.settings.reports_dir, a.settings.monthly_income)
-        a.alerter.send(f"Daily report written: {path.name}", now, key=f"report:{now.date()}")
-        self.bar_audit(now)
-        self.peer_review(now)
-        self.rebuild_universe(now)
+        steps = [("analytics", "benchmark"), ("analytics", "daily_report"), ("data", "bar_audit"),
+                 ("learning", "peer_review"), ("data", "rebuild_universe"), ("research", "verdicts")]
+        for agent, task in steps:
+            try:
+                self._ask(agent, task, now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s %s failed: %s", agent, task, exc)
+                if task == "daily_report":
+                    a.alerter.send(f"Daily report failed: {exc}", now, key=f"report:{now.date()}")
         try:
-            a.stop_stream()
-            if getattr(a, "_stream", None) is not None:
-                a.ledger.beat("feed", now, '{"up": false, "off": true}')
+            audit = self._ask("compliance", "audit", now)
+            if audit["findings"]:
+                a.agents.alarm("compliance", f"audit {audit['day']}: {len(audit['findings'])} order(s) without "
+                               f"full approval: " + "; ".join(audit["findings"][:5]), "warn",
+                               key=f"audit:{audit['day']}")
+            a.agents.post("compliance", "audit", f"{audit['orders']} orders checked, "
+                          f"{len(audit['findings'])} findings", audit)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("compliance audit failed: %s", exc)
+        try:
+            self._ask("data", "stop_feed", now)
         except Exception as exc:  # noqa: BLE001
             log.warning("live feed did not stop cleanly: %s", exc)
         try:
-            a.logout()
+            self._ask("trading", "logout", now)
         except Exception as exc:  # noqa: BLE001
             a.alerter.send(f"API logout failed: {exc}", now, key=f"logout:{now.date()}")
-        nxt = now.date() + timedelta(days=1)
-        while not a.calendar.is_trading_day(nxt):
-            nxt += timedelta(days=1)
-        if nxt.month != now.month:
-            month = now.strftime("%Y-%m")
-            for book in sorted({m.book for m in a.ledger.modes().values() if m is not Mode.OFF}):
-                d = month_end_income(a.ledger, book, month)
-                a.alerter.send(f"Income {month} ({book}): net {d.net_profit:+.2f}, payout {d.payout:.2f} — {d.reason}",
-                               now, key=f"income:{book}:{month}")
-                a.alerter.send(monthly_review(a.ledger, book, month, a.settings.monthly_income), now,
-                               key=f"review:{book}:{month}")
+        try:
+            self._ask("analytics", "month_end", now)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("month-end income failed: %s", exc)
 
     def rebuild_universe(self, now: datetime) -> None:
         """Intraday's stock list for tomorrow (axon/universe_builder.py): NSE and BSE daily files up
@@ -268,6 +436,10 @@ class Scheduler:
         log.info("Axon scheduler started")
         keep_awake()  # Windows would otherwise sleep after a few idle minutes and stop trading
         last: Optional[datetime] = None
+        hub = getattr(self.axon, "agents", None)
+        if hub is not None and self.threaded_agents:
+            hub.start()
+            log.info("agents started: %s", ", ".join(hub.agents))
         try:
             while True:
                 now = self.clock()
@@ -293,4 +465,6 @@ class Scheduler:
                     return "done"
                 self.sleep(poll_seconds)
         finally:
+            if hub is not None and hub.threaded:
+                hub.stop()
             allow_sleep()

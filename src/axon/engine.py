@@ -22,7 +22,7 @@ import logging
 import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -149,6 +149,9 @@ class Engine:
         from axon.diskspace import free_gb
 
         self._free_gb = free_gb  # replaceable in tests
+        # the Risk and Compliance agents' check on every order (axon/agents.py OrderGate); set by
+        # context.build. None (an engine built by hand) places orders without the agents.
+        self.gate = None
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -1126,13 +1129,25 @@ class Engine:
         intent = OrderIntent(part, mode, inst, Side.BUY, qty, ref_price, order_type=order_type, limit_price=limit,
                              stop=stop, target=target, reason=reason)
         costs = self._cost_model(book)
+        pid = None
+        if self.gate is not None:  # Trading proposes; Risk and Compliance check before the broker sees it
+            v = self.gate.check(self._proposal(intent, now, add=add_to is not None))
+            pid = v.proposal_id
+            if not v.ok:
+                return f"skip {sym}: {v.reason}"
+            if v.quantity < qty:
+                qty = v.quantity
+                intent = replace(intent, quantity=qty)
         expected = costs.one_side(Side.BUY, intent.product, ref_price, qty, inst.exchange).total
         result = self.broker_for_mode(mode).place(intent, quote)
         order_kw = dict(ts=now, book=book, part=part, symbol=sym, side="BUY", quantity=qty,
                         order_type=intent.order_type, reference_price=ref_price, status=result.status,
                         broker_order_id=result.broker_order_id, fill_price=result.fill_price,
                         filled_quantity=result.filled_quantity, expected_cost=expected, reason=reason,
-                        message=result.message)
+                        message=result.message, proposal_id=pid)
+        if self.gate is not None:
+            self.gate.sent(pid, result.status, {"symbol": sym, "side": "BUY", "quantity": qty,
+                                                "fill_price": result.fill_price, "message": result.message})
         if result.status != "FILLED":
             self.ledger.record_order(**order_kw)
             self.alerter.send(f"BUY {qty} {sym} ({mode.value}) not filled: {result.status} {result.message}", now)
@@ -1166,13 +1181,24 @@ class Engine:
         inst = self._instrument_for(p)
         intent = OrderIntent(p.part, mode, inst, Side.SELL, qty, quote.price, reason=reason, position_id=p.id)
         costs = self._cost_model(mode.book)
+        pid = None
+        if self.gate is not None:  # a sell is never blocked by a money limit; Compliance checks the rules
+            v = self.gate.check(self._proposal(intent, now))
+            pid = v.proposal_id
+            if not v.ok:
+                self.alerter.send(f"SELL {qty} {p.symbol} ({mode.value}) held back: {v.reason}. Position still open.",
+                                  now)
+                return f"exit blocked {p.symbol}: {v.reason}"
         expected = costs.one_side(Side.SELL, intent.product, quote.price, qty, p.exchange).total
         result = self.broker_for_mode(mode).place(intent, quote)
         order_kw = dict(ts=now, book=mode.book, part=p.part, symbol=p.symbol, side="SELL", quantity=qty,
                         order_type=intent.order_type, reference_price=quote.price, status=result.status,
                         broker_order_id=result.broker_order_id, fill_price=result.fill_price,
                         filled_quantity=result.filled_quantity, expected_cost=expected, reason=reason,
-                        position_id=p.id, message=result.message)
+                        position_id=p.id, message=result.message, proposal_id=pid)
+        if self.gate is not None:
+            self.gate.sent(pid, result.status, {"symbol": p.symbol, "side": "SELL", "quantity": qty,
+                                                "fill_price": result.fill_price, "message": result.message})
         if result.status != "FILLED":
             self.ledger.record_order(**order_kw)
             self.alerter.send(f"SELL {qty} {p.symbol} ({mode.value}) not filled: {result.status} "
@@ -1189,6 +1215,14 @@ class Engine:
         msg = f"SELL {qty} {p.symbol} @ {result.fill_price:.2f} ({reason}); P&L {pnl:+.2f}"
         self.alerter.send(msg, now)
         return msg
+
+    @staticmethod
+    def _proposal(intent: OrderIntent, now: datetime, add: bool = False) -> dict:
+        """What the Trading agent posts for Risk and Compliance to check."""
+        return {"ts": now.isoformat(), "book": intent.mode.book, "mode": intent.mode.value,
+                "part": intent.part.value, "symbol": intent.instrument.symbol, "side": intent.side.value,
+                "quantity": intent.quantity, "price": intent.reference_price, "stop": intent.stop,
+                "order_type": intent.order_type, "reason": intent.reason, "add": add}
 
     def _record_tax(self, p: Position, pnl: float, now: datetime, book: str) -> None:
         if p.part is Part.INTRADAY:

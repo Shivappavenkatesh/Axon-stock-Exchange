@@ -176,7 +176,9 @@ def main(argv=None) -> int:
             logging.getLogger("axon").warning("second copy of the scheduler refused")
             return 3
         try:
-            return 0 if Scheduler(axon).run_day() in {"done", "closed"} else 1
+            sched = Scheduler(axon)
+            sched.threaded_agents = True  # each of the eight agents on its own thread (axon/agents.py)
+            return 0 if sched.run_day() in {"done", "closed"} else 1
         finally:
             lock.close()
     if args.cmd == "notify":
@@ -448,6 +450,8 @@ def _learner(axon, args, now) -> int:
     print(text)
     if args.action == "daily" and lines:
         axon.alerter.send(text, now, key=f"learner:{now.date()}")
+    if lines and getattr(axon, "agents", None) is not None:  # the Learning agent's board entry
+        axon.agents.post("learning", "info", "nightly learner", {"steps": lines[-5:], "report": text[:1500]})
     return 0
 
 

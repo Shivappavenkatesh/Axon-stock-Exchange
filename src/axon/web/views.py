@@ -517,3 +517,99 @@ def income(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict
             "savings": savings_line(ledger, settings.monthly_income, month), "grid": grid,
             "trading_days": len(by_day), "up_days": sum(1 for v in by_day.values() if v > 0),
             "payouts": [dict(p) for p in payouts]}
+
+
+# ---------------------------------------------------------------------- 12 the eight agents
+AGENT_COLOUR = {"supervisor": ui.SWING, "data": ui.CORE, "research": ui.SWING, "trading": ui.PROFIT,
+                "risk": ui.BRAKE, "compliance": ui.BRAKE, "analytics": ui.CORE, "learning": ui.SWING}
+DECISION_COLOUR = {"approve": ui.PROFIT, "reduce": ui.BRAKE, "block": ui.LOSS, "no answer": ui.LOSS}
+
+
+def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) -> dict:
+    """The Agents page: each agent's state, today's work, the order approval trail and the board."""
+    from axon.agents import AGENTS, DOWN_AFTER
+
+    day0 = now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    today = ledger.messages(since=day0, limit=20000)
+    alive = ledger.last_beat("alive")
+    running = alive is not None and (now - alive).total_seconds() < 600
+    sent: Dict[str, Dict[str, int]] = {}
+    for m in today:
+        c = sent.setdefault(m["sender"], {})
+        c[m["kind"]] = c.get(m["kind"], 0) + 1
+        if m["kind"].endswith(".verdict"):
+            d = m["body"].get("decision", "")
+            c[f"v:{d}"] = c.get(f"v:{d}", 0) + 1
+    cards = []
+    for name, title, job in AGENTS:
+        beat = ledger.beat_detail(f"agent:{name}")
+        snap: dict = {}
+        if beat:
+            try:
+                snap = json.loads(beat["detail"] or "{}")
+            except ValueError:
+                snap = {}
+        age = (now - beat["ts"]).total_seconds() if beat else None
+        if beat is None:
+            state, colour, line = "not started", ui.MUTED, "starts with Axon's next run"
+        elif not running:
+            state, colour, line = "off", ui.MUTED, f"Axon not running (last heard {beat['ts']:%d %b %H:%M})"
+        elif name != "supervisor" and snap.get("threaded") and age is not None and age > DOWN_AFTER:
+            state, colour, line = "down", ui.LOSS, f"not heard from for {age / 60:.0f} min"
+        elif snap.get("state") == "working":
+            since = (snap.get("since") or "")[11:16]
+            state, colour, line = "working", ui.PROFIT, f"{snap.get('task', '')} since {since}"
+        else:
+            state, colour = "idle", ui.CORE
+            line = f"last job: {snap.get('last_done') or 'none yet'}"
+        c = sent.get(name, {})
+        counts = [("jobs done today", str(c.get("done", 0)))]
+        if c.get("error"):
+            counts.append(("jobs failed today", str(c["error"])))
+        if name in ("risk", "compliance"):
+            counts.append(("orders approved", str(c.get("v:approve", 0))))
+            if name == "risk":
+                counts.append(("orders reduced", str(c.get("v:reduce", 0))))
+            counts.append(("orders blocked", str(c.get("v:block", 0) + c.get("v:no answer", 0))))
+        if name == "trading":
+            counts.append(("orders proposed", str(c.get("order.proposed", 0))))
+        if c.get("alarm"):
+            counts.append(("alarms raised", str(c["alarm"])))
+        if snap.get("restarts"):
+            counts.append(("restarts", str(snap["restarts"])))
+        cards.append({"name": name, "title": title, "job": job, "state": state, "colour": colour, "line": line,
+                      "heard": f"{age:.0f} s ago" if age is not None and age < 120 else
+                               (f"{age / 60:.0f} min ago" if age is not None else "never"),
+                      "counts": counts, "last_error": snap.get("last_error", ""), "accent": AGENT_COLOUR[name]})
+    # the order approval trail: proposal -> Risk -> Compliance -> broker
+    by_ref: Dict[int, dict] = {}
+    for m in reversed(today):
+        if m["kind"] == "order.proposed":
+            by_ref[m["id"]] = {"time": m["ts"][11:16], "order": m["subject"], "part": m["body"].get("part", ""),
+                               "risk": "", "compliance": "", "outcome": "", "why": ""}
+        elif m["ref"] in by_ref:
+            row = by_ref[m["ref"]]
+            if m["kind"] in ("risk.verdict", "compliance.verdict"):
+                who = m["kind"].split(".")[0]
+                row[who] = m["body"].get("decision", "")
+                if row[who] in ("block", "reduce", "no answer"):
+                    row["why"] = m["body"].get("reason", "")
+            elif m["kind"] == "order.sent":
+                row["outcome"] = m["subject"]
+    trail = list(reversed(list(by_ref.values())))[:40]
+    for r in trail:
+        if not r["outcome"]:
+            r["outcome"] = "not sent" if "block" in (r["risk"], r["compliance"]) or "no answer" in (
+                r["risk"], r["compliance"]) else "pending"
+    board = []
+    for m in ledger.messages(agent=None if agent == "All" else agent.lower(), limit=limit):
+        to = f" → {m['recipient']}" if m["recipient"] else ""
+        body = m["body"]
+        detail = body.get("reason") or body.get("result") or body.get("error") or body.get("label") or ""
+        board.append({"time": f"{m['ts'][8:10]}/{m['ts'][5:7]} {m['ts'][11:19]}",
+                      "title": f"{m['sender']}{to} · {m['kind']} · {m['subject']}"[:140],
+                      "sub": str(detail)[:200],
+                      "colour": ui.LOSS if m["kind"] in ("alarm", "error", "data.bad") else
+                                AGENT_COLOUR.get(m["sender"], ui.MUTED)})
+    return {"cards": cards, "trail": trail, "board": board, "running": running,
+            "messages_today": len(today)}

@@ -61,6 +61,7 @@ _sidebar()
 page = st.navigation({
     "Today": [
         st.Page(screens.mission_control, title="Mission control", icon=":material/monitor_heart:", default=True),
+        st.Page(screens.agents_screen, title="Agents", icon=":material/groups:", url_path="agents"),
         st.Page(screens.brief_screen, title="Morning brief", icon=":material/wb_sunny:", url_path="brief"),
         st.Page(screens.wrap_screen, title="Evening wrap", icon=":material/bedtime:", url_path="wrap"),
     ],

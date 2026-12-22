@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS orders (
     slippage_pct REAL, reason TEXT, position_id INTEGER, message TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_orders_day ON orders(book, ts);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '{}', ref INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_messages_ts ON messages(ts);
+CREATE INDEX IF NOT EXISTS ix_messages_ref ON messages(ref);
 CREATE TABLE IF NOT EXISTS books (
     book TEXT PRIMARY KEY, cash REAL NOT NULL DEFAULT 0, units REAL NOT NULL DEFAULT 0,
     peak_nav_per_unit REAL NOT NULL DEFAULT 0, brake_level REAL NOT NULL DEFAULT 0,
@@ -126,6 +133,7 @@ CREATE INDEX IF NOT EXISTS ix_decisions_day ON decisions(book, day, part);
 # Columns added after the first release; added to older databases on open.
 MIGRATIONS = [
     ("positions", "realized_partial", "REAL NOT NULL DEFAULT 0"),
+    ("orders", "proposal_id", "INTEGER"),  # the message-board proposal Risk and Compliance checked
 ]
 
 DEFAULT_MODES = {Part.CORE: Mode.OFF, Part.SWING: Mode.OFF, Part.INTRADAY: Mode.PAPER}
@@ -319,7 +327,7 @@ class Ledger:
                      order_type: str, reference_price: float, status: str, broker_order_id: str = "",
                      fill_price: float = 0.0, filled_quantity: int = 0, expected_cost: float = 0.0,
                      actual_cost: float = 0.0, reason: str = "", position_id: Optional[int] = None,
-                     message: str = "") -> int:
+                     message: str = "", proposal_id: Optional[int] = None) -> int:
         slippage = None
         if fill_price and reference_price:
             direction = 1 if side == "BUY" else -1
@@ -328,10 +336,10 @@ class Ledger:
             cur = conn.execute(
                 """INSERT INTO orders(ts, book, part, symbol, side, quantity, order_type, reference_price, status,
                    broker_order_id, fill_price, filled_quantity, expected_cost, actual_cost, slippage_pct, reason,
-                   position_id, message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   position_id, message, proposal_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (_iso(ts), book, part.value, symbol, side, quantity, order_type, reference_price, status,
                  broker_order_id, fill_price, filled_quantity, expected_cost, actual_cost, slippage, reason,
-                 position_id, message),
+                 position_id, message, proposal_id),
             )
             return int(cur.lastrowid)
 
@@ -636,6 +644,46 @@ class Ledger:
         """{'ts': datetime, 'detail': str} of a heartbeat, or None."""
         rows = self._q("SELECT ts, detail FROM heartbeat WHERE name=?", (name,))
         return {"ts": datetime.fromisoformat(rows[0]["ts"]), "detail": rows[0]["detail"] or ""} if rows else None
+
+    # ------------------------------------------------------------------ the agents' message board
+    def post_message(self, ts: datetime, sender: str, kind: str, subject: str = "", body: Optional[dict] = None,
+                     recipient: str = "", ref: Optional[int] = None) -> int:
+        """One message on the board (axon/agents.py): every job, result, order proposal, verdict and
+        alarm, with its sender and time, so any decision can be traced later."""
+        with self.tx() as conn:
+            cur = conn.execute("INSERT INTO messages(ts, sender, recipient, kind, subject, body, ref) "
+                               "VALUES (?,?,?,?,?,?,?)",
+                               (_iso(ts), sender, recipient, kind, subject[:300],
+                                json.dumps(body or {}, default=str), ref))
+            return int(cur.lastrowid)
+
+    def messages(self, *, since: Optional[datetime] = None, agent: Optional[str] = None,
+                 kinds: Optional[Sequence[str]] = None, ref: Optional[int] = None, limit: int = 200) -> List[dict]:
+        """Newest first. `agent` matches the sender or the recipient."""
+        sql, args = "SELECT * FROM messages WHERE 1=1", []
+        if since is not None:
+            sql += " AND ts >= ?"
+            args.append(_iso(since))
+        if agent:
+            sql += " AND (sender=? OR recipient=?)"
+            args += [agent, agent]
+        if kinds:
+            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+            args += list(kinds)
+        if ref is not None:
+            sql += " AND (ref=? OR id=?)"
+            args += [ref, ref]
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        out = []
+        for r in self._q(sql, tuple(args)):
+            d = dict(r)
+            try:
+                d["body"] = json.loads(d["body"] or "{}")
+            except ValueError:
+                d["body"] = {}
+            out.append(d)
+        return out
 
     # ------------------------------------------------------------------ decision capture (peer review)
     def record_decisions(self, rows: Sequence[dict]) -> int:

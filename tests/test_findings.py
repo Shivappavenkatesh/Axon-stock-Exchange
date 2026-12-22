@@ -153,8 +153,10 @@ def test_f4_scheduler_and_tests_share_one_engine(system):
     sched = Scheduler(system)
     assert sched.axon.engine is system.engine
     assert isinstance(system.engine.strategies[Part.INTRADAY], IntradayVwapStrategy)
-    src = inspect.getsource(Scheduler.tick)
-    assert "engine.run_cycle" in src
+    # the Supervisor hands each cycle to the Trading agent, whose job runs this same engine
+    assert '"trading", "cycle"' in inspect.getsource(Scheduler.tick)
+    assert "a.engine.run_cycle" in inspect.getsource(Scheduler._register_agents)
+    assert "cycle" in system.agents.agents["trading"].handlers
 
 
 # 5 ------------------------------------------------------------------ live orders on made-up prices

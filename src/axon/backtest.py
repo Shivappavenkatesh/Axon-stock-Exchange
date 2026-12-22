@@ -134,6 +134,10 @@ def run_backtest(store: HistoryStore, *, start: date, end: date, capital: float 
     ax = build(s, ledger, alert_sender=lambda m: None, real_data=source)
     ax.calendar = calendar
     ax.engine.calendar = calendar
+    # A backtest measures the strategy, not the operations: simulated orders skip the
+    # Risk/Compliance agents and the message board (Trading's own checks still apply).
+    ax.engine.gate = None
+    ax.agents = None
     if Part.SWING in ax.engine.strategies:
         ax.engine.strategies[Part.SWING].calendar = calendar
     t0 = datetime.combine(days[0], time(8, 0), IST)
