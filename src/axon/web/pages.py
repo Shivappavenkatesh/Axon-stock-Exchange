@@ -359,26 +359,56 @@ def stock_screen() -> None:
     chips = (ui.tag(f"Holding {held['quantity']:,} · {held['part'].title()}", "on") if held
              else ui.tag("No open position", "mute")) + (f" {ui.tag(f'Intraday list · rank {rank}', 'mute')}"
                                                           if rank else "")
-    # chart: recorded prices, with Axon's buys and sells placed on the nearest price
-    series = [m["price"] for m in marks]
-    stamps = [m["ts"] for m in marks]
-    if len(series) < 2 and x["points"]:
-        pts_sorted = sorted(x["points"], key=lambda p: p["ts"])
-        series, stamps = [p["price"] for p in pts_sorted], [p["ts"] for p in pts_sorted]
-    markers = []
-    for p in x["points"]:
-        if not stamps:
-            break
-        i = min(range(len(stamps)), key=lambda k: abs(_secs(stamps[k]) - _secs(p["ts"])))
-        label = _ist_hm(p["ts"]) if days <= 1 else _ist_dm(p["ts"])
-        markers.append((i, p["label"], label))
-    seg = ui.segmented([(r, f"/stock?symbol={sym}&range={r}") for r, _ in RANGES], rng)
+    # chart: broker-style candles from the price history and today's live feed, with Axon's buys
+    # and sells on the candle they happened in; the recorded-price line is the fallback
+    style = _qp("chart", "candles", ["candles", "line"])
+    cd = _candles(settings, sym, rng, now.strftime("%Y%m%d%H%M"))
+    bars = cd["bars"]
+    seg = ui.segmented([(r, f"/stock?symbol={sym}&range={r}&chart={style}") for r, _ in RANGES], rng)
+    kind = ui.segmented([("Candles", f"/stock?symbol={sym}&range={rng}&chart=candles"),
+                         ("Line", f"/stock?symbol={sym}&range={rng}&chart=line")],
+                        "Line" if style == "line" else "Candles")
     legend = (f'<div class="ax-dots"><span><i style="background:{ui.PROFIT}"></i>Axon bought</span>'
               f'<span><i style="background:{ui.LOSS}"></i>Axon sold</span></div>')
-    chart = ui.kcard("", f'<div class="ax-ch">{seg}{legend}</div>'
-                     + (ui.area(series, ui.BRAND, height=280, markers=markers) if len(series) >= 2 else
-                        '<div class="ax-p">No prices recorded in this range: Axon records a price every cycle '
-                        'while it holds the stock.</div>'))
+    if bars:
+        starts = [b["t"].timestamp() for b in bars]
+        cmarks = []
+        for p in x["points"]:
+            t = _secs(p["ts"])
+            if not starts or t < starts[0] - 86400 or t > starts[-1] + 7 * 86400:
+                continue
+            i = max((k for k, s0 in enumerate(starts) if s0 <= t), default=0)
+            cmarks.append((i, p["label"], _ist_hm(p["ts"]) if days <= 1 else _ist_dm(p["ts"])))
+        intraday = rng in ("1D", "1W")
+        xfmt = ((lambda t: f"{t:%H:%M}") if rng == "1D" else (lambda t: f"{t:%d %b}") if rng != "1Y"
+                else (lambda t: f"{t:%b %y}"))
+        if style == "line":
+            body = ui.area([b["c"] for b in bars], ui.BRAND, height=280, markers=cmarks)
+        else:
+            body = ui.candles(bars, cmarks, height=300, prev_close=cd["prev_close"] if intraday else None,
+                              xfmt=xfmt, interval=cd["interval"])
+        src = ("Today's candles from the live feed" if rng == "1D" and cd.get("live") else
+               f"{cd['interval']} candles from the price history" + (" and today's live feed" if cd.get("live") else ""))
+        body += (f'<div class="ax-p" style="font-size:12px;margin-top:4px">{src}.'
+                 '<span class="ax-only-web"> Point at a candle for its open, high, low and close.</span></div>')
+    else:
+        series = [m["price"] for m in marks]
+        stamps = [m["ts"] for m in marks]
+        if len(series) < 2 and x["points"]:
+            pts_sorted = sorted(x["points"], key=lambda p: p["ts"])
+            series, stamps = [p["price"] for p in pts_sorted], [p["ts"] for p in pts_sorted]
+        markers = []
+        for p in x["points"]:
+            if not stamps:
+                break
+            i = min(range(len(stamps)), key=lambda k: abs(_secs(stamps[k]) - _secs(p["ts"])))
+            markers.append((i, p["label"], _ist_hm(p["ts"]) if days <= 1 else _ist_dm(p["ts"])))
+        body = (ui.area(series, ui.BRAND, height=280, markers=markers) if len(series) >= 2 else
+                '<div class="ax-p">No price history for this stock: candles cover the top-1000 intraday list. '
+                'Axon also records a price every cycle while it holds a stock.</div>')
+    chart = ui.kcard("", f'<div class="ax-ch">{seg}{kind}{legend}</div>' + body)
+    c1 = cd if rng == "1D" else _candles(settings, sym, "1D", now.strftime("%Y%m%d%H%M"))
+    tb = [b for b in c1["bars"] if b["t"].astimezone(IST).date().isoformat() == today]
     first = min((r["date"] for r in x["rows"]), default="")
     costs = sum(r["cost"] for r in x["rows"])
     total = x["realised"] + x["open_pnl"]
@@ -389,12 +419,28 @@ def stock_screen() -> None:
                       + f' · {x["wins"]} winner{"s" if x["wins"] != 1 else ""}, {x["closed"] - x["wins"]} '
                         f'loser{"s" if x["closed"] - x["wins"] != 1 else ""} · costs {ui.inr(costs)}'
                       + (f' · open {ui.inr(x["open_pnl"], sign=True)}' if held else "") + "</div>")
-    today_card = ui.kcard("Today", ui.kv([("Open", ui.inr(today_marks[0], 2)),
-                                          ("Day range", f"{ui.inr(min(today_marks), 2)} – {ui.inr(max(today_marks), 2)}"),
-                                          ("Last", ui.inr(today_marks[-1], 2)),
-                                          ("Prices recorded", f"{len(today_marks)} today")])
-                          if today_marks else '<div class="ax-p">No prices recorded today. Axon records a price '
-                                              'every cycle while it holds the stock.</div>')
+    if tb:
+        hi_t, lo_t, vol = max(b["h"] for b in tb), min(b["l"] for b in tb), sum(b["v"] for b in tb)
+        prev = c1["prev_close"]
+        rows_t = [("Open", ui.inr(tb[0]["o"], 2)), ("Day range", f"{ui.inr(lo_t, 2)} – {ui.inr(hi_t, 2)}"),
+                  ("Last", ui.inr(tb[-1]["c"], 2))]
+        if prev:
+            rows_t.append(("Previous close", ui.inr(prev, 2)))
+        rows_t.append(("Volume", f"{vol:,.0f}"))
+        today_card = ui.kcard("Today", ui.kv(rows_t))
+        if prev or not last:
+            last = last if held else tb[-1]["c"]  # the ledger's price is live only while Axon holds it
+            sub = f"{ui.inr(last, 2)}"
+            if prev:
+                ch = last - prev
+                sub += f" {'▲' if ch >= 0 else '▼'} {ui.inr(abs(ch), 2)} ({ui.pct(ch / prev * 100)}) today"
+            sub += " · NSE"
+    else:
+        today_card = ui.kcard("Today", ui.kv([("Open", ui.inr(today_marks[0], 2)),
+                                              ("Day range", f"{ui.inr(min(today_marks), 2)} – {ui.inr(max(today_marks), 2)}"),
+                                              ("Last", ui.inr(today_marks[-1], 2)),
+                                              ("Prices recorded", f"{len(today_marks)} today")])
+                              if today_marks else '<div class="ax-p">No trading yet today.</div>')
     rows = _with_links(x["rows"], "All")
     for r in rows:
         r["day"] = f"{r['date'][8:10]} {datetime.fromisoformat(r['date']):%b}"
@@ -412,6 +458,12 @@ def stock_screen() -> None:
     _html('<div class="ax-only-phone">' + ui.kcard(f"Axon's trades in {sym}", ui.trade_rows_phone(
         rows, "Axon has not traded it.")) + "</div>")
     _tabs("positions")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _candles(_settings, sym: str, rng: str, minute: str) -> dict:
+    """Candles for the stock chart, re-read at most once a minute (minute is the cache key)."""
+    return views.candles(_settings, sym, rng, datetime.strptime(minute, "%Y%m%d%H%M").replace(tzinfo=IST))
 
 
 def _secs(ts: str) -> float:

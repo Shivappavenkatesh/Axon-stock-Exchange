@@ -935,6 +935,20 @@ KIT_CSS = f"""
 .ax-kpi .s {{ font-size:12px; }}
 
 /* ---- charts */
+/* candlestick chart (broker style): SVG shapes stretch, text and markers are HTML on top */
+.ax-cdl {{ display:grid; grid-template-columns:minmax(0,1fr) 64px; grid-template-rows:auto auto 22px; margin-top:var(--s-sm); }}
+.ax-cdl .plot {{ position:relative; min-width:0; }}
+.ax-cdl .plot svg {{ width:100%; height:100%; display:block; }}
+.ax-cdl .yax {{ position:relative; }}
+.ax-cdl .yax span {{ position:absolute; left:8px; transform:translateY(-50%); font-size:12px; color:var(--muted);
+  font-variant-numeric:tabular-nums; white-space:nowrap; }}
+.ax-cdl .yax span.lp {{ left:2px; padding:1px 6px; border-radius:4px; color:var(--on-fill); font-weight:600; }}
+.ax-cdl .xax {{ position:relative; grid-column:1; }}
+.ax-cdl .xax span {{ position:absolute; top:4px; transform:translateX(-50%); font-size:12px; color:var(--muted); white-space:nowrap; }}
+.ax-cdl .mk {{ position:absolute; min-width:18px; height:18px; padding:0 3px; transform:translate(-50%,-50%); box-sizing:border-box; border-radius:9px; font-size:12px; line-height:18px;
+  text-align:center; font-weight:700; color:var(--on-fill); box-shadow:0 0 0 2px var(--surface); }}
+.ax-cdl .ohlc {{ grid-column:1 / -1; font-size:12px; color:var(--muted); display:flex; gap:var(--s-sm); flex-wrap:wrap; margin-bottom:4px; }}
+.ax-cdl .ohlc b {{ font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; }}
 .ax-area svg {{ width:100%; height:auto; display:block; overflow:visible; }}
 .ax-xrail svg {{ width:100%; height:24px; display:block; }}
 .ax-xrail .lb {{ display:flex; justify-content:space-between; gap:var(--s-xs); font:500 13px var(--mono); margin-top:var(--s-xs); }}
@@ -1118,6 +1132,96 @@ def area(values: Sequence[float], colour: str = PROFIT, height: int = 120, width
         out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="{c}"/><text x="{x:.1f}" y="{y + 4:.1f}" '
                    f'text-anchor="middle" fill="#fff" font-family="Inter" font-size="10" font-weight="700">{letter}</text>')
     return f'<div class="ax-area">{"".join(out)}</svg></div>'
+
+
+def candles(bars: Sequence[dict], markers: Sequence[Tuple[int, str, str]] = (), height: int = 300,
+            prev_close: Optional[float] = None, xfmt=None, interval: str = "") -> str:
+    """A broker-style candlestick chart: green up / red down candles with wicks, a volume strip,
+    price labels on the right, the last price in a pill, the previous close dashed, and Axon's
+    buys (B, under the candle) and sells (S, over it). bars: [{t,o,h,l,c,v}].
+    The SVG uses a 1000x1000 box stretched to the card (shapes only); all text and the B/S
+    markers are HTML placed by percent, so they stay 12px at every width."""
+    if not bars:
+        return '<div class="ax-p">No price history for this stock in this range.</div>'
+    n = len(bars)
+    hi = max(b["h"] for b in bars)
+    lo = min(b["l"] for b in bars)
+    if prev_close and lo * 0.97 <= prev_close <= hi * 1.03:
+        hi, lo = max(hi, prev_close), min(lo, prev_close)
+    pad = (hi - lo) * 0.06 or hi * 0.005 or 1.0
+    hi, lo = hi + pad, lo - pad
+    p_top, p_bot, v_top, v_bot = 2.0, 76.0, 82.0, 100.0  # percent of the plot height
+    y = lambda v: p_top + (hi - v) / (hi - lo) * (p_bot - p_top)  # noqa: E731
+    vmax = max((b["v"] for b in bars), default=0) or 1.0
+    slot = 1000 / n
+    body = max(1.2, slot * 0.64)
+    cx = lambda i: (i + 0.5) * slot  # noqa: E731
+    fmt = xfmt or (lambda t: f"{t:%d %b}")
+    svg = []
+    ticks = []
+    for k in range(5):
+        v = hi - (hi - lo) * (0.08 + 0.84 * k / 4)
+        svg.append(f'<line x1="0" x2="1000" y1="{y(v) * 10:.1f}" y2="{y(v) * 10:.1f}" stroke="{LINE}" '
+                   f'stroke-width="1" vector-effect="non-scaling-stroke"/>')
+        ticks.append(f'<span style="top:{y(v):.2f}%">{inr(v, 2)[1:]}</span>')
+    if prev_close and lo <= prev_close <= hi:
+        yy = y(prev_close) * 10
+        svg.append(f'<line x1="0" x2="1000" y1="{yy:.1f}" y2="{yy:.1f}" stroke="{MUTED}" stroke-width="1" '
+                   f'stroke-dasharray="4 4" vector-effect="non-scaling-stroke"><title>Previous close '
+                   f'{inr(prev_close, 2)}</title></line>')
+    for i, b in enumerate(bars):
+        up = b["c"] >= b["o"]
+        c = PROFIT if up else LOSS
+        x = cx(i)
+        top, bot = y(max(b["o"], b["c"])) * 10, y(min(b["o"], b["c"])) * 10
+        tip = (f'{fmt(b["t"])} · O {inr(b["o"], 2)} H {inr(b["h"], 2)} L {inr(b["l"], 2)} '
+               f'C {inr(b["c"], 2)} · Vol {b["v"]:,.0f}')
+        vh = b["v"] / vmax * (v_bot - v_top) * 10
+        svg.append(f'<g><title>{esc(tip)}</title>'
+                   f'<line x1="{x:.2f}" x2="{x:.2f}" y1="{y(b["h"]) * 10:.1f}" y2="{y(b["l"]) * 10:.1f}" stroke="{c}" '
+                   f'stroke-width="1" vector-effect="non-scaling-stroke"/>'
+                   f'<rect x="{x - body / 2:.2f}" y="{top:.1f}" width="{body:.2f}" height="{max(bot - top, 2):.1f}" fill="{c}"/>'
+                   f'<rect x="{x - body / 2:.2f}" y="{v_bot * 10 - vh:.1f}" width="{body:.2f}" height="{vh:.1f}" '
+                   f'fill="{_alpha(c, .45)}"/></g>')
+    last = bars[-1]
+    lc = PROFIT if last["c"] >= (prev_close or bars[0]["o"]) else LOSS
+    ly = y(last["c"])
+    svg.append(f'<line x1="0" x2="1000" y1="{ly * 10:.1f}" y2="{ly * 10:.1f}" stroke="{lc}" stroke-width="1" '
+               f'stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>')
+    ticks = [t for t in ticks if abs(float(t.split("top:")[1].split("%")[0]) - ly) > 7]
+    ticks.append(f'<span class="lp" style="top:{ly:.2f}%;background:{lc}">{inr(last["c"], 2)[1:]}</span>')
+    grouped: dict = {}
+    for i, letter, label in markers:  # several trades in one candle share one marker
+        if 0 <= i < n:
+            grouped.setdefault((i, letter), []).append(label)
+    marks = []
+    for (i, letter), labels in grouped.items():
+        label = ", ".join(labels) if len(labels) <= 4 else f"{len(labels)} times"
+        b = bars[i]
+        buy = letter == "B"
+        letter = letter if len(labels) == 1 else f"{letter}{len(labels)}"
+        top = min(y(b["l"]) + 5, p_bot + 2) if buy else max(y(b["h"]) - 5, 2)
+        marks.append(f'<span class="mk" title="Axon {"bought" if buy else "sold"} {esc(label)}" '
+                     f'style="left:{cx(i) / 10:.2f}%;top:{top:.2f}%;background:{PROFIT if buy else LOSS}">{letter}</span>')
+    xl = []
+    names = [fmt(b["t"]) for b in bars]
+    firsts = [i for i in range(n) if i == 0 or names[i] != names[i - 1]]
+    if len(firsts) < n and len(firsts) <= 8:  # e.g. 30-minute candles: one label where each day starts
+        picks = firsts
+    else:
+        count = 5 if n > 8 else n
+        picks = sorted({round(k * (n - 1) / max(count - 1, 1)) for k in range(count)})
+    for i in picks:
+        left = min(max(cx(i) / 10, 4), 96)
+        xl.append(f'<span style="left:{left:.1f}%">{esc(names[i])}</span>')
+    up = last["c"] - (prev_close or bars[0]["o"])
+    ohlc = (f'<div class="ohlc"><span>{esc(interval)} candles</span><span>O <b>{inr(last["o"], 2)}</b></span>'
+            f'<span>H <b>{inr(last["h"], 2)}</b></span><span>L <b>{inr(last["l"], 2)}</b></span>'
+            f'<span>C <b style="color:{tone(up)}">{inr(last["c"], 2)}</b></span></div>')
+    return (f'<div class="ax-cdl">{ohlc}<div class="plot" style="height:{height}px">'
+            f'<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="candlestick chart">'
+            f'{"".join(svg)}</svg>{"".join(marks)}</div><div class="yax">{"".join(ticks)}</div>'
+            f'<div class="xax">{"".join(xl)}</div></div>')
 
 
 def exit_rail(stop: Optional[float], entry: float, now: float, target: Optional[float] = None) -> str:

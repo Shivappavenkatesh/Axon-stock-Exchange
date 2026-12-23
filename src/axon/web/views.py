@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, time, timedelta
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from axon.clock import IST, MARKET_CLOSE, MARKET_OPEN, TradingCalendar
@@ -910,3 +911,127 @@ def agents_summary(ledger: Ledger, now: datetime) -> dict:
         passed = sum(1 for v in verdicts.values() if len(v) == 2)
     return {"total": len(AGENTS), "up": up, "running": running, "jobs": jobs, "proposed": proposed,
             "passed": passed, "stuck": (len(AGENTS) - up) if running else 0}
+
+
+# ---------------------------------------------------------------------------------- candles
+CANDLE_RANGES = {  # range -> (interval label, minutes per candle or "D"/"W", trading days back)
+    "1D": ("5 min", 5, 1), "1W": ("30 min", 30, 5), "1M": ("Daily", "D", 22),
+    "6M": ("Daily", "D", 126), "1Y": ("Weekly", "W", 252),
+}
+
+
+def _universe_file(settings: Settings) -> Path:
+    """The intraday list: the configured file, else data/intraday_universe.csv (where the
+    nightly build writes it), else the packaged copy."""
+    from axon.config import DATA_DIR
+
+    for p in (settings.intraday_universe_file, Path("data/intraday_universe.csv"),
+              DATA_DIR / "intraday_universe.csv"):
+        if p and Path(p).exists():
+            return Path(p)
+    return DATA_DIR / "intraday_universe.csv"
+
+
+def _journal_bars(settings: Settings, symbol: str, day) -> List[dict]:
+    """Today's live-feed 5-minute bars for one stock, read straight from the saved file
+    (read-only: the trading loop's journal also prunes old files, the monitor never does)."""
+    path = _universe_file(settings)
+    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    token = None
+    try:
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            parts = ln.split(",")
+            if parts and parts[0] == full and len(parts) > 1:
+                token = parts[1]
+                break
+    except OSError:
+        return []
+    f = Path(settings.feed_bars_dir) / f"{day:%Y-%m-%d}.jsonl"
+    if not token or not f.exists():
+        return []
+    bars: Dict[str, dict] = {}
+    try:
+        lines = f.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for ln in lines:
+        if f'"{token}"' not in ln:  # cheap pre-filter; the parsed key decides
+            continue
+        try:
+            row = json.loads(ln)
+            if str(row["k"]) != token:
+                continue
+            for b in row["b"]:
+                h, m = b[0].split(":")
+                ts = datetime.combine(day, time(int(h), int(m)), IST)
+                bars[b[0]] = {"t": ts, "o": float(b[1]), "h": float(b[2]), "l": float(b[3]),
+                              "c": float(b[4]), "v": float(b[5])}
+        except (ValueError, KeyError, IndexError, TypeError):
+            continue  # a line cut short by a power loss
+    return [bars[k] for k in sorted(bars)]
+
+
+def _group(bars: List[dict], key) -> List[dict]:
+    out: List[dict] = []
+    last = object()
+    for b in bars:
+        k = key(b["t"])
+        if out and k == last:
+            o = out[-1]
+            o["h"], o["l"], o["c"], o["v"] = max(o["h"], b["h"]), min(o["l"], b["l"]), b["c"], o["v"] + b["v"]
+        else:
+            out.append(dict(b))
+            last = k
+    return out
+
+
+def candles(settings: Settings, symbol: str, rng: str, now: datetime) -> dict:
+    """OHLC candles for the stock chart, as broker apps show them.
+    Source: the 5-minute price history (data/intraday.sqlite3, 2020 on, the top-1000 list) plus
+    today's live-feed bars (data/feed_bars). 1D = 5-minute candles, 1W = 30-minute, 1M/6M =
+    daily, 1Y = weekly. Returns {"bars": [{t,o,h,l,c,v}], "interval": label, "prev_close": float|None}."""
+    import sqlite3
+
+    from axon import intraday_history
+
+    label, step, back = CANDLE_RANGES.get(rng, CANDLE_RANGES["1M"])
+    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    today = now.astimezone(IST).date()
+    rows: List[dict] = []
+    path = intraday_history.default_path()
+    if path.exists():
+        try:
+            con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+            try:
+                days = [r[0] for r in con.execute(
+                    "SELECT DISTINCT day FROM bars WHERE symbol=? AND day<? ORDER BY day DESC LIMIT ?",
+                    (full, today.isoformat(), back + 1))]
+                if days:
+                    for d, mi, o, h, lo, c, v in con.execute(
+                            "SELECT day, minute, open, high, low, close, volume FROM bars WHERE symbol=? "
+                            "AND day>=? AND day<? ORDER BY day, minute", (full, days[-1], today.isoformat())):
+                        dd = datetime.fromisoformat(d).date()
+                        rows.append({"t": datetime.combine(dd, time(mi // 60, mi % 60), IST),
+                                     "o": o, "h": h, "l": lo, "c": c, "v": v})
+            finally:
+                con.close()
+        except sqlite3.Error:
+            rows = []
+    live = _journal_bars(settings, symbol, today)
+    rows += live
+    if not rows:
+        return {"bars": [], "interval": label, "prev_close": None}
+    by_day: Dict[object, List[dict]] = {}
+    for b in rows:
+        by_day.setdefault(b["t"].date(), []).append(b)
+    order = sorted(by_day)
+    shown = order[-back:]
+    prev_close = by_day[order[-back - 1]][-1]["c"] if len(order) > back else None
+    bars = [b for d in shown for b in by_day[d]]
+    if step == "D":
+        bars = _group(bars, lambda t: t.date())
+    elif step == "W":
+        bars = _group(bars, lambda t: t.isocalendar()[:2])
+    elif step != 5:
+        bars = _group(bars, lambda t: (t.date(), (t.hour * 60 + t.minute - 555) // step))
+    return {"bars": bars, "interval": label, "prev_close": prev_close, "live": bool(live)}
