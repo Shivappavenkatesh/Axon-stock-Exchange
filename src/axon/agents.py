@@ -214,6 +214,19 @@ class AgentHub:
             raise job.error
         return job.result
 
+    def tell(self, sender: str, name: str, task: str, payload: Optional[dict] = None, *, quiet: bool = False) -> None:
+        """Queue `task` for agent `name` without waiting for it (the price watch, on the feed's
+        thread, must not wait for an order). Inline, or when that agent is not running: at once,
+        with any error logged, not raised."""
+        agent = self.agents[name]
+        job = _Job(task, payload or {}, sender, quiet)
+        if not quiet:
+            self.post(sender, "task", task, {k: _short(v) for k, v in (payload or {}).items()}, recipient=name)
+        if self.threaded and agent.alive() and threading.current_thread() is not agent.thread:
+            agent.queue.put(job)
+        else:
+            agent.execute(job)  # execute() logs and records an error; it does not raise
+
     def busy(self, name: str) -> bool:
         a = self.agents[name]
         return a.state == "working" or not a.queue.empty()

@@ -75,6 +75,8 @@ class Scheduler:
                      rebuild_universe=lambda p: self.rebuild_universe(when(p)),
                      stop_feed=lambda p: self._stop_feed(when(p)))
         hub.register("trading", cycle=lambda p: self._cycle_summary(a.engine.run_cycle(when(p))),
+                     quick_exits=lambda p: "; ".join(a.engine.quick_exits(self.clock(), p.get("symbols") or []))
+                     or "nothing to exit",
                      logout=lambda p: a.logout())
         hub.register("analytics",
                      morning_brief=lambda p: self._brief(when(p)),

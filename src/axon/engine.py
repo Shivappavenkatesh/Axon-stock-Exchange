@@ -152,6 +152,8 @@ class Engine:
         # the Risk and Compliance agents' check on every order (axon/agents.py OrderGate); set by
         # context.build. None (an engine built by hand) places orders without the agents.
         self.gate = None
+        # the price watch (axon/price_watch.py) when the live feed runs: told the levels after each cycle
+        self.price_watch = None
 
     # ------------------------------------------------------------------ entry point
     def run_cycle(self, now: datetime) -> CycleResult:
@@ -194,7 +196,76 @@ class Engine:
                          sum(1 for x in p.lab if x.startswith(("lab: BUY", "lab: SELL"))))
                 for line in p.lab:
                     log.debug("  %s", line)
+        self.refresh_watch()
         return result
+
+    # ------------------------------------------------------------------ the price watch
+    WATCHED_PARTS = (Part.INTRADAY, Part.SWING)  # the core has no stops
+
+    def watch_levels(self) -> List[Tuple[str, "Level"]]:
+        """(token, stop) of every open swing and intraday position, in every book that trades
+        and in the lab: what the price watch compares each live price with.
+
+        Stops only, not targets (research/stop_timing.py, 23 Dec 2026, 138,243 trades 2020-26):
+        waiting for the 5-minute check costs a stop 0.1-0.3% on average and up to 8% in a jump,
+        but a target gains about as much by waiting (the price runs on past it), so the targets
+        stay with the cycle."""
+        from axon.price_watch import Level
+
+        out = []
+        books = sorted({m.book for p, m in self.ledger.modes().items() if m is not Mode.OFF and p in self.WATCHED_PARTS})
+        sources = [(self.ledger, b) for b in books] + ([(self.lab.ledger, "lab")] if self.lab is not None else [])
+        for ledger, book in sources:
+            for part in self.WATCHED_PARTS:
+                for p in ledger.open_positions(book, part):
+                    out.append((p.token, Level(p.symbol, p.stop, None)))
+        return out
+
+    def refresh_watch(self) -> None:
+        if self.price_watch is not None:
+            try:
+                self.price_watch.set_levels(self.watch_levels())
+            except Exception as exc:  # noqa: BLE001 - the 5-minute cycle still checks every stop
+                log.warning("price watch levels not set: %s", exc)
+
+    def quick_exits(self, now: datetime, symbols: Sequence[str]) -> List[str]:
+        """The price watch saw a stop or target crossed: run the strategy's own exit rules for
+        those stocks now, on their latest live price, instead of at the next 5-minute cycle. Only
+        price rules can fire here (no candles in the view); every order goes through Risk and
+        Compliance as in the cycle. The lab is checked the same way, so it stays comparable."""
+        out: List[str] = []
+        watch = self.price_watch
+        if watch is None or not self.calendar.in_session(now) or self.calendar.closed_reason(now.date()):
+            return out
+        quotes = {}
+        for sym in symbols:
+            px = watch.latest(sym, now)
+            if px is not None:
+                quotes[sym] = Quote(sym, px, now)
+        if not quotes:
+            return out
+        view = MarketView(now=now, quotes=quotes, intraday={})
+        for part, mode in self.ledger.modes().items():
+            strategy = self.strategies.get(part)
+            if part not in self.WATCHED_PARTS or mode is Mode.OFF or strategy is None:
+                continue
+            positions = [p for p in self.ledger.open_positions(mode.book, part) if p.symbol in quotes]
+            for r in strategy.exits(positions, view):
+                p = next((x for x in positions if x.id == r.position_id), None)
+                if p is not None:
+                    out.append(self._exit(p, f"{r.reason} [price watch]", quotes[p.symbol], mode, now,
+                                          quantity=r.quantity, meta=r.meta))
+            if self.lab is not None and mode in (Mode.PAPER, Mode.LIVE):
+                try:
+                    out.extend(self.lab.exits(strategy, part, view, now))
+                except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
+                    log.warning("lab quick exits failed for %s: %s", part.value, exc)
+        for line in out:
+            log.info("price watch: %s", line)
+        if out:
+            self.ledger.log_event(now, "price_watch", json.dumps({"symbols": sorted(quotes), "exits": out})[:2000])
+        self.refresh_watch()
+        return out
 
     def _mark_all_holdings(self, now: datetime) -> None:
         """Fresh prices for every open position, every cycle. Each part also prices what it
