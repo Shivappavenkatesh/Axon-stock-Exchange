@@ -9,18 +9,16 @@ which only your own signed-in devices can use.
 
   python -m axon monitor        # http://127.0.0.1:8501
 
-Pages (URL)            web (sidebar)              phone (tab bar: Pulse · Trades · Safety · Reports · Me)
-  /                    W1 Mission control         03 Pulse
-  /brief               Morning brief              02 Morning brief
-  /wrap                Evening wrap               09 Evening wrap
-  /trades              Trades                     04 Trades (rails)
-  /replay?id=N         W2 Trade replay            05 Trade X-ray
-  /safety              Safety                     06 Safety
-  /modes               Modes                      07 Modes and the go-live gate
-  /alerts              Alerts                     08 Alerts inbox
-  /reports             Reports                    Reports hub
-  /income              Income                     10 Month-end income
-  /me                  Settings                   Me
+Pages (URL)            web (sidebar)              phone (tab bar: Home · Trades · Positions · Safety · More)
+  /                    Home                       Home: today's buys and sells
+  /trades?id=N         Trades + trade detail      Trades
+  /positions           Positions                  Positions
+  /stock?symbol=X      (from a stock)             Stock chart with B/S markers
+  /safety              Safety                     Safety
+  /agents              Agents                     More › Agents
+  /reports /brief /wrap /alerts /income           More › …
+  /modes /me           Modes (LIVE readiness), Settings
+  /replay?id=N         (from a trade)             Full trade replay
 """
 
 from __future__ import annotations
@@ -59,24 +57,25 @@ def _sidebar() -> None:
 st.logo(str(screens.STATIC / "axon-mark.svg"), size="large")
 _sidebar()
 page = st.navigation({
-    "Today": [
-        st.Page(screens.mission_control, title="Mission control", icon=":material/monitor_heart:", default=True),
+    "": [
+        st.Page(screens.home_screen, title="Home", icon=":material/home:", default=True),
+        st.Page(screens.trades_screen, title="Trades", icon=":material/swap_vert:", url_path="trades"),
+        st.Page(screens.positions_screen, title="Positions", icon=":material/work:", url_path="positions"),
+        st.Page(screens.safety_screen, title="Safety", icon=":material/shield:", url_path="safety"),
         st.Page(screens.agents_screen, title="Agents", icon=":material/groups:", url_path="agents"),
+        st.Page(screens.stock_screen, title="Stock", url_path="stock", visibility="hidden"),
+        st.Page(screens.replay_screen, title="Trade replay", url_path="replay", visibility="hidden"),
+        st.Page(screens.more_screen, title="More", url_path="more", visibility="hidden"),
+    ],
+    "Reports": [
+        st.Page(screens.reports_screen, title="Reports", icon=":material/description:", url_path="reports"),
         st.Page(screens.brief_screen, title="Morning brief", icon=":material/wb_sunny:", url_path="brief"),
         st.Page(screens.wrap_screen, title="Evening wrap", icon=":material/bedtime:", url_path="wrap"),
-    ],
-    "Trading": [
-        st.Page(screens.trades_screen, title="Trades", icon=":material/view_list:", url_path="trades"),
-        st.Page(screens.replay_screen, title="Trade replay", icon=":material/play_arrow:", url_path="replay"),
-    ],
-    "Safety": [
-        st.Page(screens.safety_screen, title="Safety", icon=":material/shield:", url_path="safety"),
-        st.Page(screens.modes_screen, title="Modes", icon=":material/tune:", url_path="modes"),
         st.Page(screens.alerts_screen, title="Alerts", icon=":material/notifications:", url_path="alerts"),
-    ],
-    "Money": [
-        st.Page(screens.reports_screen, title="Reports", icon=":material/description:", url_path="reports"),
         st.Page(screens.income_screen, title="Income", icon=":material/payments:", url_path="income"),
+    ],
+    "Settings": [
+        st.Page(screens.modes_screen, title="Modes", icon=":material/tune:", url_path="modes"),
         st.Page(screens.me_screen, title="Settings", icon=":material/settings:", url_path="me"),
     ],
 })
