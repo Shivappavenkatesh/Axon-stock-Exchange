@@ -31,6 +31,7 @@ FILE_FOR = {"run": "axon-run.log", "web": "axon-web.log", "monitor": "axon-monit
 SECRETS = [
     (re.compile(r"bot\d{6,}:[A-Za-z0-9_-]{20,}"), "bot<hidden>"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._-]+"), "Bearer <hidden>"),
+    (re.compile(r"(hc-ping\.com/)[A-Za-z0-9/_-]+"), r"\1<hidden>"),  # the still-alive address (deadman.py)
     (re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]+"), "<hidden token>"),
     (re.compile(r"('(?:X-PrivateKey|Authorization|X-MACAddress|X-ClientPublicIP|X-ClientLocalIP|"
                 r"jwtToken|refreshToken|feedToken|password|totp)'\s*:\s*)'[^']*'", re.I), r"\g<1>'<hidden>'"),

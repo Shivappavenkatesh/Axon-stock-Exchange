@@ -54,6 +54,9 @@ class Scheduler:
         self._done: set = set()
         self._last_cycle_slot: Optional[datetime] = None
         self._last_watch: Optional[datetime] = None
+        from axon.deadman import DeadMan
+
+        self.deadman = DeadMan(getattr(axon.settings, "deadman_url", ""))  # the outside still-alive check
         self._register_agents()
 
     # ------------------------------------------------------------------ the agents' jobs
@@ -200,6 +203,20 @@ class Scheduler:
             self._last_watch = now
             for note in hub.watch(now):
                 log.warning(note)
+        self.deadman.ping(now, healthy=self._agents_healthy(hub, now))
+
+    @staticmethod
+    def _agents_healthy(hub, now: datetime) -> bool:
+        """Every agent running and none stuck on a job for 15 minutes (the Supervisor's own
+        test): only then does Axon tell the outside check it is alive."""
+        if not hub.threaded:
+            return True
+        for a in hub.agents.values():
+            if a.name == "supervisor":
+                continue
+            if not a.alive() or (a.state == "working" and a.since and (now - a.since).total_seconds() > 900):
+                return False
+        return True
 
     def _once(self, key: str) -> bool:
         if key in self._done:

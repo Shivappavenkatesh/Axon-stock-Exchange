@@ -241,6 +241,7 @@ class Settings:
     price_watch: bool = True         # stops and targets checked on every live price, not only each cycle
     nifty_move_pct: float = 1.0      # a Nifty 50 move this size inside nifty_move_minutes sends a message
     nifty_move_minutes: int = 5      # (information only; no trading rule)
+    deadman_url: str = ""            # the outside still-alive check's address (axon/deadman.py); "" = off
     intraday_strategy: str = "vwap"  # "vwap" (VWAP momentum) or "orb" (opening-range breakout)
     orb: OrbRules = field(default_factory=OrbRules)
     lab: bool = True                 # the lab book: every signal, no limits (axon/lab.py)
@@ -357,6 +358,7 @@ def load_settings() -> Settings:
         price_watch=_b("AXON_PRICE_WATCH", True),
         nifty_move_pct=_f("AXON_NIFTY_MOVE_PCT", 1.0),
         nifty_move_minutes=_i("AXON_NIFTY_MOVE_MINUTES", 5),
+        deadman_url=_s("AXON_DEADMAN_URL", ""),
         intraday_strategy=_intraday_strategy(_s("AXON_INTRADAY_STRATEGY", "vwap")),
         lab=_b("AXON_LAB", True),
         lab_db_path=Path(_s("AXON_LAB_DB_PATH", "")) if _s("AXON_LAB_DB_PATH", "") else None,
