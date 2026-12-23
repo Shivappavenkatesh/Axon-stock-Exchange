@@ -582,6 +582,8 @@ def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) 
         if snap.get("restarts"):
             counts.append(("restarts", str(snap["restarts"])))
         cards.append({"name": name, "title": title, "job": job, "state": state, "colour": colour, "line": line,
+                      "last": f"{beat['ts'].astimezone(IST):%H:%M}" if beat else "–",
+                      "latest": snap.get("last_done") or snap.get("task") or "",
                       "heard": f"{age:.0f} s ago" if age is not None and age < 120 else
                                (f"{age / 60:.0f} min ago" if age is not None else "never"),
                       "counts": counts, "last_error": snap.get("last_error", ""), "accent": AGENT_COLOUR[name]})
@@ -688,32 +690,35 @@ def day_trades(ledger: Ledger, book: str, now: datetime, period: str = "Today", 
         if o["side"] == "SELL":
             if p and not is_open and last_sell.get(p["id"]) == o["id"]:
                 net = float(p.get("realized_pnl") or 0.0)
-                result, colour = f"Closed {ui.inr(net, sign=True)}", ui.tone(net)
+                result, colour, pnl_ = f"{ui.inr(net, sign=True)} net", ui.tone(net), net
             elif p:
                 gross = (price - p["entry_price"]) * qty
-                result, colour = f"Partial {ui.inr(gross, sign=True)}", ui.tone(gross)
+                result, colour, pnl_ = f"Partial · {ui.inr(gross, sign=True)}", ui.tone(gross), gross
             else:
-                result, colour = "Sold", ui.MUTED
+                result, colour, pnl_ = "Sold", ui.MUTED, None
         else:
             if is_open:
                 ltp = p.get("last_price") or p["entry_price"]
                 pnl = (ltp - p["entry_price"]) * p["quantity"]
-                result, colour = f"Open {ui.inr(pnl, sign=True)}", ui.tone(pnl)
+                result, colour, pnl_ = f"Open · {ui.inr(pnl, sign=True)}", ui.tone(pnl), pnl
             elif p:
                 ex = p.get("exit_ts") or ""
                 same = ex[:10] == o["ts"][:10]
                 result = f"Sold {ex[11:16]}" if same else f"Sold {ex[8:10]}/{ex[5:7]}"
-                colour = ui.MUTED
+                colour, pnl_ = ui.MUTED, None
             else:
-                result, colour = "", ui.MUTED
+                result, colour, pnl_ = "", ui.MUTED, None
+        if o["part"] == "core" and o["side"] == "BUY" and "rebalanc" in (o["reason"] or "").lower():
+            result, colour = "Rebalance", ui.MUTED
         ts = o["ts"]
         out.append({
             "order_id": o["id"], "position_id": o["position_id"], "ts": ts, "time": ts[11:16],
             "date": ts[:10], "when": ts[11:16] if ts[:10] == day.isoformat() else f"{ts[8:10]}/{ts[5:7]} {ts[11:16]}",
             "side": o["side"], "symbol": _clean(o["symbol"]), "part": o["part"], "qty": f"{qty:,}",
-            "quantity": qty, "price": f"{price:,.2f}", "price_value": price, "value": ui.inr(qty * price),
+            "quantity": qty, "price": ui.inr(price, 2), "price_value": price, "value": ui.inr(qty * price),
             "amount": qty * price, "reason": (o["reason"] or "").split(";")[0][:60], "result": result,
-            "result_colour": colour, "open": is_open,
+            "result_colour": colour, "open": is_open, "pnl": pnl_, "cost": float(o["actual_cost"] or 0.0),
+            "Part": (o["part"] or "").title(),
         })
     return out
 
@@ -721,10 +726,12 @@ def day_trades(ledger: Ledger, book: str, now: datetime, period: str = "Today", 
 def trade_summary(rows: List[dict]) -> dict:
     buys = [r for r in rows if r["side"] == "BUY"]
     sells = [r for r in rows if r["side"] == "SELL"]
-    closed = [r for r in sells if r["result"].startswith("Closed")]
+    closed = [r for r in sells if r["result"].endswith(" net")]
     return {"buys": len(buys), "sells": len(sells), "bought": sum(r["amount"] for r in buys),
             "sold": sum(r["amount"] for r in sells), "closed": len(closed),
-            "stocks": len({r["symbol"] for r in rows})}
+            "stocks": len({r["symbol"] for r in rows}),
+            "realised": round(sum(r["pnl"] for r in closed), 2), "costs": round(sum(r["cost"] for r in rows), 2),
+            "won": sum(1 for r in closed if r["pnl"] > 0)}
 
 
 def trade_detail(ledger: Ledger, position_id: int, now: datetime) -> Optional[dict]:
@@ -800,30 +807,76 @@ def risk_now(ledger: Ledger, settings: Settings, book: str, now: datetime) -> di
 
 
 def rules_today(ledger: Ledger, settings: Settings, calendar: TradingCalendar, book: str, now: datetime) -> List[tuple]:
-    """(rule, detail, state word, colour) for the Safety screen's 'Rules today' list."""
+    """(rule, detail, tag word, tag kind) for the Safety screen's 'Rules today' list (Figma W05).
+    Tag kinds: ok (green), on (brand), warn (amber), bad (red), mute."""
     sf = safety(ledger, settings, book, now)
     day = now.astimezone(IST).date()
     kill = bool(sf["kill"].get("active"))
-    out = [
-        ("Kill switch", "/kill and /resume in Telegram", "ON" if kill else "off", ui.LOSS if kill else ui.PROFIT),
-        ("Brakes on a fall from the peak", f"drawdown now {sf['drawdown']:.1f}%",
-         "clear" if sf["level"] == 0 else "on", ui.PROFIT if sf["level"] == 0 else ui.BRAKE),
-        ("Intraday daily loss stop", f"{settings.intraday.daily_loss_stop_pct:g}% of the book · "
-                                     f"{ui.inr(sf['day_loss'])} of −{ui.inr(sf['day_limit'])}",
-         "hit" if sf["halted"] else "not hit", ui.LOSS if sf["halted"] else ui.PROFIT),
-    ]
+    b = settings.brakes
+    out = [("Kill switch", "/kill and /resume in Telegram", "ON" if kill else "OFF", "bad" if kill else "ok"),
+           ("Daily loss stop", f"−{settings.intraday.daily_loss_stop_pct:g}% of the book a day · "
+                               f"{ui.inr(sf['day_loss'])} of −{ui.inr(sf['day_limit'])}",
+            "HIT" if sf["halted"] else "OK", "bad" if sf["halted"] else "ok")]
     lock = settings.intraday.daily_profit_lock_pct
     if lock:
-        out.append(("Daily profit lock", f"closes intraday at +{lock:g}% of its allocation", "armed", ui.BRAND))
-    out.append(("Every order checked", "Risk and Compliance approve each order first", "on", ui.PROFIT))
-    out.append(("Results and events days", "no new entries on known events (events.csv)",
-                "on" if settings.events_file.exists() else "file missing",
-                ui.PROFIT if settings.events_file.exists() else ui.BRAKE))
+        out.append(("Daily profit lock", f"{lock:g}% of each part's money", "OK", "ok"))
+    out.append(("Drawdown brake", f"−{sf['drawdown']:.1f}% now · first at −{b.halve_risk_at:g}%",
+                "OK" if sf["level"] == 0 else "ON", "ok" if sf["level"] == 0 else "warn"))
+    has_events = settings.events_file.exists()
+    out.append(("Results-day gate", "no new entries on known results and events" if has_events
+                else "events file missing", "ON" if has_events else "WARN", "on" if has_events else "warn"))
+    gate = ledger.gate_runs(limit=1) if hasattr(ledger, "gate_runs") else []
+    if gate:
+        g = gate[0]
+        out.append(("Release gate", f"tests {'passed' if g['passed'] else 'failed'} {g['ts'][5:16].replace('T', ' ')}",
+                    "OK" if g["passed"] else "WARN", "ok" if g["passed"] else "warn"))
+    else:
+        out.append(("Release gate", "no run yet · blocks LIVE only", "WAIT", "mute"))
+    _, feed_text, feed_colour = feed_tile(ledger, settings, calendar, now)
+    out.append(("Price feed", feed_text, "OK" if feed_colour == ui.PROFIT else "WARN" if feed_colour == ui.BRAKE
+                else "OFF", "ok" if feed_colour == ui.PROFIT else "warn" if feed_colour == ui.BRAKE else "mute"))
+    out.append(("Every order checked", "Risk and Compliance approve each order first", "ON", "on"))
     out.append(("Market day", calendar.closed_reason(day) or "NSE open today",
-                "open" if calendar.is_trading_day(day) else "closed",
-                ui.PROFIT if calendar.is_trading_day(day) else ui.MUTED))
-    out.append(("LIVE trading", "paper only until you confirm", "blocked", ui.BRAND))
+                "OPEN" if calendar.is_trading_day(day) else "CLOSED", "ok" if calendar.is_trading_day(day) else "mute"))
+    out.append(("LIVE trading", "paper only until you confirm", "LOCKED", "on"))
     return out
+
+
+def exit_rule(settings: Settings, part: str) -> str:
+    """How a position of this part is sold, in one line (the detail panel's Exit plan)."""
+    if part == "intraday":
+        r = intraday_rules(settings)
+        if r["name"] == "VWAP momentum":
+            return f"Sells on the first 5-minute close below VWAP, or at {settings.intraday.forced_exit}."
+        return f"Sells at its stop or target, or at {settings.intraday.forced_exit}."
+    if part == "swing":
+        return "Sells half at the target and trails the rest; the stop moves up, never down."
+    return "Long-term: sold only when the core rebalances."
+
+
+def universe_rank(settings: Settings, symbol: str) -> Optional[int]:
+    """The stock's place in the intraday list (1 = most traded), or None."""
+    from axon.config import DATA_DIR
+
+    path = settings.intraday_universe_file or (DATA_DIR / "intraday_universe.csv")
+    try:
+        rows = [ln.split(",")[0] for ln in path.read_text(encoding="utf-8").splitlines()
+                if ln and not ln.startswith("#")][1:]
+    except OSError:
+        return None
+    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    return rows.index(full) + 1 if full in rows else None
+
+
+def universe_symbols(settings: Settings) -> List[str]:
+    from axon.config import DATA_DIR
+
+    path = settings.intraday_universe_file or (DATA_DIR / "intraday_universe.csv")
+    try:
+        return [_clean(ln.split(",")[0]) for ln in path.read_text(encoding="utf-8").splitlines()
+                if ln and not ln.startswith("#")][1:]
+    except OSError:
+        return []
 
 
 def next_up(ledger: Ledger, settings: Settings, calendar: TradingCalendar, book: str, now: datetime,
@@ -843,4 +896,17 @@ def agents_summary(ledger: Ledger, now: datetime) -> dict:
         beat = ledger.last_beat(f"agent:{name}")
         if running and beat is not None and (now - beat).total_seconds() < 180:
             up += 1
-    return {"total": len(AGENTS), "up": up, "running": running}
+    day0 = now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    jobs = proposed = passed = 0
+    if hasattr(ledger, "messages"):
+        verdicts: Dict[int, set] = {}
+        for m in ledger.messages(since=day0, limit=20000):
+            if m["kind"] == "done":
+                jobs += 1
+            elif m["kind"] == "order.proposed":
+                proposed += 1
+            elif m["kind"] in ("risk.verdict", "compliance.verdict") and m["body"].get("decision") == "approve":
+                verdicts.setdefault(m["ref"], set()).add(m["kind"])
+        passed = sum(1 for v in verdicts.values() if len(v) == 2)
+    return {"total": len(AGENTS), "up": up, "running": running, "jobs": jobs, "proposed": proposed,
+            "passed": passed, "stuck": (len(AGENTS) - up) if running else 0}

@@ -1,8 +1,9 @@
 """Axon v2 design system for the Streamlit monitor.
 
-Source: the Figma page "Axon v2 — End-to-end (MVP + Scalable)" (light, calm, buy and sell first;
+Source: the Figma page "Axon v2 — End-to-end (MVP + Scalable)" (calm, buy and sell first;
 Groww-inspired layout with Axon's own colours). The tokens match the Figma variables
-"Axon / Color" (Light mode):
+"Axon / Color"; Dark mode is the default (THEMES below), Light mode is AXON_MONITOR_THEME=light.
+Light values:
 
   page #F5F6F8 · surface #FFFFFF · subtle #ECEEF2 · line #E7E9EE · text #111827 · muted #6B7280
   gain #08875D · loss #D33A40 · brand #4F46E5 · warn #B45309
@@ -25,26 +26,59 @@ HTML goes through `esc`.
 from __future__ import annotations
 
 import html
+import os
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------- colour tokens
-INK = "#F5F6F8"       # page background (name kept from v1: "the colour behind everything")
-SURFACE = "#FFFFFF"   # cards
-RAISED = "#ECEEF2"    # subtle fills: tracks, tiles, segmented controls
-LINE = "#E7E9EE"
-TEXT = "#111827"
-MUTED = "#6B7280"     # 4.8:1 on white
-FAINT = "#9CA3AF"     # decoration only (fails AA as text)
-PROFIT = "#08875D"    # gains and buys (4.5:1 on white)
-LOSS = "#D33A40"      # losses and sells (4.7:1 on white)
-BRAND = "#4F46E5"
-BRAKE = "#B45309"     # warnings and brakes
-CORE = BRAND
-SWING = "#0891B2"
-INTRADAY = "#D97706"
-LAB = "#7C3AED"
+# Two themes with the Figma variables' Light and Dark values. AXON_MONITOR_THEME (dark, the
+# default, or light) picks one when the monitor starts; Streamlit's own widgets get the same
+# colours from streamlit_theme_args().
+THEMES = {
+    "light": {"ink": "#F5F6F8", "surface": "#FFFFFF", "raised": "#ECEEF2", "line": "#E7E9EE", "text": "#111827",
+              "muted": "#6B7280", "faint": "#9CA3AF", "profit": "#08875D", "loss": "#D33A40", "brand": "#4F46E5",
+              "brake": "#B45309", "swing": "#0891B2", "intraday": "#D97706", "lab": "#7C3AED",
+              "gain_tint": "#E6F6EF", "loss_tint": "#FDEEEE", "brand_tint": "#EEF0FF", "warn_tint": "#FDF4E3",
+              "hover": "#FAFAFB", "selected": "#F7F7FF", "selected_line": "#D9DBFF", "warn_line": "#F3D9A8",
+              "bar": "rgba(255,255,255,.97)", "shadow": "0 1px 2px rgba(17,24,39,.04)"},
+    "dark": {"ink": "#0B0F19", "surface": "#151B27", "raised": "#1E2533", "line": "#273142", "text": "#F3F4F6",
+             "muted": "#9AA3B2", "faint": "#6B7586", "profit": "#2CC28F", "loss": "#F06A70", "brand": "#8B93FF",
+             "brake": "#F0A54A", "swing": "#22D3EE", "intraday": "#FBBF24", "lab": "#A78BFA",
+             "gain_tint": "#0F2A21", "loss_tint": "#2E1618", "brand_tint": "#1F2250", "warn_tint": "#2C2210",
+             "hover": "#1A2130", "selected": "#1A1F3A", "selected_line": "#33377A", "warn_line": "#5A4320",
+             "bar": "rgba(21,27,39,.97)", "shadow": "0 1px 2px rgba(0,0,0,.35)"},
+}
+THEME = os.getenv("AXON_MONITOR_THEME", "dark").strip().lower()
+if THEME not in THEMES:
+    THEME = "dark"
+_P = THEMES[THEME]
 
-GAIN_TINT, LOSS_TINT, BRAND_TINT, WARN_TINT = "#E6F6EF", "#FDEEEE", "#EEF0FF", "#FDF4E3"
+INK = _P["ink"]          # page background (name kept from v1: "the colour behind everything")
+SURFACE = _P["surface"]  # cards
+RAISED = _P["raised"]    # subtle fills: tracks, tiles, segmented controls
+LINE = _P["line"]
+TEXT = _P["text"]
+MUTED = _P["muted"]      # 4.8:1 on its surface
+FAINT = _P["faint"]      # decoration only (fails AA as text)
+PROFIT = _P["profit"]    # gains and buys
+LOSS = _P["loss"]        # losses and sells
+BRAND = _P["brand"]
+BRAKE = _P["brake"]      # warnings and brakes
+CORE = BRAND
+SWING = _P["swing"]
+INTRADAY = _P["intraday"]
+LAB = _P["lab"]
+
+GAIN_TINT, LOSS_TINT, BRAND_TINT, WARN_TINT = _P["gain_tint"], _P["loss_tint"], _P["brand_tint"], _P["warn_tint"]
+
+
+def streamlit_theme_args() -> List[str]:
+    """`streamlit run` flags that give Streamlit's own widgets the monitor's colours."""
+    font = f"Inter:{FONTS_URL}"
+    return [f"--theme.base={THEME}", f"--theme.primaryColor={BRAND}", f"--theme.backgroundColor={INK}",
+            f"--theme.secondaryBackgroundColor={SURFACE}", f"--theme.textColor={TEXT}",
+            f"--theme.borderColor={LINE}", f"--theme.font={font}", f"--theme.headingFont={font}",
+            f"--theme.codeFont={font}", f"--theme.sidebar.backgroundColor={SURFACE}"]
+
 
 PART_COLOUR = {"core": CORE, "swing": SWING, "intraday": INTRADAY}
 MODE_COLOUR = {"PAPER": BRAND, "LIVE": LOSS, "TEST": BRAKE, "OFF": MUTED}
@@ -124,14 +158,16 @@ CSS = f"""
   --ink:{INK}; --surface:{SURFACE}; --raised:{RAISED}; --line:{LINE}; --text:{TEXT}; --muted:{MUTED};
   --faint:{FAINT}; --profit:{PROFIT}; --loss:{LOSS}; --brand:{BRAND}; --brake:{BRAKE}; --core:{CORE};
   --swing:{SWING}; --intraday:{INTRADAY}; --gain-tint:{GAIN_TINT}; --loss-tint:{LOSS_TINT};
-  --brand-tint:{BRAND_TINT}; --warn-tint:{WARN_TINT};
+  --brand-tint:{BRAND_TINT}; --warn-tint:{WARN_TINT}; --hover:{_P['hover']}; --selected:{_P['selected']};
+  --selected-line:{_P['selected_line']}; --warn-line:{_P['warn_line']}; --bar:{_P['bar']};
+  color-scheme:{THEME};
   --head:'Inter',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif; --mono:'Inter',system-ui,sans-serif;
   {RADIUS_VARS}
   {_vars(SPACE_DESKTOP, TYPE_DESKTOP)}
   --gutter:var(--s-lg);   /* one gap between every card, row and column: 20 px desktop, 16 px phone */
   --inset:var(--s-lg);    /* padding inside every card */
   --stack:var(--s-sm);    /* gap between items inside a card */
-  --shadow:0 1px 2px rgba(17,24,39,.04);
+  --shadow:{_P['shadow']};
 }}
 @media (max-width:{MOBILE_MAX}px) {{ :root {{ {_vars(SPACE_MOBILE, TYPE_MOBILE)} }} }}
 
@@ -195,7 +231,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
   display:flex; justify-content:space-between; align-items:center; gap:var(--stack); flex-wrap:wrap;
   font:500 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-banner.alarm {{ background:var(--loss-tint); border-color:transparent; color:var(--loss); font-weight:600; }}
-.ax-banner.warn {{ background:var(--warn-tint); border-color:#F3D9A8; color:var(--text); }}
+.ax-banner.warn {{ background:var(--warn-tint); border-color:var(--warn-line); color:var(--text); }}
 .ax-row {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-sm); flex-wrap:wrap; }}
 .ax-stack {{ display:grid; gap:var(--gutter); }}
 .ax-grid {{ display:grid; gap:var(--gutter); grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));
@@ -204,7 +240,8 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-grid > * {{ height:100%; }}
 .ax-card {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--inset);
   display:flex; flex-direction:column; gap:var(--stack); box-shadow:var(--shadow); }}
-.ax-card > .ax-card-body {{ flex:1 1 auto; display:flex; flex-direction:column; gap:var(--stack); }}
+.ax-card, [class*="st-key-card"] {{ min-width:0; }}
+.ax-card > .ax-card-body {{ min-width:0; flex:1 1 auto; display:flex; flex-direction:column; gap:var(--stack); }}
 .ax-chip {{ display:inline-flex; align-items:center; gap:var(--s-xxs); padding:2px var(--s-sm);
   border-radius:var(--r-full); font:600 var(--t-body-sm) var(--body); letter-spacing:.02em; white-space:nowrap; }}
 .ax-chip i {{ width:6px; height:6px; border-radius:50%; display:inline-block; }}
@@ -216,6 +253,8 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
   font:600 var(--t-body-sm) var(--body); white-space:nowrap; }}
 [data-testid="stMarkdownContainer"] a.ax-link:hover {{ text-decoration:underline; }}
 [data-testid="stMarkdownContainer"] a:has(> .ax-card) {{ color:inherit; text-decoration:none; }}
+[data-testid="stMarkdownContainer"] :is(a.r, a.ax-pos, .ax-tl > a) {{ color:var(--text); text-decoration:none; }}
+[data-testid="stMarkdownContainer"] a.ax-pos:hover {{ background:var(--hover); }}
 
 /* KPI cards (one big number each) */
 .ax-kpis {{ display:grid; gap:var(--s-md); grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); }}
@@ -226,26 +265,30 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-kpi .s {{ font:500 var(--t-body-sm) var(--body); color:var(--muted); }}
 
 /* the buys-and-sells table: every row is a link to its trade */
-.ax-tt {{ display:grid; }}
-.ax-tt > .r {{ display:grid; grid-template-columns:var(--cols); gap:var(--s-sm); align-items:center;
+.ax-ttw {{ container-type:inline-size; overflow-x:auto; min-width:0; }}
+.ax-tt {{ display:grid; min-width:0; }}
+.ax-tt > .r {{ display:grid; grid-template-columns:var(--cols); gap:var(--s-sm); align-items:center; min-width:0;
   padding:10px var(--s-sm); border-bottom:1px solid var(--line); color:var(--text); text-decoration:none;
   font:400 var(--t-body-sm) var(--body); border-radius:var(--r-sm); }}
-.ax-tt > a.r:hover {{ background:#FAFAFB; }}
-.ax-tt > .r.sel {{ background:#F7F7FF; outline:1px solid #D9DBFF; }}
+.ax-tt > a.r:hover {{ background:var(--hover); }}
+.ax-tt > .r.sel {{ background:var(--selected); outline:1px solid var(--selected-line); }}
 .ax-tt > .r:last-child {{ border-bottom:none; }}
 .ax-tt > .r.h {{ padding:6px var(--s-sm); font:500 var(--t-body-sm) var(--body); color:var(--faint); border-bottom:1px solid var(--line);
   text-transform:uppercase; letter-spacing:.03em; }}
 .ax-tt .R {{ text-align:right; }}
 .ax-tt .m {{ color:var(--muted); }}
 .ax-tt .sym {{ font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
-.ax-tt .res {{ font-weight:600; white-space:nowrap; }}
-.ax-tt .clip {{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.ax-tt .r > span {{ min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.ax-tt .res {{ font-weight:600; }}
+.ax-tt .r > span.when {{ white-space:normal; line-height:1.25; }}   /* "22/12 14:45" wraps to two lines */
+@container (max-width:700px) {{ .ax-tt > .r {{ grid-template-columns:var(--cols-n); }} .ax-tt .o {{ display:none; }} }}
 
 /* phone trade rows */
 .ax-tl > a, .ax-tl > div {{ display:grid; grid-template-columns:auto 1fr auto; gap:var(--s-sm); align-items:center;
   padding:var(--s-sm) 0; border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; }}
 .ax-tl > :last-child {{ border-bottom:none; }}
-.ax-tl .sym {{ font:600 var(--t-body) var(--body); }}
+.ax-tl > a > div, .ax-tl > div > div {{ min-width:0; }}
+.ax-tl .sym {{ font:600 var(--t-body) var(--body); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .ax-tl .d {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-tl .a {{ font:600 var(--t-body-sm) var(--mono); text-align:right; }}
 .ax-tl .res {{ font:500 var(--t-body-sm) var(--body); text-align:right; }}
@@ -254,7 +297,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-filters {{ display:flex; gap:var(--s-xs); flex-wrap:wrap; align-items:center; }}
 .ax-filters a {{ padding:6px var(--s-sm); border-radius:var(--r-full); border:1px solid var(--line); background:var(--surface);
   color:var(--text); text-decoration:none; font:500 var(--t-body-sm) var(--body); white-space:nowrap; }}
-.ax-filters a.on {{ background:var(--text); border-color:var(--text); color:#fff; }}
+.ax-filters a.on {{ background:var(--text); border-color:var(--text); color:var(--surface); }}
 .ax-seg {{ display:inline-flex; gap:2px; padding:4px; background:var(--raised); border-radius:var(--r-md); }}
 .ax-seg a {{ padding:6px 14px; border-radius:var(--r-sm); color:var(--muted); text-decoration:none;
   font:500 var(--t-body-sm) var(--body); }}
@@ -282,11 +325,13 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-strip .l {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-strip .v {{ font:600 var(--t-body-sm) var(--body); margin-top:var(--s-3xs); }}
 
-.ax-pos {{ display:grid; grid-template-columns:1.3fr .7fr 1fr .9fr 2fr .9fr 1fr; align-items:center; gap:var(--s-sm);
+.ax-pos {{ display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr) minmax(0,1fr) minmax(0,.9fr) minmax(0,2fr)
+  minmax(0,.9fr) minmax(0,1fr); align-items:center; gap:var(--s-sm); border-radius:var(--r-sm);
   padding:var(--s-sm) 0; border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; }}
 .ax-pos:last-child {{ border-bottom:none; }}
 .ax-pos.h {{ padding:var(--s-xs) 0 var(--s-3xs); font:500 var(--t-body-sm) var(--body); color:var(--faint);
   text-transform:uppercase; letter-spacing:.03em; }}
+.ax-pos > * {{ min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .ax-pos .sym {{ font:600 var(--t-body-sm) var(--body); }}
 .ax-pos .why {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
 .ax-pos .q {{ font:400 var(--t-body-sm) var(--mono); color:var(--muted); }}
@@ -304,6 +349,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 .ax-band b {{ font:600 var(--t-body-sm) var(--body); }}
 .ax-bar {{ flex:1; min-width:120px; height:8px; background:var(--raised); border-radius:var(--r-full); overflow:hidden; }}
 .ax-bar > div {{ height:100%; border-radius:var(--r-full); }}
+.ax-card-body > .ax-bar {{ flex:none; }}   /* in a card's column, flex:1 would make the bar tall */
 .ax-split {{ display:flex; gap:3px; height:12px; border-radius:var(--r-xs); overflow:hidden; }}
 
 .ax-feed {{ display:grid; }}
@@ -351,13 +397,18 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
   padding:var(--s-sm) 0; border-bottom:1px solid var(--line); text-decoration:none; color:var(--text); }}
 .ax-list > :last-child {{ border-bottom:none; }}
 .ax-list .k {{ font:400 var(--t-body-sm) var(--body); color:var(--muted); }}
-.ax-list .v {{ font:600 var(--t-body-sm) var(--body); text-align:right; }}
+.ax-list .v {{ font:600 var(--t-body-sm) var(--body); text-align:right; min-width:0; overflow-wrap:anywhere; }}
+.ax-list .k {{ min-width:0; }}
 .ax-list a .v::after {{ content:" ›"; color:var(--muted); }}
 
-.ax-check {{ display:grid; grid-template-columns:28px 1fr auto; gap:var(--s-sm); align-items:center;
+.ax-step {{ display:grid; grid-template-columns:auto minmax(0,1fr); gap:var(--s-sm); align-items:start;
+  padding:var(--s-xs) 0; border-bottom:1px solid var(--line); font:400 var(--t-body-sm) var(--body); }}
+.ax-step:last-of-type {{ border-bottom:none; }}
+.ax-step b {{ font-weight:600; }}
+.ax-check {{ display:grid; grid-template-columns:28px minmax(0,1fr) auto; gap:var(--s-sm); align-items:center;
   padding:var(--s-xs) 0; font:400 var(--t-body-sm) var(--body); }}
 .ax-check .i {{ font:700 var(--t-body-sm) var(--body); text-align:center; border-radius:var(--r-full); padding:2px 0; }}
-.ax-check .r {{ font:600 var(--t-body-sm) var(--mono); }}
+.ax-check .r {{ font:600 var(--t-body-sm) var(--mono); text-align:right; max-width:45vw; overflow-wrap:anywhere; }}
 
 .ax-receipt {{ background:var(--ink); color:var(--text); border:1px solid var(--line); border-radius:var(--r-md);
   padding:var(--inset); font:400 var(--t-body-sm) var(--body); }}
@@ -390,7 +441,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
   .ax-head {{ align-items:flex-start; }}
   .ax-kpis {{ grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--s-xs); }}
   .ax-tabbar {{ display:grid; grid-template-columns:repeat(5,1fr); position:fixed; z-index:1000; left:0;
-    right:0; bottom:0; background:rgba(255,255,255,.97); backdrop-filter:blur(12px); border-top:1px solid var(--line);
+    right:0; bottom:0; background:var(--bar); backdrop-filter:blur(12px); border-top:1px solid var(--line);
     padding:6px 8px 10px; }}
   .ax-tabbar a {{ display:flex; flex-direction:column; align-items:center; gap:2px; padding:6px 0;
     color:var(--muted); text-decoration:none; font:500 var(--t-body-sm) var(--body); min-height:44px; }}
@@ -399,6 +450,15 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{ backgro
 }}
 @media (min-width:{MOBILE_MAX + 1}px) and (max-width:1100px) {{
   .ax-strip {{ grid-template-columns:repeat(4,minmax(0,1fr)); }}
+}}
+/* Trades: the detail panel stays in view beside the long table */
+.st-key-web_trades_table [data-testid="stColumn"]:last-child > [data-testid="stVerticalBlock"] {{ height:auto;
+  position:sticky; top:var(--s-md); align-self:flex-start; }}
+@media (max-width:1180px) {{
+  .st-key-web_trades_table [data-testid="stColumn"]:last-child {{ order:-1; }}   /* stacked: the detail comes first */
+  [class*="st-key-web"] [data-testid="stHorizontalBlock"] {{ flex-wrap:wrap !important; }}
+  [class*="st-key-web"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{ flex:1 1 100% !important;
+    width:100% !important; min-width:100% !important; }}
 }}
 @media (prefers-reduced-motion: reduce) {{ * {{ animation:none !important; transition:none !important; }} }}
 </style>
@@ -449,34 +509,41 @@ def kpis(items: Iterable[Tuple[str, str, str, str]]) -> str:
 
 def trade_table(rows: Sequence[dict], columns: Sequence[Tuple[str, str, str, str]], selected: Optional[int] = None,
                 empty: str = "No trades.") -> str:
-    """The buys-and-sells table. columns: (heading, key, css width, align 'L'|'R').
+    """The buys-and-sells table. columns: (heading, key, css width, align 'L'|'R', plus 'o' for a
+    column that drops out when the card is under 660 px wide).
     A row with 'href' becomes a link; 'side' renders as a BUY/SELL badge; 'result' uses
     'result_colour'. Rows of the selected position are highlighted."""
     if not rows:
         return f'<div class="ax-note">{esc(empty)}</div>'
     cols = " ".join(w for _, _, w, _ in columns)
-    head = '<div class="r h">' + "".join(
-        f'<span class="{"R" if a == "R" else ""}">{esc(h)}</span>' for h, _, _, a in columns) + "</div>"
+    cols_n = " ".join(w for _, _, w, a in columns if "o" not in a)
+
+    def kls(a: str) -> str:
+        return " ".join(c for c in ("R" if "R" in a else "", "o" if "o" in a else "") if c)
+
+    head = '<div class="r h">' + "".join(f'<span class="{kls(a)}">{esc(h)}</span>' for h, _, _, a in columns) + "</div>"
     out = []
     for r in rows:
         cells = []
         for _, key, _, align in columns:
-            cls = "R" if align == "R" else ""
+            cls = kls(align)
             if key == "side":
                 cells.append(f'<span>{side_badge(r["side"])}</span>')
             elif key == "result":
                 cells.append(f'<span class="res {cls}" style="color:{r.get("result_colour", TEXT)}">'
                              f'{esc(r.get("result", ""))}</span>')
             elif key == "symbol":
-                cells.append(f'<span class="sym {cls}">{esc(r["symbol"])}</span>')
-            elif key in ("time", "part", "when", "reason"):
-                cells.append(f'<span class="m clip {cls}">{esc(r.get(key, ""))}</span>')
+                cells.append(f'<span class="sym {cls}" title="{esc(r["symbol"])}">{esc(r["symbol"])}</span>')
+            elif key in ("time", "part", "Part", "when", "reason", "day"):
+                extra = " when" if key in ("time", "when") else ""
+                cells.append(f'<span class="m clip{extra} {cls}">{esc(r.get(key, ""))}</span>')
             else:
                 cells.append(f'<span class="{cls}">{esc(r.get(key, ""))}</span>')
         sel = " sel" if selected is not None and r.get("position_id") == selected else ""
         tag = (f'a class="r{sel}" href="{esc(r["href"])}" target="_self"' if r.get("href") else f'div class="r{sel}"')
         out.append(f'<{tag}>{"".join(cells)}</{tag.split()[0]}>')
-    return f'<div class="ax-tt" style="--cols:{cols}">{head}{"".join(out)}</div>'
+    return (f'<div class="ax-ttw"><div class="ax-tt" style="--cols:{cols};--cols-n:{cols_n}">{head}'
+            f'{"".join(out)}</div></div>')
 
 
 def trade_rows_phone(rows: Sequence[dict], empty: str = "No trades.") -> str:
@@ -486,7 +553,8 @@ def trade_rows_phone(rows: Sequence[dict], empty: str = "No trades.") -> str:
     out = []
     for r in rows:
         tag = f'a href="{esc(r["href"])}" target="_self"' if r.get("href") else "div"
-        out.append(f'<{tag}>{side_badge(r["side"])}<div><div class="sym">{esc(r["symbol"])}</div>'
+        sq = "buy" if r["side"] == "BUY" else "sell"
+        out.append(f'<{tag}><span class="ax-sq {sq}">{esc(r["side"])}</span><div><div class="sym">{esc(r["symbol"])}</div>'
                    f'<div class="d">{esc(r["qty"])} @ {esc(r["price"])} · {esc(r.get("when") or r["time"])}</div></div>'
                    f'<div><div class="a">{esc(r["value"])}</div><div class="res" style="color:'
                    f'{r.get("result_colour", MUTED)}">{esc(r.get("result", ""))}</div></div></{tag.split()[0]}>')
@@ -702,6 +770,7 @@ def kv_list(rows: Sequence[Tuple[str, str]], links: Optional[Sequence[str]] = No
     for i, (k, v) in enumerate(rows):
         href = links[i] if links and i < len(links) and links[i] else ""
         tag = f'a href="{esc(href)}" target="_self"' if href else "div"
+        v = str(v).replace("+₹", "+\u2060₹").replace("−₹", "−\u2060₹")  # a sign never wraps away from its amount
         out.append(f'<{tag}><span class="k">{esc(k)}</span><span class="v">{esc(v)}</span></{tag.split()[0]}>')
     return f'<div class="ax-list">{"".join(out)}</div>'
 
@@ -773,3 +842,370 @@ def grid(items: Sequence[str], four: bool = False) -> str:
 
 def banner(text_html: str, alarm: bool = False, warn: bool = False) -> str:
     return f'<div class="ax-banner{" alarm" if alarm else " warn" if warn else ""}">{text_html}</div>'
+
+
+# ====================================================================== Figma kit (MVP frames W01-W07, M02-M11)
+# The shell and the pieces the Figma MVP screens are built from: sidebar, top bar, buttons,
+# status tags, area chart with B/S markers, the exit-plan rail, tick rows, toggles and the
+# icon list. Sizes follow the frames: page title 26, card title 16, body 14, labels 12.
+AGENT_DOT = {"supervisor": "#8B5CF6", "data": "#06B6D4", "research": "#F59E0B", "trading": "#10B981",
+             "risk": "#EF4444", "compliance": "#EC4899", "analytics": "#22C55E", "learning": "#A855F7",
+             "peer_review": "#3B82F6"}
+
+KIT_CSS = f"""
+<style>
+:root {{ --on-fill:#FFFFFF; --brand-fill:#4F46E5; --danger-fill:#DC3A40; }}
+/* ---- shell: sidebar */
+[data-testid="stSidebar"] {{ min-width:256px !important; max-width:256px !important; }}
+[data-testid="stSidebarHeader"], [data-testid="stSidebarNav"] {{ display:none !important; }}
+[data-testid="stSidebarUserContent"] {{ padding:var(--s-lg) var(--s-md) var(--s-md) !important; }}
+.ax-sb {{ display:flex; flex-direction:column; min-height:calc(100vh - 40px); gap:var(--s-xl); }}
+.ax-brand {{ display:flex; align-items:center; gap:10px; padding:var(--s-3xs) var(--s-xs); }}
+.ax-brand .m {{ width:32px; height:32px; border-radius:9px; background:var(--brand-fill); color:var(--on-fill); display:grid;
+  place-items:center; font:700 17px/1 var(--head); }}
+.ax-brand .w {{ font:700 20px/1 var(--head); letter-spacing:-.01em; color:var(--text); }}
+.ax-nav {{ display:grid; gap:4px; }}
+[data-testid="stMarkdownContainer"] .ax-nav a {{ display:flex; align-items:center; gap:var(--s-sm); padding:9px var(--s-sm);
+  border-radius:var(--r-sm); color:var(--muted); text-decoration:none; font:500 14px/1.2 var(--body); }}
+[data-testid="stMarkdownContainer"] .ax-nav a:hover {{ background:var(--hover); color:var(--text); }}
+[data-testid="stMarkdownContainer"] .ax-nav a.on {{ background:var(--brand-tint); color:var(--brand); font-weight:600; }}
+.ax-nav svg {{ width:18px; height:18px; flex:none; }}
+.ax-sbnote {{ margin-top:auto; background:var(--raised); border-radius:var(--r-md); padding:var(--s-sm) var(--s-md);
+  display:grid; gap:var(--s-xs); font:400 12px/1.45 var(--body); color:var(--muted); }}
+.ax-sbnote .ax-tag {{ justify-self:start; }}
+
+/* ---- shell: top bar (web) */
+.st-key-web_topbar {{ background:var(--surface); border-bottom:1px solid var(--line);
+  margin:calc(-1 * var(--s-xl)) calc(-1 * var(--s-xxl)) var(--s-3xs) !important; padding:10px var(--s-xxl) !important;
+  width:calc(100% + 2 * var(--s-xxl)) !important; max-width:none !important; }}
+.st-key-web_topbar [data-testid="stSelectbox"] [data-baseweb="select"] > div {{ background:var(--raised);
+  border-color:var(--line); border-radius:var(--r-sm); min-height:38px; }}
+.ax-topr {{ display:flex; gap:var(--s-xs); align-items:center; justify-content:flex-end; flex-wrap:wrap; }}
+[data-testid="stHeader"] {{ pointer-events:none; height:0 !important; }}
+[data-testid="stHeader"] * {{ pointer-events:auto; }}
+
+/* ---- status tags and buttons */
+.ax-tag {{ display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:var(--r-full);
+  font:600 12px/1.5 var(--body); letter-spacing:.02em; white-space:nowrap; }}
+.ax-tag i {{ width:6px; height:6px; border-radius:50%; background:currentColor; display:inline-block; }}
+.ax-tag.ok {{ background:var(--gain-tint); color:var(--profit); }}
+.ax-tag.bad {{ background:var(--loss-tint); color:var(--loss); }}
+.ax-tag.warn {{ background:var(--warn-tint); color:var(--brake); }}
+.ax-tag.on {{ background:var(--brand-tint); color:var(--brand); }}
+.ax-tag.mute {{ background:var(--raised); color:var(--muted); }}
+[data-testid="stMarkdownContainer"] a.ax-btn {{ display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  padding:8px 16px; border-radius:var(--r-sm); font:600 14px/1.2 var(--body); text-decoration:none; white-space:nowrap;
+  border:1px solid var(--line); background:var(--surface); color:var(--text); }}
+[data-testid="stMarkdownContainer"] a.ax-btn:hover {{ background:var(--hover); }}
+[data-testid="stMarkdownContainer"] a.ax-btn.primary {{ background:var(--brand-fill); border-color:var(--brand-fill); color:var(--on-fill); }}
+[data-testid="stMarkdownContainer"] a.ax-btn.danger {{ border-color:var(--loss); color:var(--loss); background:transparent; }}
+[data-testid="stMarkdownContainer"] a.ax-btn.danger-solid {{ background:var(--danger-fill); border-color:var(--danger-fill); color:var(--on-fill); }}
+[data-testid="stMarkdownContainer"] a.ax-btn.wide {{ flex:1; }}
+.ax-btns {{ display:flex; gap:var(--s-sm); align-items:center; flex-wrap:wrap; }}
+
+/* ---- page head and card heads */
+.ax-phead {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-md); flex-wrap:wrap;
+  margin-bottom:var(--s-xs); }}
+[data-testid="stMarkdownContainer"] .ax-phead .ax-title {{ font-size:26px; }}
+.ax-phead .ax-sub {{ font-size:14px; }}
+.ax-ch {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-sm); flex-wrap:wrap; }}
+.ax-ch .t {{ font:600 16px/1.3 var(--body); color:var(--text); }}
+.ax-ch .r {{ display:flex; gap:var(--s-md); align-items:center; font:400 13px var(--body); color:var(--muted); }}
+.ax-eye {{ font:600 12px var(--body); color:var(--muted); letter-spacing:.05em; text-transform:uppercase; }}
+.ax-crumb {{ font:500 14px var(--body); color:var(--muted); }}
+[data-testid="stMarkdownContainer"] .ax-crumb a {{ color:var(--brand); text-decoration:none; }}
+.ax-big {{ font:700 30px/1.15 var(--mono); letter-spacing:-.02em; }}
+.ax-mid {{ font:700 22px/1.2 var(--mono); letter-spacing:-.01em; }}
+.ax-p {{ font:400 14px/1.55 var(--body); color:var(--muted); }}
+.ax-hr {{ border:none; border-top:1px solid var(--line); margin:var(--s-3xs) 0; }}
+.ax-dots {{ display:flex; gap:var(--s-md); align-items:center; flex-wrap:wrap; font:500 13px var(--body); color:var(--muted); }}
+.ax-dots i {{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }}
+
+/* ---- Figma tables: small uppercase heads, 14 px rows */
+.ax-tt > .r {{ font-size:14px; padding:12px var(--s-sm); gap:var(--s-xs); }}
+.ax-tt > .r.h {{ font:500 12px var(--body); color:var(--muted); padding:4px var(--s-sm) 8px; letter-spacing:.04em; }}
+.ax-side {{ font:700 12px/1.4 var(--body); padding:3px 9px; border-radius:6px; letter-spacing:.03em; }}
+.ax-tt .dot {{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; }}
+.ax-tt .b {{ font-weight:600; color:var(--text); }}
+
+/* ---- KPI cards: label 13, value 22 */
+.ax-kpi {{ padding:var(--s-md) var(--s-lg); }}
+.ax-kpi .l {{ font-size:13px; }}
+.ax-kpi .v {{ font-size:22px; margin:6px 0 4px; }}
+.ax-kpi .s {{ font-size:12px; }}
+
+/* ---- charts */
+.ax-area svg {{ width:100%; height:auto; display:block; overflow:visible; }}
+.ax-xrail svg {{ width:100%; height:24px; display:block; }}
+.ax-xrail .lb {{ display:flex; justify-content:space-between; gap:var(--s-xs); font:500 13px var(--mono); margin-top:var(--s-xs); }}
+.ax-bul {{ margin:0; padding-left:18px; font:400 13px/1.7 var(--body); color:var(--muted); }}
+[data-testid="stMarkdownContainer"] .ax-bul li {{ font-size:13px; line-height:1.6; margin:0 0 4px; padding:0; color:var(--muted); }}
+
+/* ---- tick rows, rule rows, toggles, dot rows */
+.ax-tick {{ display:grid; grid-template-columns:22px minmax(0,1fr) auto; gap:var(--s-sm); align-items:center; padding:6px 0; }}
+.ax-tick .i {{ width:22px; height:22px; border-radius:50%; display:grid; place-items:center; font:700 12px var(--body); }}
+.ax-tick .n {{ font:500 14px var(--body); }} .ax-tick .s {{ font:400 12px var(--body); color:var(--muted); }}
+.ax-tick .r {{ font:400 12px var(--mono); color:var(--muted); }}
+.ax-rl > div {{ display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--s-sm); align-items:center; padding:7px 0; }}
+.ax-rl .n {{ font:600 14px var(--body); }} .ax-rl .s {{ font:400 12px var(--body); color:var(--muted); }}
+.ax-kv > div {{ display:flex; justify-content:space-between; gap:var(--s-sm); padding:6px 0; font:400 14px var(--body); }}
+.ax-kv .k {{ color:var(--muted); min-width:0; }} .ax-kv .v {{ font-weight:600; text-align:right; min-width:0; overflow-wrap:anywhere; }}
+.ax-kv > div.sep {{ border-bottom:1px solid var(--line); padding:10px 0; }}
+.ax-kv > div.sep:last-child {{ border-bottom:none; }}
+.ax-tog {{ width:36px; height:20px; border-radius:999px; background:var(--raised); position:relative; display:inline-block;
+  flex:none; border:1px solid var(--line); }}
+.ax-tog::after {{ content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--muted); }}
+.ax-tog.on {{ background:var(--brand-fill); border-color:var(--brand-fill); }}
+.ax-tog.on::after {{ left:18px; background:var(--on-fill); }}
+.ax-prt > div {{ display:grid; grid-template-columns:10px minmax(0,1fr) auto; gap:var(--s-sm); align-items:center; padding:6px 0; }}
+.ax-prt i {{ width:10px; height:10px; border-radius:50%; }}
+.ax-prt .n {{ font:600 14px var(--body); }} .ax-prt .s {{ font:400 12px var(--body); color:var(--muted); }}
+.ax-prt .p {{ font:600 14px var(--mono); }}
+.ax-split {{ height:10px; }}
+
+/* ---- phone pieces */
+.ax-sq {{ width:40px; height:40px; border-radius:10px; display:grid; place-items:center; font:700 12px var(--body); flex:none;
+  letter-spacing:.03em; }}
+.ax-sq.buy {{ background:var(--gain-tint); color:var(--profit); }} .ax-sq.sell {{ background:var(--loss-tint); color:var(--loss); }}
+.ax-tl > a, .ax-tl > div {{ grid-template-columns:auto minmax(0,1fr) auto; }}
+.ax-tl .a {{ font-size:15px; }}
+.ax-tl .res {{ font-size:13px; }}
+.ax-tl .d {{ font-size:13px; }}
+.ax-ml > a, .ax-ml > div {{ display:grid; grid-template-columns:40px minmax(0,1fr) auto 14px; gap:var(--s-sm); align-items:center;
+  padding:var(--s-sm) 0; border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; }}
+[data-testid="stMarkdownContainer"] .ax-ml > a {{ color:var(--text); text-decoration:none; }}
+.ax-ml > :last-child {{ border-bottom:none; }}
+.ax-ml .ib {{ width:40px; height:40px; border-radius:10px; display:grid; place-items:center; background:var(--raised); }}
+.ax-ml .ib svg {{ width:20px; height:20px; }}
+.ax-ml .n {{ font:600 15px var(--body); }} .ax-ml .s {{ font:400 13px var(--body); color:var(--muted); }}
+.ax-ml .r {{ font:500 13px var(--body); }} .ax-ml .c {{ color:var(--muted); font:600 16px var(--body); }}
+.ax-heroc {{ background:var(--brand-fill); color:var(--on-fill); border-radius:var(--r-lg); padding:var(--s-lg); display:grid; gap:6px; }}
+.ax-heroc .l {{ font:500 13px var(--body); opacity:.85; }} .ax-heroc .v {{ font:700 28px var(--mono); }}
+.ax-heroc .s {{ font:400 13px/1.45 var(--body); opacity:.85; }}
+.ax-cols3 {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }}
+.ax-cols3 > div {{ padding:0 var(--s-sm); border-left:1px solid var(--line); min-width:0; }}
+.ax-cols3 > div:first-child {{ border-left:none; padding-left:0; }}
+.ax-cols3 .v {{ font:700 15px var(--mono); }} .ax-cols3 .l {{ font:400 12px var(--body); color:var(--muted); }}
+.ax-note-b {{ background:var(--brand-tint); color:var(--brand); border-radius:var(--r-md); padding:10px var(--s-md);
+  font:500 13px var(--body); }}
+.ax-okcard {{ background:var(--gain-tint); border:1px solid transparent; border-radius:var(--r-lg); padding:var(--s-md) var(--s-lg); }}
+.ax-okcard .t {{ font:600 16px var(--body); color:var(--profit); }}
+.ax-okcard.warn {{ background:var(--warn-tint); }} .ax-okcard.warn .t {{ color:var(--brake); }}
+.ax-slide {{ display:flex; align-items:center; gap:var(--s-sm); background:var(--loss-tint); border-radius:999px; padding:6px;
+  color:var(--loss); font:600 14px var(--body); }}
+.ax-slide b {{ width:40px; height:40px; border-radius:50%; background:var(--danger-fill); color:var(--on-fill); display:grid; place-items:center; }}
+.ax-pcard {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--s-md); display:grid; gap:6px; }}
+[data-testid="stMarkdownContainer"] a.ax-pcard {{ color:var(--text); text-decoration:none; }}
+.ax-pcard .sym {{ font:700 15px var(--body); }}
+.ax-pcard .s {{ font:400 13px var(--body); color:var(--muted); }}
+.ax-pcard svg {{ width:100%; height:22px; display:block; }}
+.ax-phtop {{ display:flex; justify-content:space-between; align-items:flex-end; gap:var(--s-sm); }}
+[data-testid="stMarkdownContainer"] .ax-phtop .ax-title {{ font-size:26px; }}
+.ax-segfull {{ display:grid; grid-auto-flow:column; grid-auto-columns:1fr; }}
+.ax-segfull a {{ text-align:center; }}
+.ax-scrollx {{ display:flex; gap:var(--s-xs); overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; }}
+.ax-scrollx a {{ flex:none; }}
+@media (max-width:{MOBILE_MAX}px) {{ .ax-kpi .v {{ font-size:20px; }} }}
+</style>
+"""
+CSS = CSS + KIT_CSS
+
+_ICONS.update({
+    "agents": '<circle cx="12" cy="5.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+              '<circle cx="5.5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+              '<circle cx="18.5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+              '<path d="M10.8 7.7L6.7 15.8M13.2 7.7l4.1 8.1M8 18h8" fill="none" stroke="currentColor" stroke-width="2"/>',
+    "reports": '<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" fill="none" stroke="currentColor" '
+               'stroke-width="2" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" '
+               'stroke-width="2" stroke-linejoin="round"/>',
+    "learning": '<path d="M4 20h16M6 20V10l6 3 6-3v10M12 13V4m0 0l-3 3m3-3l3 3" fill="none" stroke="currentColor" '
+                'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    "settings": '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/>'
+                '<path d="M12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" '
+                'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    "alerts": '<path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="2" '
+              'stroke-linecap="round" stroke-linejoin="round"/>',
+    "send": '<path d="M21 3L3 10.5l7 3 3 7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
+    "wallet": '<rect x="3" y="6" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>'
+              '<path d="M3 10h18M16 15h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    "search": '<circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/>'
+              '<path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+})
+
+
+def icon(name: str, colour: str = "currentColor") -> str:
+    return f'<svg viewBox="0 0 24 24" aria-hidden="true" style="color:{colour}">{_ICONS[name]}</svg>'
+
+
+NAV = [("home", "Home", "/"), ("trades", "Trades", "/trades"), ("positions", "Positions", "/positions"),
+       ("safety", "Safety", "/safety"), ("agents", "Agents", "/agents"), ("reports", "Reports", "/reports"),
+       ("learning", "Learning", "/learning"), ("settings", "Settings", "/me")]
+
+
+def tag(text: str, kind: str = "ok", dot: bool = False) -> str:
+    """A status word on a tinted pill: ok (green), bad (red), warn (amber), on (brand), mute."""
+    return f'<span class="ax-tag {kind}">{"<i></i>" if dot else ""}{esc(text)}</span>'
+
+
+def btn(label: str, href: str, kind: str = "", title: str = "") -> str:
+    """A link drawn as a button (the monitor is read-only: buttons only move between pages)."""
+    t = f' title="{esc(title)}"' if title else ""
+    return f'<a class="ax-btn {kind}" href="{esc(href)}" target="_self"{t}>{esc(label)}</a>'
+
+
+def sidebar(active: str, book: str = "paper") -> str:
+    links = "".join(f'<a href="{h}" target="_self" class="{"on" if k == active else ""}"'
+                    f'{" aria-current=page" if k == active else ""}>{icon(k)}<span>{esc(t)}</span></a>'
+                    for k, t, h in NAV)
+    return (f'<div class="ax-sb"><div class="ax-brand"><span class="m">a</span><span class="w">axon</span></div>'
+            f'<nav class="ax-nav" aria-label="Main">{links}</nav>'
+            f'<div class="ax-sbnote">{tag(book.upper(), "on", dot=True)}'
+            f'<span>Paper money only. LIVE stays parked until you confirm.</span></div></div>')
+
+
+def topbar_right(market: str, open_: bool, book: str = "paper") -> str:
+    return (f'<div class="ax-topr">{tag(market, "ok" if open_ else "mute", dot=True)}{tag(book.upper(), "on", dot=True)}'
+            + btn("Stop new trades", "/safety#stop", "danger", "Send /kill to Axon in Telegram") + "</div>")
+
+
+def page_head(title: str, sub: str = "", right: str = "") -> str:
+    return (f'<div class="ax-phead"><div><div class="ax-title">{esc(title)}</div>'
+            + (f'<div class="ax-sub">{esc(sub)}</div>' if sub else "") + f'</div><div class="ax-btns">{right}</div></div>')
+
+
+def phone_head(title: str, book: str = "paper", above: str = "") -> str:
+    return (f'<div class="ax-phtop"><div>' + (f'<div class="ax-sub">{esc(above)}</div>' if above else "")
+            + f'<div class="ax-title">{esc(title)}</div></div>{tag(book.upper(), "on", dot=True)}</div>')
+
+
+def card_head(title: str, right: str = "") -> str:
+    return f'<div class="ax-ch"><div class="t">{esc(title)}</div><div class="r">{right}</div></div>'
+
+
+def kcard(title: str, body: str, right: str = "", style: str = "", cls: str = "") -> str:
+    """A card with the Figma card head: title left, small grey text or links right."""
+    return (f'<div class="ax-card {cls}" style="{style}">' + (card_head(title, right) if title or right else "")
+            + f'<div class="ax-card-body">{body}</div></div>')
+
+
+def area(values: Sequence[float], colour: str = PROFIT, height: int = 120, width: int = 600,
+         markers: Sequence[Tuple[int, str, str]] = (), fill: bool = True) -> str:
+    """An area sparkline. markers: (index, letter 'B'|'S', time label) drawn as circles with a
+    dark time pill above, as on the Figma stock screen."""
+    vals = [float(v) for v in values if v is not None]
+    if len(vals) < 2:
+        return '<div class="ax-p">Not enough prices yet for a line.</div>'
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or (abs(hi) * 0.01 or 1.0)
+    top, bot = 28 if markers else 6, 6
+    xs = [i / (len(vals) - 1) * (width - 4) + 2 for i in range(len(vals))]
+    ys = [top + (1 - (v - lo) / span) * (height - top - bot) for v in vals]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+    poly = (f'<polygon points="2,{height} {line} {xs[-1]:.1f},{height}" fill="{_alpha(colour, .12)}"/>' if fill else "")
+    shape = ("" if markers else f' preserveAspectRatio="none" style="height:{height}px"')
+    out = [f'<svg viewBox="0 0 {width} {height}"{shape} role="img" aria-label="price line">{poly}'
+           f'<polyline points="{line}" fill="none" stroke="{colour}" stroke-width="2.2" stroke-linejoin="round"/>']
+    for i, letter, label in markers:
+        if not 0 <= i < len(vals):
+            continue
+        c = PROFIT if letter == "B" else LOSS
+        x, y = xs[i], ys[i]
+        if label:
+            w = 8 + 7 * len(label)
+            out.append(f'<rect x="{x - w / 2:.1f}" y="{max(0, y - 34):.1f}" width="{w}" height="18" rx="5" fill="{TEXT}"/>'
+                       f'<text x="{x:.1f}" y="{max(0, y - 34) + 13:.1f}" text-anchor="middle" fill="{SURFACE}" '
+                       f'font-family="Inter" font-size="11" font-weight="600">{esc(label)}</text>')
+        out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="{c}"/><text x="{x:.1f}" y="{y + 4:.1f}" '
+                   f'text-anchor="middle" fill="#fff" font-family="Inter" font-size="10" font-weight="700">{letter}</text>')
+    return f'<div class="ax-area">{"".join(out)}</svg></div>'
+
+
+def exit_rail(stop: Optional[float], entry: float, now: float, target: Optional[float] = None) -> str:
+    """The exit plan: stop (red) · entry (dark) · price now (green or red), labels under the rail."""
+    pts = [p for p in (stop, entry, now, target) if p]
+    lo, hi = min(pts), max(pts)
+    span = (hi - lo) or 1.0
+    x = lambda p: 8 + (p - lo) / span * 384  # noqa: E731
+    c = PROFIT if now >= entry else LOSS
+    parts = [f'<line x1="8" y1="12" x2="392" y2="12" stroke="{RAISED}" stroke-width="4" stroke-linecap="round"/>',
+             f'<line x1="{min(x(entry), x(now)):.1f}" y1="12" x2="{max(x(entry), x(now)):.1f}" y2="12" stroke="{c}" '
+             f'stroke-width="4" stroke-linecap="round"/>']
+    if stop:
+        parts.append(f'<circle cx="{x(stop):.1f}" cy="12" r="6" fill="{LOSS}"/>')
+    if target:
+        parts.append(f'<circle cx="{x(target):.1f}" cy="12" r="5" fill="none" stroke="{PROFIT}" stroke-width="2"/>')
+    parts.append(f'<circle cx="{x(entry):.1f}" cy="12" r="6" fill="{TEXT}"/><circle cx="{x(now):.1f}" cy="12" r="6" fill="{c}"/>')
+    labels = ((f'<span style="color:{LOSS}">Stop {inr(stop, 2)}</span>' if stop else '<span class="ax-muted">No stop</span>')
+              + f'<span>Entry {inr(entry, 2)}</span><span style="color:{c}">Now {inr(now, 2)}</span>')
+    return (f'<div class="ax-xrail"><svg viewBox="0 0 400 24" preserveAspectRatio="none" role="img" '
+            f'aria-label="stop, entry and price now">{"".join(parts)}</svg><div class="lb">{labels}</div></div>')
+
+
+def ticks(items: Sequence[Tuple[bool, str, str, str]]) -> str:
+    """(ok, name, small line, time) rows with a round tick."""
+    return "".join(
+        f'<div class="ax-tick"><span class="i" style="color:{PROFIT if ok else BRAKE};background:'
+        f'{GAIN_TINT if ok else WARN_TINT}">{"✓" if ok else "!"}</span><div><div class="n">{esc(n)}</div>'
+        + (f'<div class="s">{esc(s)}</div>' if s else "") + f'</div><span class="r">{esc(t)}</span></div>'
+        for ok, n, s, t in items)
+
+
+def rule_rows(items: Sequence[Tuple[str, str, str, str]]) -> str:
+    """(name, detail, tag word, tag kind)."""
+    return '<div class="ax-rl">' + "".join(
+        f'<div><div><div class="n">{esc(n)}</div><div class="s">{esc(s)}</div></div>{tag(w, k)}</div>'
+        for n, s, w, k in items) + "</div>"
+
+
+def kv(rows: Sequence[Tuple[str, str]], colours: Optional[Sequence[str]] = None, sep: bool = False,
+       raw: bool = False) -> str:
+    """Label left, value right. With raw=True values are HTML (tags, toggles) and must be escaped by the caller."""
+    out = []
+    for i, (k, v) in enumerate(rows):
+        c = colours[i] if colours and i < len(colours) and colours[i] else ""
+        v = str(v) if raw else esc(str(v).replace("+₹", "+\u2060₹").replace("−₹", "−\u2060₹"))
+        out.append(f'<div class="{"sep" if sep else ""}"><span class="k">{esc(k)}</span>'
+                   f'<span class="v"{f" style=color:{c}" if c else ""}>{v}</span></div>')
+    return f'<div class="ax-kv">{"".join(out)}</div>'
+
+
+def toggle(on: bool) -> str:
+    return f'<span class="ax-tog{" on" if on else ""}" role="img" aria-label="{"on" if on else "off"}"></span>'
+
+
+def part_rows(items: Sequence[Tuple[str, str, str, str]]) -> str:
+    """Money by part: (name, small line, share text, colour)."""
+    return '<div class="ax-prt">' + "".join(
+        f'<div><i style="background:{c}"></i><div><div class="n">{esc(n)}</div><div class="s">{esc(s)}</div></div>'
+        f'<span class="p">{esc(p)}</span></div>' for n, s, p, c in items) + "</div>"
+
+
+def menu_list(items: Sequence[Tuple[str, str, str, str, str, str]]) -> str:
+    """The phone More list: (icon, colour, title, sub, right text, href)."""
+    out = []
+    for ic, colour, title, sub, right, href in items:
+        out.append(f'<a href="{esc(href)}" target="_self"><span class="ib" style="color:{colour};background:'
+                   f'{_alpha(colour, .12)}">{icon(ic)}</span><div><div class="n">{esc(title)}</div>'
+                   f'<div class="s">{esc(sub)}</div></div><span class="r">{right}</span><span class="c">›</span></a>')
+    return f'<div class="ax-ml">{"".join(out)}</div>'
+
+
+def grid_table(columns: Sequence[Tuple[str, str, str]], rows: Sequence[Sequence[str]], hrefs: Sequence[str] = (),
+               selected: int = -1) -> str:
+    """A table of ready-made HTML cells. columns: (heading, css width, align 'L'|'R' + 'o' optional)."""
+    cols = " ".join(w for _, w, _ in columns)
+    cols_n = " ".join(w for _, w, a in columns if "o" not in a)
+
+    def k(a: str) -> str:
+        return " ".join(c for c in ("R" if "R" in a else "", "o" if "o" in a else "") if c)
+
+    head = '<div class="r h">' + "".join(f'<span class="{k(a)}">{esc(h)}</span>' for h, _, a in columns) + "</div>"
+    body = []
+    for i, cells in enumerate(rows):
+        inner = "".join(f'<span class="{k(a)}">{c}</span>' for (_, _, a), c in zip(columns, cells))
+        sel = " sel" if i == selected else ""
+        href = hrefs[i] if i < len(hrefs) else ""
+        body.append(f'<a class="r{sel}" href="{esc(href)}" target="_self">{inner}</a>' if href
+                    else f'<div class="r{sel}">{inner}</div>')
+    return (f'<div class="ax-ttw"><div class="ax-tt" style="--cols:{cols};--cols-n:{cols_n}">{head}{"".join(body)}'
+            f'</div></div>')

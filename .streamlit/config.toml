@@ -1,19 +1,20 @@
-# Axon monitor theme, v2 light: tokens from the Figma page "Axon v2 — End-to-end (MVP + Scalable)"
-# (see src/axon/web/ui.py)
+# Axon monitor theme, v2: tokens from the Figma page "Axon v2 — End-to-end (MVP + Scalable)", Dark mode.
+# `python -m axon monitor` passes the same colours as flags from src/axon/web/ui.py, so
+# AXON_MONITOR_THEME=light in .env switches the whole monitor to the Light mode.
 [theme]
-base = "light"
-primaryColor = "#4F46E5"
-backgroundColor = "#F5F6F8"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#111827"
-borderColor = "#E7E9EE"
+base = "dark"
+primaryColor = "#8B93FF"
+backgroundColor = "#0B0F19"
+secondaryBackgroundColor = "#151B27"
+textColor = "#F3F4F6"
+borderColor = "#273142"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
 headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
 codeFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
 baseRadius = "12px"
 
 [theme.sidebar]
-backgroundColor = "#FFFFFF"
+backgroundColor = "#151B27"
 
 [client]
 toolbarMode = "viewer"
