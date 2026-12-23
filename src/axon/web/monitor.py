@@ -9,21 +9,24 @@ which only your own signed-in devices can use.
 
   python -m axon monitor        # http://127.0.0.1:8501
 
-Shell (Figma W01-W07): sidebar Home · Trades · Positions · Safety · Agents · Reports · Learning ·
-Settings with the PAPER note, and a top bar with search, the market and book pills and "Stop new
-trades" (a link to the Telegram commands). The screens are in pages.py and screens.py.
+Shell (Figma v3, WB01-WB15): sidebar Home · Trades · Positions · Safety · Money · Strategies ·
+Reports · System · Settings with the PAPER card, and a top bar with search, price freshness, the
+market and book pills, Alerts with today's count and "Stop new trades" (a link to the Telegram
+commands). The screens are in pages.py and screens.py.
 
 Pages (URL)            web (sidebar)              phone (tab bar: Home · Trades · Positions · Safety · More)
-  /                    Home                       Home: today's buys and sells
+  /                    Home                       Home
   /trades?id=N         Trades + trade detail      Trades
   /positions           Positions                  Positions
   /stock?symbol=X      (from a stock)             Stock chart with B/S markers
   /safety              Safety                     Safety
-  /agents              Agents                     More › Agents
-  /learning            Learning                   More › Strategies
-  /reports /brief /wrap /alerts /income           More › …
-  /modes /me           Modes (LIVE readiness), Settings
-  /replay?id=N         (from a trade)             Full trade replay
+  /money               Money                      More › Money
+  /strategies          Strategies and LIVE        More › Strategies
+  /reports             Reports and learning       More › Reports
+  /system              System                     More › System
+  /me                  Settings                   More › Settings
+  /alerts              (top bar)                  More › Alerts
+  /agents /brief /wrap /income /modes /replay?id=N   detail pages reached from the screens above
 """
 
 from __future__ import annotations
@@ -47,9 +50,9 @@ st.markdown(ui.CSS, unsafe_allow_html=True)
 
 # Which sidebar item lights up for each page (hidden pages light up their parent).
 ACTIVE = {"": "home", "trades": "trades", "replay": "trades", "positions": "positions", "stock": "positions",
-          "safety": "safety", "agents": "agents", "reports": "reports", "brief": "reports", "wrap": "reports",
-          "alerts": "reports", "income": "reports", "learning": "learning", "modes": "settings", "me": "settings",
-          "more": "settings"}
+          "safety": "safety", "money": "money", "income": "money", "strategies": "strategies", "learning": "strategies",
+          "modes": "strategies", "reports": "reports", "brief": "reports", "wrap": "reports", "system": "system",
+          "agents": "system", "alerts": "", "me": "settings", "more": "settings"}
 
 
 @st.cache_data(ttl=3600)
@@ -76,12 +79,16 @@ def _topbar() -> None:
     """Search (left) and the market, book and stop pills (right), as on every Figma web frame."""
     ledger, settings, cal, now = screens._ledger(), load_settings(), screens._calendar(), now_ist()
     eng = views.engine(ledger, cal, now, settings.cycle_minutes)
+    fresh, fresh_kind = views.freshness(ledger, settings, cal, now)
+    market = f"{eng['market'].capitalize()} · {now:%H:%M}"
+    if not eng["in_session"] and (not cal.is_trading_day(now.date()) or now.strftime("%H:%M") >= "15:30"):
+        market = f"Market closed · opens {views.next_market_day(cal, now):%a} 09:15"
     with st.container(key="web_topbar", horizontal=True, vertical_alignment="center",
                       horizontal_alignment="distribute"):
         st.selectbox("Search a stock or a trade", _search_options(), index=None, key="search", on_change=_go,
-                     placeholder="Search a stock or a trade", label_visibility="collapsed", width=380)
-        st.markdown(ui.topbar_right(f"{eng['market'].capitalize()} · {now:%H:%M}", eng["in_session"],
-                                    screens._book()), unsafe_allow_html=True, width="content")
+                     placeholder="Search a stock or a trade", label_visibility="collapsed", width=320)
+        st.markdown(ui.topbar_right(market, eng["in_session"], screens._book(), fresh, fresh_kind,
+                                    views.alerts_unread(ledger, now)), unsafe_allow_html=True, width="content")
 
 
 stock_page = st.Page(screens.stock_screen, title="Stock", url_path="stock")
@@ -90,10 +97,13 @@ page = st.navigation([
     st.Page(screens.trades_screen, title="Trades", url_path="trades"),
     st.Page(screens.positions_screen, title="Positions", url_path="positions"),
     st.Page(screens.safety_screen, title="Safety", url_path="safety"),
-    st.Page(screens.agents_screen, title="Agents", url_path="agents"),
+    st.Page(screens.money_screen, title="Money", url_path="money"),
+    st.Page(screens.strategies_screen, title="Strategies", url_path="strategies"),
     st.Page(screens.reports_screen, title="Reports", url_path="reports"),
-    st.Page(screens.learning_screen, title="Learning", url_path="learning"),
+    st.Page(screens.system_screen, title="System", url_path="system"),
     st.Page(screens.me_screen, title="Settings", url_path="me"),
+    st.Page(screens.agents_screen, title="Agents", url_path="agents"),
+    st.Page(screens.learning_screen, title="Learning", url_path="learning"),
     stock_page,
     st.Page(screens.replay_screen, title="Trade replay", url_path="replay"),
     st.Page(screens.more_screen, title="More", url_path="more"),

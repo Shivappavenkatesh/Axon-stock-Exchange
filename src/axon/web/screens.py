@@ -266,15 +266,6 @@ def modes_screen() -> None:
 
 
 # ---------------------------------------------------------------------- 08 Alerts inbox
-def alerts_screen() -> None:
-    ledger = _ledger()
-    _html(ui.header("Alerts", "Everything Axon told you, newest first. Telegram gets the same messages.", []))
-    kind = st.segmented_control("Show", ["All", "Trades", "Safety", "System"], default="All", key="alert_kind",
-                                label_visibility="collapsed") or "All"
-    _html(ui.card("", ui.feed(views.alerts(ledger, kind, limit=120), wide_time=True)))
-    _tabs("more")
-
-
 # ---------------------------------------------------------------------- 09 Evening wrap
 @st.fragment(run_every="120s")
 def wrap_screen() -> None:
@@ -436,5 +427,6 @@ def agents_screen() -> None:
 
 
 # ---------------------------------------------------------------------- the Figma screens (pages.py)
-from axon.web.pages import (home_screen, learning_screen, me_screen, mission_control, more_screen,  # noqa: E402,F401
-                            positions_screen, reports_screen, safety_screen, stock_screen, trades_screen)
+from axon.web.pages import (alerts_screen, home_screen, learning_screen, me_screen, mission_control,  # noqa: E402,F401,F811
+                            money_screen, more_screen, positions_screen, reports_screen, safety_screen,
+                            stock_screen, strategies_screen, system_screen, trades_screen)

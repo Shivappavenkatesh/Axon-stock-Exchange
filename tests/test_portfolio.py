@@ -151,20 +151,25 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
     app.run()
     assert not app.exception, app.exception
     text = " ".join(m.value for m in app.markdown)
-    assert "buys &amp; sells" in text.lower() and "Good " in text, "Home (Figma W01): greeting and buys & sells"
-    for want in ("Open positions", ">AAA<", ">BUY<"):
-        assert want in text, want
+    assert "Good " in text and ("All trades and skipped signals" in text or "Coming up" in text), \
+        "Home (Figma WB01, or WB14 when the market is closed)"
+    assert ">AAA<" in text, "the trade, one row for the buy and its sell (phone list or web table)"
     assert "Stop new trades" in text and 'class="ax-nav"' in text, "top bar and sidebar (links, not buttons)"
+    for item in ("/money", "/strategies", "/system", "/alerts"):
+        assert f'href="{item}"' in text, f"v3 sidebar and top bar link {item}"
     assert not app.button, "no buttons: the monitor cannot trade or change modes"
     assert "ax-tabbar" in text and 'href="/trades"' in text, "phone tab bar"
-    for screen, marker in [("trades_screen", "Trades"), ("safety_screen", "Rules today"),
-                           ("reports_screen", "Reports"), ("brief_screen", "Pre-flight"),
+    for screen, marker in [("trades_screen", "one trade: the buy and its sell"),
+                           ("safety_screen", "Risk&#x27;s all-clear check"),
+                           ("reports_screen", "Reports and learning"), ("brief_screen", "Pre-flight"),
                            ("wrap_screen", "Evening wrap"), ("replay_screen", "Receipt"),
                            ("modes_screen", "Going live"), ("alerts_screen", "Alerts"),
-                           ("income_screen", "The rule"), ("me_screen", "Safety rules"),
-                           ("agents_screen", "agents, one job each"), ("positions_screen", "Risk now"),
+                           ("income_screen", "The rule"), ("me_screen", "Safety rules (locked)"),
+                           ("agents_screen", "agents, one job each"), ("positions_screen", "If every stop is hit"),
                            ("stock_screen", "trades in AAA"), ("more_screen", "Your system"),
-                           ("home_screen", "Next up"), ("learning_screen", "Strategy register")]:
+                           ("home_screen", "Good "), ("learning_screen", "Strategies and LIVE"),
+                           ("money_screen", "Tax · FY"), ("strategies_screen", "LIVE readiness"),
+                           ("system_screen", "Connections and data")]:
         app = AppTest.from_function(_render_screen, args=(screen,), default_timeout=60)
         app.run()
         assert not app.exception, (screen, app.exception)

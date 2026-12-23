@@ -5,13 +5,13 @@ Groww-inspired layout with Axon's own colours). The tokens match the Figma varia
 "Axon / Color"; Dark mode is the default (THEMES below), Light mode is AXON_MONITOR_THEME=light.
 Light values:
 
-  page #F5F6F8 · surface #FFFFFF · subtle #ECEEF2 · line #E7E9EE · text #111827 · muted #6B7280
-  gain #08875D · loss #D33A40 · brand #4F46E5 · warn #B45309
+  page #F5F6F8 · surface #FFFFFF · subtle #ECEEF2 · line #E7E9EE · text #111827 · muted #4B5563
+  gain #047857 · loss #C81E1E · brand #4F46E5 · warn #B45309   (v3 "accessible" tokens, 23 Dec 2026)
   parts: core indigo #4F46E5 · swing teal #0891B2 · intraday amber #D97706
   type   Inter for everything; numbers use tabular figures so columns line up
 
-Gain and loss are a little darker than the Figma swatches (#0E9F6E, #E0464B) so that text in
-them reaches 4.5:1 on white. Rules carried over from v1:
+v3 (Figma "v3 · Components (accessible)"): 44 px tap targets, 13 px+ labels, contrast >= 4.5:1;
+the light tokens above are the v3 values, the dark ones are unchanged. Rules carried over from v1:
   - no text smaller than body-sm (14 px);
   - words use Text or Muted; Faint is for lines and decorations only;
   - colour is never the only signal: P&L carries a sign, BUY and SELL are words, chips carry words;
@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import html
 import os
+import re
+from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------- colour tokens
@@ -35,7 +37,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 # colours from streamlit_theme_args().
 THEMES = {
     "light": {"ink": "#F5F6F8", "surface": "#FFFFFF", "raised": "#ECEEF2", "line": "#E7E9EE", "text": "#111827",
-              "muted": "#6B7280", "faint": "#9CA3AF", "profit": "#08875D", "loss": "#D33A40", "brand": "#4F46E5",
+              "muted": "#4B5563", "faint": "#9CA3AF", "profit": "#047857", "loss": "#C81E1E", "brand": "#4F46E5",
               "brake": "#B45309", "swing": "#0891B2", "intraday": "#D97706", "lab": "#7C3AED",
               "gain_tint": "#E6F6EF", "loss_tint": "#FDEEEE", "brand_tint": "#EEF0FF", "warn_tint": "#FDF4E3",
               "hover": "#FAFAFB", "selected": "#F7F7FF", "selected_line": "#D9DBFF", "warn_line": "#F3D9A8",
@@ -865,14 +867,21 @@ KIT_CSS = f"""
   place-items:center; font:700 17px/1 var(--head); }}
 .ax-brand .w {{ font:700 20px/1 var(--head); letter-spacing:-.01em; color:var(--text); }}
 .ax-nav {{ display:grid; gap:4px; }}
-[data-testid="stMarkdownContainer"] .ax-nav a {{ display:flex; align-items:center; gap:var(--s-sm); padding:9px var(--s-sm);
-  border-radius:var(--r-sm); color:var(--muted); text-decoration:none; font:500 14px/1.2 var(--body); }}
+[data-testid="stMarkdownContainer"] .ax-nav a {{ display:flex; align-items:center; gap:var(--s-sm); min-height:44px;
+  padding:0 var(--s-sm); box-sizing:border-box; border-radius:10px; color:var(--muted); text-decoration:none;
+  font:500 15px/1.4 var(--body); }}
 [data-testid="stMarkdownContainer"] .ax-nav a:hover {{ background:var(--hover); color:var(--text); }}
-[data-testid="stMarkdownContainer"] .ax-nav a.on {{ background:var(--brand-tint); color:var(--brand); font-weight:600; }}
-.ax-nav svg {{ width:18px; height:18px; flex:none; }}
-.ax-sbnote {{ margin-top:auto; background:var(--raised); border-radius:var(--r-md); padding:var(--s-sm) var(--s-md);
-  display:grid; gap:var(--s-xs); font:400 12px/1.45 var(--body); color:var(--muted); }}
-.ax-sbnote .ax-tag {{ justify-self:start; }}
+[data-testid="stMarkdownContainer"] .ax-nav a.on {{ background:var(--brand-tint); color:var(--brand); }}
+.ax-nav svg {{ width:20px; height:20px; flex:none; }}
+.ax-sbnote {{ margin-top:auto; background:var(--brand-tint); border-radius:var(--r-md); padding:14px;
+  display:grid; gap:6px; font:400 13px/1.4 var(--body); color:var(--text); }}
+.ax-sbnote b {{ color:var(--brand); font-weight:700; }}
+/* top bar v3: alerts button with a count, 44 px buttons */
+[data-testid="stMarkdownContainer"] a.ax-btn.ax-alerts {{ min-height:44px; padding:0 14px; font-weight:500; font-size:15px; }}
+.ax-alerts svg {{ width:20px; height:20px; }}
+.ax-badge {{ background:var(--brand-fill); color:var(--on-fill); border-radius:999px; padding:1px 7px; font:700 13px/1.4 var(--body); }}
+[data-testid="stMarkdownContainer"] a.ax-btn.ax-stopbtn {{ min-height:44px; border-width:1.5px; font-size:15px; }}
+.ax-topr .ax-tag {{ font-size:14px; padding:6px 12px; }}
 
 /* ---- shell: top bar (web) */
 .st-key-web_topbar {{ background:var(--surface); border-bottom:1px solid var(--line);
@@ -1051,9 +1060,37 @@ def icon(name: str, colour: str = "currentColor") -> str:
     return f'<svg viewBox="0 0 24 24" aria-hidden="true" style="color:{colour}">{_ICONS[name]}</svg>'
 
 
+# v3 sidebar (Figma "W / Sidebar v3"). Money and Strategies use the Figma icon files in static/
+# (only the stroke colour is switched to currentColor so the active item can turn brand).
+_STATIC = Path(__file__).resolve().parent / "static"
+
+
+def _figma_svg(name: str) -> str:
+    """The inside of a Figma SVG file, stroke colour set to currentColor."""
+    raw = (_STATIC / name).read_text(encoding="utf-8")
+    inner = raw[raw.index(">", raw.index("<svg")) + 1:raw.rindex("</svg>")]
+    return re.sub(r'stroke="#[0-9A-Fa-f]{6}"', 'stroke="currentColor"', inner)
+
+
+def _figma_nested(name: str, x: float, y: float, w: float, h: float) -> str:
+    raw = (_STATIC / name).read_text(encoding="utf-8")
+    vb = re.search(r'viewBox="([^"]+)"', raw).group(1)
+    return (f'<svg x="{x}" y="{y}" width="{w}" height="{h}" viewBox="{vb}" fill="none" overflow="visible">'
+            f'{_figma_svg(name)}</svg>')
+
+
+_ICONS.update({
+    "money": f'<svg x="2" y="2" width="20" height="20" viewBox="0 0 20 20" fill="none">{_figma_svg("icon-money.svg")}</svg>',
+    "bell": f'<svg x="2" y="2" width="20" height="20" viewBox="0 0 20 20" fill="none">{_figma_svg("icon-bell.svg")}</svg>',
+    # Icon / Learning: open-book at inset 40.92% 12.5% 12.5%, review-check at 12.5% 37.5% 70.83% (24 px box)
+    "strategies": _figma_nested("icon-open-book.svg", 2.1, 8.92, 19.8, 12.98)
+                  + _figma_nested("icon-review-check.svg", 8.1, 2.1, 7.8, 5.8),
+})
+_ICONS["system"] = _ICONS["agents"]
+
 NAV = [("home", "Home", "/"), ("trades", "Trades", "/trades"), ("positions", "Positions", "/positions"),
-       ("safety", "Safety", "/safety"), ("agents", "Agents", "/agents"), ("reports", "Reports", "/reports"),
-       ("learning", "Learning", "/learning"), ("settings", "Settings", "/me")]
+       ("safety", "Safety", "/safety"), ("money", "Money", "/money"), ("strategies", "Strategies", "/strategies"),
+       ("reports", "Reports", "/reports"), ("system", "System", "/system"), ("settings", "Settings", "/me")]
 
 
 def tag(text: str, kind: str = "ok", dot: bool = False) -> str:
@@ -1073,13 +1110,20 @@ def sidebar(active: str, book: str = "paper") -> str:
                     for k, t, h in NAV)
     return (f'<div class="ax-sb"><div class="ax-brand"><span class="m">a</span><span class="w">axon</span></div>'
             f'<nav class="ax-nav" aria-label="Main">{links}</nav>'
-            f'<div class="ax-sbnote">{tag(book.upper(), "on", dot=True)}'
-            f'<span>Paper money only. LIVE stays parked until you confirm.</span></div></div>')
+            f'<div class="ax-sbnote"><b>{esc(book.upper())}</b>'
+            f'<span>{"Paper money only. " if book == "paper" else ""}LIVE stays locked until you confirm it.'
+            f'</span></div></div>')
 
 
-def topbar_right(market: str, open_: bool, book: str = "paper") -> str:
-    return (f'<div class="ax-topr">{tag(market, "ok" if open_ else "mute", dot=True)}{tag(book.upper(), "on", dot=True)}'
-            + btn("Stop new trades", "/safety#stop", "danger", "Send /kill to Axon in Telegram") + "</div>")
+def topbar_right(market: str, open_: bool, book: str = "paper", fresh: str = "", fresh_kind: str = "mute",
+                 alerts_n: int = 0) -> str:
+    """W / Top bar v3: price freshness, market, mode chip, Alerts with its count, Stop new trades.
+    Stop new trades is a link to the Safety page's Telegram instructions (the monitor is read-only)."""
+    badge = f'<span class="ax-badge">{alerts_n}</span>' if alerts_n else ""
+    return ('<div class="ax-topr">' + (tag(fresh, fresh_kind, dot=True) if fresh and open_ else "")
+            + tag(market, "ok" if open_ else "mute", dot=True) + tag(book.upper(), "on")
+            + f'<a class="ax-btn ax-alerts" href="/alerts" target="_self">{icon("bell")}<span>Alerts</span>{badge}</a>'
+            + btn("Stop new trades", "/safety#stop", "danger ax-stopbtn", "Send /kill to Axon in Telegram") + "</div>")
 
 
 def page_head(title: str, sub: str = "", right: str = "") -> str:
@@ -1313,3 +1357,93 @@ def grid_table(columns: Sequence[Tuple[str, str, str]], rows: Sequence[Sequence[
                     else f'<div class="r{sel}">{inner}</div>')
     return (f'<div class="ax-ttw"><div class="ax-tt" style="--cols:{cols};--cols-n:{cols_n}">{head}{"".join(body)}'
             f'</div></div>')
+
+
+# ---------------------------------------------------------------------- v3 components
+# Figma "v3 · Components (accessible)": rows of a name with a small grey line and a value on the
+# right (Market today, Safety, Market calendar, Connections), tinted banners, the strategy board.
+def rows3(items: Sequence[Tuple[str, str, str, str]]) -> str:
+    """(name, small line, value, value colour) — value may be a ready-made tag (starts with '<')."""
+    out = []
+    for n, s, v, c in items:
+        val = v if str(v).startswith("<") else (f'<b style="color:{c}">{esc(v)}</b>' if c else f"<b>{esc(v)}</b>")
+        out.append(f'<div><div><div class="n">{esc(n)}</div>' + (f'<div class="s">{esc(s)}</div>' if s else "")
+                   + f'</div><span class="v">{val}</span></div>')
+    return f'<div class="ax-r3">{"".join(out)}</div>'
+
+
+def banner3(title: str, text: str, kind: str = "bad", right: str = "") -> str:
+    """A tinted banner: bad (loss tint, red dot), warn, on (brand tint), ok."""
+    dot = '<i class="d"></i>' if kind == "bad" else ""
+    return (f'<div class="ax-b3 {kind}"><div><div class="t">{dot}{esc(title)}</div>'
+            + (f'<div class="s">{esc(text)}</div>' if text else "") + f'</div>{right}</div>')
+
+
+def board(columns: Sequence[dict], link: str = "") -> str:
+    """The strategy board: columns of {'title', 'items': [{'name', 'sub'}], 'empty'}."""
+    cols = []
+    for c in columns:
+        cards = "".join(f'<div class="cd"><div class="n">{esc(i["name"])}</div><div class="s">{esc(i["sub"])}</div></div>'
+                        for i in c["items"]) or f'<div class="e">{esc(c.get("empty", "Nothing here."))}</div>'
+        cols.append(f'<div class="col"><div class="h"><span>{esc(c["title"])}</span><span>{len(c["items"])}</span></div>'
+                    f'{cards}</div>')
+    return f'<div class="ax-board">{"".join(cols)}</div>'
+
+
+def checks3(items: Sequence[Tuple[str, str, str, str]]) -> str:
+    """(state ok|warn|bad, text, small line, right text) with a ✓, clock or ✕ mark."""
+    mark = {"ok": ("✓", PROFIT), "warn": ("◷", BRAKE), "bad": ("✕", LOSS)}
+    out = []
+    for k, t, s, r in items:
+        m, c = mark.get(k, ("•", MUTED))
+        out.append(f'<div><span class="m" style="color:{c}">{m}</span><div><div class="n">{esc(t)}</div>'
+                   + (f'<div class="s">{esc(s)}</div>' if s else "") + f'</div><span class="r" style="color:{c}">'
+                   f'{esc(r)}</span></div>')
+    return f'<div class="ax-c3">{"".join(out)}</div>'
+
+
+V3_CSS = f"""
+<style>
+.ax-r3 > div {{ display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--s-xs); align-items:start; padding:5px 0; }}
+.ax-r3 .n {{ font:500 15px/1.4 var(--body); color:var(--text); }}
+.ax-r3 .s {{ font:400 13px/1.4 var(--body); color:var(--muted); }}
+.ax-r3 .v {{ font:600 15px/1.4 var(--body); text-align:right; }}
+.ax-b3 {{ display:flex; justify-content:space-between; align-items:center; gap:var(--s-md); flex-wrap:wrap;
+  border-radius:var(--r-lg); padding:var(--s-lg); }}
+.ax-b3 .t {{ font:700 18px/1.4 var(--body); color:var(--text); display:flex; align-items:center; gap:10px; }}
+.ax-b3 .s {{ font:400 15px/1.45 var(--body); color:var(--text); margin-top:2px; }}
+.ax-b3 .d {{ width:10px; height:10px; border-radius:50%; background:var(--loss); display:inline-block; }}
+.ax-b3.bad {{ background:var(--loss-tint); }} .ax-b3.warn {{ background:var(--warn-tint); }}
+.ax-b3.on {{ background:var(--brand-tint); padding:var(--s-sm) var(--s-md); }}
+.ax-b3.on .t {{ font-size:14px; }} .ax-b3.on .s {{ font-size:13px; color:var(--muted); }}
+.ax-b3.ok {{ background:var(--gain-tint); }}
+.ax-board {{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:var(--s-md); align-items:start; }}
+.ax-board .col {{ background:var(--raised); border-radius:var(--r-lg); padding:var(--s-md); display:grid; gap:var(--s-xs); }}
+.ax-board .h {{ display:flex; justify-content:space-between; font:600 15px var(--body); color:var(--text); margin-bottom:4px; }}
+.ax-board .h span:last-child {{ color:var(--muted); font-weight:500; }}
+.ax-board .cd {{ background:var(--surface); border-radius:var(--r-md); padding:var(--s-sm); }}
+.ax-board .cd .n {{ font:600 14px/1.35 var(--body); color:var(--text); }}
+.ax-board .cd .s {{ font:400 13px/1.4 var(--body); color:var(--muted); margin-top:2px; }}
+.ax-board .e {{ font:400 13px/1.4 var(--body); color:var(--muted); }}
+@media (max-width:1100px) {{ .ax-board {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+@media (max-width:{MOBILE_MAX}px) {{ .ax-board {{ grid-template-columns:1fr; }} }}
+.ax-c3 > div {{ display:grid; grid-template-columns:22px minmax(0,1fr) auto; gap:var(--s-xs); align-items:start; padding:5px 0; }}
+.ax-c3 .m {{ font:700 15px/1.4 var(--body); }} .ax-c3 .n {{ font:400 15px/1.4 var(--body); color:var(--text); }}
+.ax-c3 .s {{ font:400 13px var(--body); color:var(--muted); }} .ax-c3 .r {{ font:600 13px/1.6 var(--body); }}
+.ax-tt .res {{ font-weight:600; }}
+.ax-al {{ display:grid; grid-template-columns:10px 90px minmax(0,1fr) auto auto; gap:var(--s-sm); align-items:center;
+  padding:12px var(--s-sm); border-bottom:1px solid var(--line); }}
+.ax-al:last-child {{ border-bottom:none; }}
+.ax-al.new {{ background:var(--selected); border-radius:var(--r-md); }}
+.ax-al > i {{ width:8px; height:8px; border-radius:50%; }} .ax-al.new > i {{ background:var(--brand); }}
+.ax-al .ax-tag {{ justify-self:start; }}
+.ax-al .t {{ font:500 15px/1.4 var(--body); color:var(--text); min-width:0; overflow-wrap:anywhere; }}
+.ax-al .w {{ font:400 13px var(--body); color:var(--muted); white-space:nowrap; }}
+[data-testid="stMarkdownContainer"] .ax-al a {{ color:var(--brand); font:600 15px var(--body); text-decoration:none; white-space:nowrap; }}
+@media (max-width:{MOBILE_MAX}px) {{ .ax-al {{ grid-template-columns:10px minmax(0,1fr) auto; }}
+  .ax-al .ax-tag, .ax-al .w {{ display:none; }} }}
+.ax-filters.ax-tint a {{ border-color:transparent; background:var(--raised); }}
+.ax-filters.ax-tint a.on {{ background:var(--brand-tint); color:var(--brand); border-color:transparent; }}
+</style>
+"""
+CSS = CSS + V3_CSS

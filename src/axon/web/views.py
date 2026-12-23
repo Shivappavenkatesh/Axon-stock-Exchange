@@ -1035,3 +1035,225 @@ def candles(settings: Settings, symbol: str, rng: str, now: datetime) -> dict:
     elif step != 5:
         bars = _group(bars, lambda t: (t.date(), (t.hour * 60 + t.minute - 555) // step))
     return {"bars": bars, "interval": label, "prev_close": prev_close, "live": bool(live)}
+
+
+# ---------------------------------------------------------------------- v3 (Figma "Axon v3", 23 Dec 2026)
+def round_trips(ledger: Ledger, book: str, now: datetime, period: str = "Today", day=None,
+                forced_exit: str = "") -> List[dict]:
+    """Each row is one trade: the buy and its sell together (Figma C02 / WB02). A position is in
+    the period when it was bought or sold in it, or is still open and was bought in it."""
+    day = day or now.astimezone(IST).date()
+    days = PERIODS.get(period, 0)
+    since = day.isoformat() if days == 0 else ((day - timedelta(days=days)).isoformat() if days else "0000")
+    until = day.isoformat()
+    rows = ledger._q("SELECT * FROM positions WHERE book=? AND ((substr(entry_ts,1,10)>=? AND substr(entry_ts,1,10)<=?) "
+                     "OR (substr(COALESCE(exit_ts,''),1,10)>=? AND substr(COALESCE(exit_ts,''),1,10)<=?)) "
+                     "ORDER BY entry_ts DESC, id DESC", (book, since, until, since, until))
+    out = []
+    for p in rows:
+        p = dict(p)
+        costs = ledger._q("SELECT COALESCE(SUM(actual_cost),0) AS c FROM orders WHERE position_id=? AND status='FILLED'",
+                          (p["id"],))[0]["c"] or 0.0
+        entry, ex = p["entry_ts"] or "", p.get("exit_ts") or ""
+        is_open = p["status"] == "open"
+
+        def hm(ts: str) -> str:
+            return ts[11:16] if ts[:10] == day.isoformat() else f"{int(ts[8:10])} {datetime.fromisoformat(ts[:10]):%b}"
+
+        if is_open:
+            ltp = p.get("last_price") or p["entry_price"]
+            result = (ltp - p["entry_price"]) * p["quantity"]
+            tail = ("open (sells by " + forced_exit + ")") if p["part"] == "intraday" and forced_exit else "open"
+            when = f"{hm(entry)} → {tail}"
+        else:
+            result = float(p.get("realized_pnl") or 0.0)
+            when = f"{hm(entry)} → {hm(ex)}"
+        try:
+            meta = json.loads(p.get("meta") or "{}")
+        except ValueError:
+            meta = {}
+        qty = meta.get("original_quantity") or p["quantity"]
+        out.append({"id": p["id"], "symbol": _clean(p["symbol"]), "part": p["part"],
+                    "Part": "Long-term" if p["part"] == "core" else p["part"].title(), "when": when,
+                    "shares": qty, "costs": round(costs, 2), "result": round(result, 2), "open": is_open,
+                    "entry_ts": entry, "exit_ts": ex, "entry_price": p["entry_price"],
+                    "exit_price": p.get("exit_price"), "exit_reason": p.get("exit_reason") or ""})
+    return out
+
+
+def skipped_signals(ledger: Ledger, now: datetime, period: str = "Today", day=None, limit: int = 200) -> List[dict]:
+    """Signals Axon did not trade because the round trip would cost too much (the cost test).
+    The lab book still takes them, so Strategies can show what they would have made."""
+    day = day or now.astimezone(IST).date()
+    days = PERIODS.get(period, 0)
+    since = day.isoformat() if days == 0 else ((day - timedelta(days=days)).isoformat() if days else "0000")
+    out = []
+    for e in reversed(ledger.events("cost_test")):
+        d = e["ts"][:10]
+        if d > day.isoformat():
+            continue
+        if d < since or len(out) >= limit:
+            break
+        sym, _, why = (e["detail"] or "").partition(":")
+        out.append({"ts": e["ts"], "when": e["ts"][11:16] if d == day.isoformat() else f"{d[8:10]}/{d[5:7]} {e['ts'][11:16]}",
+                    "symbol": sym.replace("-EQ", "").strip(), "why": "Costs too high: " + why.strip()[:110]})
+    return out
+
+
+def freshness(ledger: Ledger, settings: Settings, calendar: TradingCalendar, now: datetime) -> tuple:
+    """(text, tag kind) for the top bar's price-freshness pill. The monitor sees the feed through
+    the heartbeat Axon saves every cycle, so the age is shown in minutes, not seconds."""
+    if not calendar.in_session(now):
+        return "Closed", "mute"
+    if not settings.live_stream:
+        return "Prices every 5 min", "mute"
+    beat = ledger.beat_detail("feed")
+    if beat is None or beat["ts"].astimezone(IST).date() != now.astimezone(IST).date():
+        return "No prices yet", "warn"
+    try:
+        st = json.loads(beat["detail"] or "{}")
+    except ValueError:
+        st = {}
+    age = int((now - beat["ts"]).total_seconds() // 60)
+    if not st.get("up"):
+        return "Live prices down", "warn"
+    if age > FEED_STALE_MINUTES:
+        return f"Prices {age} min old", "warn"
+    return "Prices live", "mute"
+
+
+def alerts_unread(ledger: Ledger, now: datetime) -> int:
+    """The top bar's count: today's safety alerts (halts, brakes, kill switch) and approvals.
+    The monitor is read-only and keeps no 'read' state, so 'unread' means 'today'."""
+    day = now.astimezone(IST).date().isoformat()
+    return sum(1 for a in ledger.alerts(200) if a["ts"][:10] == day and alert_kind(a["message"]) == "Safety")
+
+
+def coming_up(settings: Settings, calendar: TradingCalendar, now: datetime, days: int = 10) -> List[dict]:
+    """The next market days, holidays and known events (Figma WB08 Market calendar, WB14 Coming up)."""
+    from axon.events import EventCalendar
+
+    try:
+        ev = EventCalendar.from_file(settings.events_file)
+    except (OSError, ValueError):
+        ev = EventCalendar()
+    start = now.astimezone(IST).date()
+    out = []
+    for i in range(0, days + 1):
+        d = start + timedelta(days=i)
+        todays = [e for e in ev.events if e.day == d]
+        results = [e for e in todays if e.kind == "results"]
+        market = [e for e in todays if e.kind != "results"]
+        if not calendar.is_trading_day(d):
+            if d.weekday() < 5:
+                out.append({"day": d, "label": "Holiday", "kind": "bad",
+                            "note": f"{calendar.closed_reason(d) or 'holiday'}: NSE closed"})
+            continue
+        if market:
+            out.append({"day": d, "label": "Big day", "kind": "warn",
+                        "note": "; ".join(e.name for e in market)[:80]})
+        if results:
+            names = ", ".join(e.symbol for e in results[:4]) + (f" +{len(results) - 4}" if len(results) > 4 else "")
+            out.append({"day": d, "label": f"{len(results)} results" if len(results) > 1 else "Results",
+                        "kind": "warn", "note": f"{names} · no new entries in those stocks"})
+    return out
+
+
+def next_market_day(calendar: TradingCalendar, now: datetime):
+    d = now.astimezone(IST).date()
+    if now.time() < MARKET_OPEN and calendar.is_trading_day(d):
+        return d
+    d += timedelta(days=1)
+    while not calendar.is_trading_day(d):
+        d += timedelta(days=1)
+    return d
+
+
+def connections(ledger: Ledger, settings: Settings, calendar: TradingCalendar, now: datetime) -> List[tuple]:
+    """(name, note, status word, tag kind) for System › Connections and data."""
+    eng = engine(ledger, calendar, now, settings.cycle_minutes)
+    _, feed_text, feed_col = feed_tile(ledger, settings, calendar, now)
+    feed_kind = {ui.PROFIT: "ok", ui.BRAKE: "warn", ui.LOSS: "bad"}.get(feed_col, "mute")
+    cycle = eng["cycle"]
+    angel = ("Healthy", "ok") if eng["running"] and cycle and now - cycle < timedelta(minutes=15) else (
+        ("Idle", "mute") if not eng["in_session"] else ("No cycle", "warn"))
+    return [("Axon on this PC", "running" if eng["running"] else "not running",
+             "Running" if eng["running"] else "Stopped", "ok" if eng["running"] else ("bad" if eng["in_session"] else "mute")),
+            ("Angel One", f"last cycle {cycle.astimezone(IST):%H:%M}" if cycle else "no cycle yet", *angel),
+            ("Live prices", feed_text, {"ok": "Healthy", "warn": "Warning", "bad": "Down"}.get(feed_kind, "Off"),
+             feed_kind),
+            ("Telegram", "your chat only · /kill, /resume, /clear" if settings.telegram_token else "not set up",
+             "Healthy" if settings.telegram_token else "Off", "ok" if settings.telegram_token else "mute")]
+
+
+def money(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict:
+    """Figma WB05 / F01 Money: the month's payout rule, tax set aside, and the record checks."""
+    from axon.portfolio import summary as _summary
+    from axon.tax import LTCG_EXEMPTION, financial_year, gains_by_year, tax_for_year
+
+    s = _summary(ledger, book, now)
+    inc = income(ledger, settings, book, now)
+    fy = financial_year(now.astimezone(IST).date())
+    rows = []
+    for part, label in ((Part.INTRADAY, "Intraday · slab rate"), (Part.SWING, "Swing · 20% short-term"),
+                        (Part.CORE, "Long-term · 12.5% over ₹1.25L")):
+        g = gains_by_year(ledger, book, part).get(fy)
+        result = sum(g.values()) if g else 0.0
+        tax = tax_for_year(g, settings.tax, 0.0 if part is not Part.CORE else LTCG_EXEMPTION) if g else 0.0
+        rows.append({"kind": label, "result": round(result, 2), "tax": round(max(0.0, tax), 2)})
+    realised = sum(c["realized_pnl"] or 0.0 for c in ledger.closed_positions(book))
+    month = now.strftime("%Y-%m")
+    by_part = {}
+    for c in ledger.closed_positions(book):
+        if (c["exit_ts"] or "")[:7] == month:
+            by_part[c["part"]] = by_part.get(c["part"], 0.0) + (c["realized_pnl"] or 0.0)
+    checks = []
+    if hasattr(ledger, "messages"):
+        for m in ledger.messages(agent="analytics", limit=300):
+            if m["subject"].startswith(("reconciliation", "no LIVE orders")) and len(checks) < 6:
+                b = m["body"] if isinstance(m["body"], dict) else {}
+                checks.append({"day": b.get("day") or m["ts"][:10], "fills": b.get("ledger_fills", 0),
+                               "problems": b.get("problems") or [], "note": b.get("note", "")})
+    return {"value": s["value"], "deposits": s["deposits"], "realised": round(realised, 2), "income": inc,
+            "fy": fy, "tax_rows": rows, "tax_total": round(sum(r["tax"] for r in rows), 2),
+            "month_by_part": by_part, "checks": checks}
+
+
+STAGE_COLUMNS = [("candidate", "Idea"), ("paper", "Paper"), ("review", "Review"), ("live", "LIVE"),
+                 ("retired", "Retired or rejected")]
+
+
+def strategy_board(ledger: Ledger, book: str = "paper") -> List[dict]:
+    """Figma WB06: every strategy in a column by stage. 'Review' holds paper strategies whose part
+    has passed the paper pass test (waiting for your decision on LIVE)."""
+    reg = ledger.strategies() if hasattr(ledger, "strategies") else []
+    passed = {p["part"] for p in probation(ledger, book) if p["passed"]}
+    cols = {k: [] for k, _ in STAGE_COLUMNS}
+    for r in reg:
+        stage = r["stage"]
+        if stage == "paper" and r["part"] in passed:
+            stage = "review"
+        if stage == "rejected":
+            stage = "retired"
+        cols.setdefault(stage, []).append(r)
+    return [{"stage": k, "title": t, "items": cols.get(k, [])} for k, t in STAGE_COLUMNS]
+
+
+def core_mix(settings: Settings, held: List[dict]) -> dict:
+    """The long-term part's asset mix against its targets (Figma WB03 'Long-term mix vs target')."""
+    from axon.strategies.core import load_core_assets
+
+    try:
+        roles = {i.symbol.replace("-EQ", ""): r for r, i in load_core_assets(settings.core_assets_file).by_role().items()}
+    except (OSError, ValueError):
+        roles = {}
+    kind = {"gold": "gold", "debt": "debt"}
+    values = {"equity": 0.0, "gold": 0.0, "debt": 0.0}
+    for h in held:
+        if h["part"] == "core":
+            values[kind.get(roles.get(h["symbol"], ""), "equity")] += h["value"]
+    total = sum(values.values())
+    c = settings.core
+    target = {"equity": c.equity_pct, "gold": c.gold_pct, "debt": c.debt_pct}
+    return {"total": total, "rows": [(k, values[k] / total * 100 if total else 0.0, target[k]) for k in values],
+            "drift": c.drift_points}
