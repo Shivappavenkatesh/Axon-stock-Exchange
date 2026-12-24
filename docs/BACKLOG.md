@@ -1,0 +1,47 @@
+# Axon backlog
+
+From the full review on 24 Dec 2026. Worked top to bottom, one item at a time.
+Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision or is for LIVE).
+
+## Now: protect the paper run
+
+| # | Item | Why | Status |
+|---|---|---|---|
+| 1 | Release gate runs the tests without the app's `.env` settings | Fails every day (46-47 tests) because paper overrides leak into the tests; LIVE would stay blocked and a false alarm fires daily | done |
+| 2 | NSE holiday list for 2027 | Only 2026 dates; from 1 Jan Axon treats holidays (26 Jan ...) as trading days | done |
+| 3 | Nightly backup of the databases | `axon.sqlite3` holds the whole paper record, not in git, one manual copy from 30 Nov; three power cuts this month | done |
+| 4 | Live feed: fix the reconnect error and alert when the feed is down | 113 reconnects and 0 bars on 24 Dec morning (also 21-22 Dec); stops fall back to the 5-minute cycle silently | done |
+| 5 | Alerts retry when Telegram fails | Failed sends are logged and dropped (4 on 24 Dec) | done |
+
+## Next: keep the paper day running
+
+| # | Item | Why | Status |
+|---|---|---|---|
+| 6 | A slow cycle must not stop paper for the day | 24 Dec: one cycle over 600 s, Supervisor halted swing and intraday until /clear | todo |
+| 7 | Size the intraday scan to Angel One's rate limit | 36 scan-budget stops, 130 refusal pauses, ~1,550 history requests on 24 Dec | todo |
+| 8 | Upcoming results dates in the event list | `events.csv` has no results rows; NSE results page empty since Mar 2025; Q3 season starts mid-Jan | todo |
+
+## Then: make paper evidence count for LIVE
+
+| # | Item | Why | Status |
+|---|---|---|---|
+| 9 | Shadow record of the LIVE rules on paper trades | Paper runs 0/100/100, cost test off, no money limits; the LIVE gate is judged on trades made under other rules | todo |
+| 10 | Reminders for manual data (fundamentals each quarter, events.csv) | Nothing checks their age | todo |
+| 11 | 5-minute history: missing 15:15 and 15:20 bars since Aug 2026 | Weakens last-hour research | todo |
+| 12 | Update `AXON_SPEC_STATUS.md`; PR for commits not yet in `main` | Status note last updated 25 Nov | todo |
+
+## Before LIVE (parked until the owner confirms LIVE)
+
+| # | Item | Why | Status |
+|---|---|---|---|
+| 13 | Stop orders placed at the broker | Stops live only in Axon; a dead PC leaves a LIVE position without a stop | parked |
+| 14 | Second price feed | No fallback when Angel One's feed fails | parked |
+| 15 | Power and uptime: UPS or cloud fallback | Outages 2 Dec, 4 Dec, 24 Dec | parked (owner) |
+| 16 | Still-alive check: confirm `AXON_DEADMAN_URL` is set in `.env` | No pings in the log | parked (owner) |
+
+## Product
+
+| # | Item | Why | Status |
+|---|---|---|---|
+| 17 | In-app actions with PIN and sign-in (Figma A01-A09, B01-B08, C04, E06, F03/F04, G07, H08) | Monitor is read-only; actions are in Telegram | parked (owner decision) |
+| 18 | Peer review: AI reviewer and NSE feed | Still to do since 16 Dec | todo |

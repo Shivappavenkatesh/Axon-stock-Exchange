@@ -265,6 +265,7 @@ class Settings:
     family_client_ids: frozenset = frozenset()
     records_dir: Path = Path("records")  # Compliance's daily archive of orders and the message board
     records_keep_years: int = 5          # SEBI: algo order records are kept at least five years
+    backup_dir: Optional[Path] = None    # nightly database copies; default data/backup (axon/backup.py)
     release_gate: bool = True            # Supervisor: LIVE orders only on code whose tests passed
     nse_feeds: bool = True               # Data: NSE FII/DII flows and filings after the close
 
@@ -393,6 +394,7 @@ def load_settings() -> Settings:
         family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
                                     if s.strip()),
         records_dir=Path(_s("AXON_RECORDS_DIR", "records")),
+        backup_dir=Path(_s("AXON_BACKUP_DIR", "")) if _s("AXON_BACKUP_DIR", "") else None,
         release_gate=_b("AXON_RELEASE_GATE", True),
         nse_feeds=_b("AXON_NSE_FEEDS", True),
     )

@@ -128,6 +128,7 @@ class RecordingBroker:
         pass
 
 
+ISOLATION = ("AXON_ENV_FILE", "AXON_LOG_DIR", "AXON_INTRADAY_DB", "AXON_HISTORY_DB")  # set just above, per test
 SECRET_PREFIXES = ("ANGEL_ONE_", "TELEGRAM_", "AXON_WEB_", "AXON_STATIC_IP", "AXON_BACKUP_STATIC_IP")
 
 
@@ -140,8 +141,9 @@ def isolated_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AXON_ENV_FILE", str(tmp_path / "no-such.env"))
     monkeypatch.setenv("AXON_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("AXON_INTRADAY_DB", str(tmp_path / "intraday.sqlite3"))  # never the real 5-minute history
-    for key in list(os.environ):
-        if key.startswith(SECRET_PREFIXES):
+    monkeypatch.setenv("AXON_HISTORY_DB", str(tmp_path / "history.sqlite3"))  # nor the real daily history
+    for key in list(os.environ):  # every app setting, not only secrets: a shell that loaded .env
+        if key.startswith(SECRET_PREFIXES + ("AXON_",)) and key not in ISOLATION:  # must not change a test
             monkeypatch.delenv(key)
     yield
     os.environ.clear()

@@ -227,7 +227,8 @@ def install_agents(axon: Axon):
                  all_clear=all_clear, lift=lift)
     log_file = Path(os.getenv("AXON_LOG_DIR", "logs")) / "axon-run.log"
     hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()),
-                 keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file))
+                 keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file),
+                 backup=lambda p: compliance.backup(p.get("now") or hub.clock()))
     try:  # Learning's strategy register, seeded once from the decisions made before it existed
         from axon.learning_review import seed
 

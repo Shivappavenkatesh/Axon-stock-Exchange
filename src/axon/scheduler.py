@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
 STOP_AT = time(15, 50)
+FEED_DOWN_ALERT_MIN = 10  # minutes of feed down in market hours before the owner is told
 PAUSE_ALERT_SECONDS = 180  # ticks are 20 s apart; a longer gap means the process was frozen  # the day's work is done after the 15:35 post-close step
 BRIEF_AT = time(9, 0)
 STREAM_AT = time(9, 5)
@@ -99,6 +100,7 @@ class Scheduler:
         hub.register("learning", weekly_review=lambda p: self._weekly_review(when(p)))
         self.gate_runner = None  # tests replace the release gate's test run
         self.nse_client = None   # tests replace the NSE client (None: the real one)
+        self._feed_down_since: Optional[datetime] = None  # in market hours, for the feed-down alert
 
     def _ask(self, agent: str, task: str, now: datetime, timeout: float = 600.0, **payload):
         """Hand `task` to `agent` (the Supervisor waits for it, as it always waited for the job)."""
@@ -119,12 +121,37 @@ class Scheduler:
             return "feed off"
         import json
 
-        a.ledger.beat("feed", now, json.dumps(stream.state(now)))  # for the monitor
+        state = stream.state(now)
+        a.ledger.beat("feed", now, json.dumps(state))  # for the monitor
+        self._feed_alert(now, state)
         slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
         if slot.minute % 30 == 0:
             market = a.market_data()
             log.info("%s; %s", stream.status(now), market.request_stats())
         return stream.status(now)
+
+    def _feed_alert(self, now: datetime, state: dict) -> None:
+        """Tell the owner when the live feed has been down FEED_DOWN_ALERT_MIN minutes in market
+        hours, and when it is back. Stops then wait for the 5-minute cycle, not every price
+        (24 Dec 2026: the feed was down from 09:50 to the 12:12 power cut and nobody knew)."""
+        a = self.axon
+        if not a.calendar.in_session(now):
+            self._feed_down_since = None
+            return
+        if not state.get("up"):
+            self._feed_down_since = self._feed_down_since or now
+            down = (now - self._feed_down_since).total_seconds() / 60
+            if down >= FEED_DOWN_ALERT_MIN:
+                a.alerter.send(f"Live price feed down since {self._feed_down_since:%H:%M} ({state.get('reconnects', 0)} "
+                               f"reconnects; {state.get('error') or 'no error text'}). Stops are checked on the "
+                               "5-minute cycle until it is back.", now, key=f"feed-down:{self._feed_down_since:%Y-%m-%d %H:%M}")
+            return
+        if self._feed_down_since is not None:
+            down = (now - self._feed_down_since).total_seconds() / 60
+            if down >= FEED_DOWN_ALERT_MIN:
+                a.alerter.send(f"Live price feed back at {now:%H:%M} after {down:.0f} min down.", now,
+                               key=f"feed-back:{self._feed_down_since:%Y-%m-%d %H:%M}")
+            self._feed_down_since = None
 
     def _data_check(self, now: datetime) -> str:
         from axon.agents import data_check
@@ -227,12 +254,17 @@ class Scheduler:
     def tick(self, now: datetime) -> None:
         a = self.axon
         a.ledger.beat("alive", now)
+        a.alerter.retry_pending(now)  # alerts Telegram did not take earlier
         self._supervise(now)
         self.telegram.poll(now)  # /kill and /status work at any hour, and before this tick's cycle
         day = now.date()
         if not a.calendar.has_year(day.year) and self._once(f"nocal:{day}"):
             a.alerter.send(f"NSE holiday list for {day.year} is missing. Add it to the holidays file.", now,
                            key=f"nocal:{day}")
+        elif day.month == 12 and not a.calendar.has_year(day.year + 1) and self._once(f"nocal-next:{day}"):
+            # NSE publishes next year's list in December (22 Dec for 2027); remind daily until it is in
+            a.alerter.send(f"NSE holiday list for {day.year + 1} is not in the holidays file yet. Add it from "
+                           "NSE's circular before 1 January.", now, key=f"nocal-next:{day}")
         if not a.calendar.is_trading_day(day):
             self._ask("trading", "cycle", now)  # logs the skip once a day
             return
@@ -405,7 +437,7 @@ class Scheduler:
                           + (f" ({before} placed before the agents started, not checked)" if before else ""), audit)
         except Exception as exc:  # noqa: BLE001
             log.warning("compliance audit failed: %s", exc)
-        for agent, task in (("compliance", "keep_records"), ("analytics", "reconcile")):
+        for agent, task in (("compliance", "keep_records"), ("compliance", "backup"), ("analytics", "reconcile")):
             try:
                 self._ask(agent, task, now)
             except Exception as exc:  # noqa: BLE001

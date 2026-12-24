@@ -188,6 +188,12 @@ class PriceStream:
             opened = self.clock()
             try:
                 ws = self._connect()
+                # SmartWebSocketV2 keeps its subscription list on the class, shared by every connection,
+                # and extends it in place: each reconnect doubled the stocks sent (500 -> 2,002 -> ...
+                # -> 5,126,144 on 24 Dec 2026) and Angel One refused them all. Each connection gets its own.
+                ws.input_request_dict = {}
+                # its close callback takes 1 argument; websocket-client 1.9 passes 3 (harmless ERROR lines)
+                ws._on_close = lambda *a: None
                 self._ws = ws
                 ws.on_open = lambda wsapp, ws=ws: self._opened(ws)
                 ws.on_data = lambda wsapp, data: self._data(data)
@@ -210,7 +216,7 @@ class PriceStream:
         log.info("live feed stopped")
 
     def _opened(self, ws) -> None:
-        ws.subscribe("axonfeed01", QUOTE_MODE, [{"exchangeType": NSE_CM, "tokens": self.tokens}])
+        ws.subscribe("axonfeed01", QUOTE_MODE, [{"exchangeType": NSE_CM, "tokens": list(self.tokens)}])  # a copy
         self._connected_at = self.clock()
         self._last_data = None
         log.info("live feed connected: %d stocks", len(self.tokens))

@@ -334,3 +334,39 @@ def test_the_ai_reviewer_reads_only_the_report_and_records_its_inputs(tmp_path, 
     text = open(out["file"], encoding="utf-8").read()
     assert "Advisory only" in text and out["input_sha256"] in text and "req_1" in text
     assert "declined" in ai_reviewer.run(tmp_path, "paper", at(15, 40), FakeClient("refusal"))["error"]
+
+
+def test_release_gate_tests_never_see_the_apps_settings(monkeypatch, tmp_path):
+    """23-24 Dec 2026: the app's .env settings reached the gate's tests and 46-47 of them failed."""
+    import subprocess
+
+    from axon import release_gate
+
+    monkeypatch.setenv("AXON_CAPITAL_SPLIT", "0/100/100")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "secret")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(cmd, 0, stdout="1 passed\n", stderr="")
+
+    monkeypatch.setattr(release_gate.subprocess, "run", fake_run)
+    assert release_gate.run_tests(tmp_path)[0]
+    assert "AXON_CAPITAL_SPLIT" not in seen and "TELEGRAM_BOT_TOKEN" not in seen
+    assert seen["AXON_ENV_FILE"].endswith("no-such.env") and "PATH" in {k.upper() for k in seen}
+
+
+def test_owner_is_told_when_the_live_feed_stays_down_and_when_it_is_back(system):
+    from datetime import timedelta
+
+    from axon.scheduler import FEED_DOWN_ALERT_MIN, Scheduler
+    sched = Scheduler(system, clock=lambda: at(10, 0))
+    down = {"up": False, "reconnects": 7, "error": "refused"}
+    sched._feed_alert(at(10, 0), down)
+    sched._feed_alert(at(10, 5), down)
+    assert not any("feed down" in m for m in system.sent), "a short drop is not worth a message"
+    sched._feed_alert(at(10, 0) + timedelta(minutes=FEED_DOWN_ALERT_MIN), down)
+    sched._feed_alert(at(10, 15), down)
+    assert sum("Live price feed down since 10:00" in m for m in system.sent) == 1
+    sched._feed_alert(at(10, 20), {"up": True})
+    assert any("Live price feed back at 10:20 after 20 min down" in m for m in system.sent)

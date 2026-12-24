@@ -42,10 +42,16 @@ def fingerprint(source: Path = SOURCE) -> str:
 LOADED = fingerprint()  # the code this process is running
 
 
+APP_PREFIXES = ("AXON_", "ANGEL_ONE_", "TELEGRAM_")  # the app's own settings, never passed to the tests
+
+
 def run_tests(repo: Path = REPO, timeout: int = GATE_TIMEOUT, args: Optional[list] = None) -> tuple:
     """Run the test suite in a separate process. Returns (passed, one-line summary)."""
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(repo / "src"), str(repo)]),
-               PYTHONIOENCODING="utf-8")
+    # The running app has loaded .env into its environment (__main__.load_env_file). The tests
+    # must not see those settings: the paper overrides made 46-47 tests fail on 23-24 Dec 2026.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(APP_PREFIXES)}
+    env.update(PYTHONPATH=os.pathsep.join([str(repo / "src"), str(repo)]), PYTHONIOENCODING="utf-8",
+               AXON_ENV_FILE=str(repo / "no-such.env"))
     started = time.monotonic()
     try:
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *(args or [])],

@@ -493,6 +493,24 @@ class Compliance:
                 shutil.copyfileobj(src, dst)
         return path, len(rows)
 
+    def backup(self, now: datetime) -> dict:
+        """After the close: copies of every database (axon/backup.py). A failed copy alerts the owner."""
+        from axon import backup
+        from axon.history import default_path as history_path
+        from axon.intraday_history import default_path as intraday_path
+        from axon.reconcile import is_last_trading_day_of_week
+
+        s, day = self.engine.s, now.astimezone(IST).date()
+        folder = Path(s.db_path).parent
+        dest = Path(s.backup_dir) if s.backup_dir else folder / "backup"
+        weekly = is_last_trading_day_of_week(day, self.engine.calendar)
+        result = backup.run(folder, dest, day, weekly, extra=[history_path(), intraday_path()])
+        failed = {k: v for k, v in result.items() if v.startswith("failed")}
+        if failed:
+            self.engine.alerter.send("Database backup failed: " + "; ".join(f"{k} {v}" for k, v in failed.items())
+                                     + f". Folder: {dest}", now, key=f"backup:{day}")
+        return {"folder": str(dest), "result": result}
+
     def keep_records(self, now: datetime, log_file: Optional[Path] = None) -> dict:
         """After the close: the day's orders, closed trades, brake events and the whole message board
         (every proposal and verdict) to records/<year>/<day>.jsonl.gz, plus the day's run log.

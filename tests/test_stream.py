@@ -312,3 +312,41 @@ def test_each_cycle_saves_the_feed_state_for_the_monitor(system):
     sched.tick(at(9, 20))
     beat = system.ledger.beat_detail("feed")
     assert beat["ts"] == at(9, 20) and json.loads(beat["detail"])["up"] is True
+
+
+class LibraryLikeWs(FakeWs):
+    """Behaves like SmartWebSocketV2 1.5.5: the subscription list sits on the class, is shared by
+    every connection, and is extended in place with the caller's own list."""
+    input_request_dict: dict = {}
+
+    def subscribe(self, cid, mode, token_list):
+        for t in token_list:
+            known = self.input_request_dict.setdefault(mode, {})
+            if t["exchangeType"] in known:
+                known[t["exchangeType"]].extend(t["tokens"])
+            else:
+                known[t["exchangeType"]] = t["tokens"]
+        self.subscribed.append(sum(len(t["tokens"]) for t in token_list))
+
+
+def test_reconnects_never_grow_the_stocks_subscribed():
+    """24 Dec 2026: each reconnect doubled the list sent (500 -> 2,002 -> ... -> 5,126,144)."""
+    LibraryLikeWs.input_request_dict = {}
+    sockets = []
+
+    def connect():
+        sockets.append(LibraryLikeWs())
+        return sockets[-1]
+
+    s = PriceStream(connect, ["101", "102", "103"], clock=Clock(at(9, 5)), reconnect_first=0.01)
+    s.start()
+    try:
+        for n in range(1, 4):
+            _wait(lambda: len(sockets) >= n and sockets[-1].subscribed)
+            sockets[-1].close_connection()  # the server drops it; the stream reconnects
+        _wait(lambda: len(sockets) >= 4 and sockets[-1].subscribed)
+    finally:
+        s.stop()
+    assert [w.subscribed[0] for w in sockets[:4]] == [3, 3, 3, 3]
+    assert s.tokens == ["101", "102", "103"]
+    assert LibraryLikeWs.input_request_dict == {}, "each connection used its own list"
