@@ -159,7 +159,8 @@ def probation(ledger: Ledger, book: str) -> List[dict]:
     for part in (Part.SWING, Part.INTRADAY):
         t = pass_test(ledger, part, book)
         out.append({"part": part.value, "trades": t.trades, "required": t.required, "avg_net": t.avg_net,
-                    "passed": t.passed, "reason": t.reason})
+                    "passed": t.passed, "reason": t.reason,
+                    "net_pct": t.net_pct, "pf": t.profit_factor})
     return out
 
 

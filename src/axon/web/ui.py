@@ -1444,6 +1444,20 @@ V3_CSS = f"""
   .ax-al .ax-tag, .ax-al .w {{ display:none; }} }}
 .ax-filters.ax-tint a {{ border-color:transparent; background:var(--raised); }}
 .ax-filters.ax-tint a.on {{ background:var(--brand-tint); color:var(--brand); border-color:transparent; }}
+/* v3 phone screens (A-H frames) */
+.ax-back {{ display:inline-flex; align-items:center; min-height:44px; font:500 15px var(--body); color:var(--brand) !important;
+  text-decoration:none !important; }}
+.ax-lbl {{ font:600 12px var(--body); letter-spacing:.06em; color:var(--muted); margin:6px 0 -4px; }}
+.ax-steps {{ display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:4px; }}
+.ax-steps span {{ text-align:center; padding:8px 0; border-radius:var(--r-sm); background:var(--raised); color:var(--muted);
+  font:500 13px var(--body); }}
+.ax-steps span.on {{ background:var(--brand-fill); color:var(--on-fill); font-weight:600; }}
+[data-testid="stMarkdownContainer"] a.ax-alp {{ display:grid; gap:4px; padding:12px 0; min-height:44px;
+  border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; }}
+a.ax-alp:last-child {{ border-bottom:0; }}
+a.ax-alp .w {{ font:500 13px var(--body); color:var(--muted); }}
+a.ax-alp .t {{ font:500 15px/1.4 var(--body); }}
 </style>
+
 """
 CSS = CSS + V3_CSS
