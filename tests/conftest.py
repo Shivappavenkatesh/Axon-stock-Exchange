@@ -170,7 +170,9 @@ def tmp_settings(tmp_path, monkeypatch):
                                payday=0, telegram_token="", telegram_chat_id="",
                                family_client_ids=frozenset({"TEST1"}), records_dir=tmp_path / "records",
                                release_gate=False,  # the gate itself is tested in test_agent_duties.py
-                               nse_feeds=False)  # no calls to NSE from tests
+                               nse_feeds=False,  # no calls to NSE from tests
+                               paper_money_stops=True)  # the LIVE money limits, tested on the paper book;
+                                                        # the paper default is in test_paper_money_stops.py
 
 
 @pytest.fixture

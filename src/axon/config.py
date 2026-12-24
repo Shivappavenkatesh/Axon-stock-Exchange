@@ -248,6 +248,9 @@ class Settings:
     lab_db_path: Optional[Path] = None  # default: lab.sqlite3 next to the ledger
     events_file: Path = DATA_DIR / "events.csv"  # known-event calendar (axon/events.py)
     event_filter: bool = True        # skip new swing/intraday entries around known events
+    # Owner, 24 Dec 2026: the money limits (intraday 1% day loss stop, daily profit lock,
+    # drawdown brakes) are LIVE values. In paper they only alert; paper keeps trading.
+    paper_money_stops: bool = False
     results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
     # intraday's own, wider stock list (owner, 17 Dec 2026): top N of NSE + BSE by traded value,
     # rebuilt nightly by axon/universe_builder.py. None = intraday uses universe_file like swing
@@ -385,6 +388,7 @@ def load_settings() -> Settings:
         fundamentals_file=Path(_s("AXON_FUNDAMENTALS_FILE", str(DATA_DIR / "fundamentals.csv"))),
         events_file=Path(_s("AXON_EVENTS_FILE", str(DATA_DIR / "events.csv"))),
         event_filter=_b("AXON_EVENT_FILTER", True),
+        paper_money_stops=_b("AXON_PAPER_MONEY_STOPS", False),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
         family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
                                     if s.strip()),

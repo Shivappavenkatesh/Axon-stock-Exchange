@@ -424,8 +424,15 @@ class Engine:
         self.ledger.update_marks({s: q.price for s, q in quotes.items()}, book=book, ts=now)
         brakes = self.risk.evaluate_brakes(book, now)
         res.brakes = brakes.describe()
+        stops = self.risk.money_stops_apply(book)
         if brakes.level > 0:
-            self.alerter.send(f"Brake ({book}): {brakes.describe()}", now, key=f"brake:{book}:{brakes.level}:{now.date()}")
+            self.alerter.send(f"Brake ({book}): {brakes.describe()}" + ("" if stops else
+                              ". LIVE would apply it; paper keeps trading as normal."), now,
+                              key=f"brake:{book}:{brakes.level}:{now.date()}")
+        if not stops:
+            if brakes.level > 0:
+                res.brakes += " (LIVE only; not applied in paper)"
+            brakes = self.risk.unbraked(brakes)
 
         # 4. exits first
         positions = self.ledger.open_positions(book, part)
@@ -447,7 +454,13 @@ class Engine:
                                       + ("; check Angel One's order book, the broker squares off MIS "
                                          "positions itself" if book == "live" else "") + ".",
                                       now, key=f"carried:{book}:{p.id}")
-        if part in SATELLITES:
+        if part in SATELLITES and not stops:
+            would = self.risk.profit_lock_reason(book, part, now, self.ledger.nav(book))
+            if would:
+                self.alerter.send(f"{part.value.capitalize()} ({book}): {would}. LIVE would sell and stop for "
+                                  "the day; paper keeps trading.", now,
+                                  key=f"profit-lock-would:{book}:{part.value}:{now.date()}")
+        if part in SATELLITES and stops:
             lock = self.risk.check_daily_profit_lock(book, part, now, self.ledger.nav(book))
             if lock:
                 from axon.models import ExitRequest
@@ -484,6 +497,12 @@ class Engine:
         if part in SATELLITES and self.risk.profit_locked(book, part, now.astimezone(IST).date()):
             res.skipped.append(f"{part.value}: daily profit target reached, done for the day")
             gate = f"{part.value}: daily profit target reached"
+        elif part is Part.INTRADAY and not stops:
+            would = self.risk.intraday_day_loss_reason(book, now, capital)
+            if would:
+                self.alerter.send(f"Intraday ({book}) passed its {self.s.intraday.daily_loss_stop_pct}% day loss "
+                                  f"limit ({would}). LIVE would stop here; paper keeps trading.", now,
+                                  key=f"halt-would:{book}:{now.date()}")
         elif part is Part.INTRADAY and self.risk.check_intraday_daily_stop(book, now, capital):
             self.alerter.send(f"Intraday ({book}) stopped for the day: loss limit of "
                               f"{self.s.intraday.daily_loss_stop_pct}% reached", now,

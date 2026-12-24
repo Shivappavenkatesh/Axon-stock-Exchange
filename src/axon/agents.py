@@ -368,6 +368,8 @@ def risk_check_order(engine, p: dict):
         return "block", 0, "kill switch is on"
     if part in SATELLITES:
         brakes = engine.risk.current_brakes(book)
+        if not engine.risk.money_stops_apply(book):
+            brakes = engine.risk.unbraked(brakes)  # paper: the brakes are LIVE values (owner, 24 Dec 2026)
         if not brakes.entries_allowed:
             return "block", 0, brakes.describe()
         if ledger.is_halted(book, part, day):

@@ -72,6 +72,15 @@ class RiskEngine:
             return b.halve_risk_at
         return 0.0
 
+    def money_stops_apply(self, book: str) -> bool:
+        """The money limits stop trading in LIVE (and tests/backtests); in paper they only alert."""
+        return book != "paper" or self.s.paper_money_stops
+
+    @staticmethod
+    def unbraked(state: BrakeState) -> BrakeState:
+        """What the paper book trades under: the drawdown is kept for the record, no brake."""
+        return BrakeState(state.drawdown_pct, 0, 1.0, True, False, False)
+
     def evaluate_brakes(self, book: str, now: datetime) -> BrakeState:
         """Snapshot value per unit, update the brake level and persist any change."""
         snap = self.ledger.snapshot_nav(book, now)
@@ -165,15 +174,22 @@ class RiskEngine:
         day = now.astimezone(IST).date()
         if pct <= 0 or capital <= 0 or self.ledger.is_halted(book, part, day):
             return None
-        sleeve = capital * self.s.capital_split[part] / 100.0
-        target = sleeve * pct / 100.0
-        pnl = self.day_pnl(book, part, now)
-        if pnl < target:
-            return None
-        reason = (f"{self.PROFIT_LOCK} reached: today {pnl:+,.0f} = {pnl / sleeve * 100:+.1f}% of the "
-                  f"{part.value} allocation (target {pct:g}%)")
-        self.ledger.halt_part_for_day(book, part, day, now, reason)
+        reason = self.profit_lock_reason(book, part, now, capital)
+        if reason:
+            self.ledger.halt_part_for_day(book, part, day, now, reason)
         return reason
+
+    def profit_lock_reason(self, book: str, part: Part, now: datetime, capital: float) -> Optional[str]:
+        """Why the daily profit lock is reached now, or None. Halts nothing."""
+        pct = self.profit_lock_pct(part)
+        if pct <= 0 or capital <= 0:
+            return None
+        sleeve = capital * self.s.capital_split[part] / 100.0
+        pnl = self.day_pnl(book, part, now)
+        if pnl < sleeve * pct / 100.0:
+            return None
+        return (f"{self.PROFIT_LOCK} reached: today {pnl:+,.0f} = {pnl / sleeve * 100:+.1f}% of the "
+                f"{part.value} allocation (target {pct:g}%)")
 
     def profit_locked(self, book: str, part: Part, day: date) -> bool:
         return (self.ledger.halt_reason(book, part, day) or "").startswith(self.PROFIT_LOCK)
@@ -183,13 +199,17 @@ class RiskEngine:
         day = now.date()
         if self.ledger.is_halted(book, Part.INTRADAY, day):
             return True
-        limit = -capital * self.s.intraday.daily_loss_stop_pct / 100.0
-        pnl = self.intraday_day_pnl(book, day)
-        if capital > 0 and pnl <= limit:
-            self.ledger.halt_part_for_day(book, Part.INTRADAY, day, now,
-                                          f"day loss {pnl:.0f} reached limit {limit:.0f}")
+        reason = self.intraday_day_loss_reason(book, now, capital)
+        if reason:
+            self.ledger.halt_part_for_day(book, Part.INTRADAY, day, now, reason)
             return True
         return False
+
+    def intraday_day_loss_reason(self, book: str, now: datetime, capital: float) -> Optional[str]:
+        """Why intraday's day loss has reached the limit, or None. Halts nothing."""
+        limit = -capital * self.s.intraday.daily_loss_stop_pct / 100.0
+        pnl = self.intraday_day_pnl(book, now.date())
+        return f"day loss {pnl:.0f} reached limit {limit:.0f}" if capital > 0 and pnl <= limit else None
 
     # ---------------------------------------------------------------- entry approval
     def approve_entry(self, signal: Signal, book: str, now: datetime, brakes: BrakeState,
