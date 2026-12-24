@@ -36,7 +36,9 @@ class PassTest:
 def pass_test(ledger: Ledger, part: Part, book: str = "paper", rates: Optional[TaxRates] = None,
               live_gate: bool = False) -> PassTest:
     """Average profit per trade after costs and estimated tax. Tax is netted per financial
-    year (losses set off against gains, axon/tax.py) and shared equally across the trades.
+    year (losses set off against gains, axon/tax.py). The rupee averages share it equally across
+    trades; the % a trade shares it by trade size, so a small trade is not charged a big
+    trade's tax.
     live_gate: the stricter test before LIVE (more trades, net >= 0.30% a trade, PF > 1.3)."""
     closed = ledger.closed_positions(book, part)
     required = (LIVE_GATE_TRADES if live_gate else REQUIRED_TRADES).get(part, 30)
@@ -54,7 +56,8 @@ def pass_test(ledger: Ledger, part: Part, book: str = "paper", rates: Optional[T
     best_days = sorted(by_day, key=lambda d: sum(by_day[d]), reverse=True)[:drop]
     rest = [v for d, vals in by_day.items() if d not in best_days for v in vals]
     avg_rest = sum(rest) / len(rest) - per_trade_tax if rest else 0.0
-    net_pct = sum((v - per_trade_tax) / w for v, w in zip(pnls, values)) / n * 100 if n else 0.0
+    total_value = sum(values)
+    net_pct = sum((v - tax * w / total_value) / w for v, w in zip(pnls, values)) / n * 100 if n else 0.0
     losses = -sum(v for v in pnls if v < 0)
     pf = sum(v for v in pnls if v > 0) / losses if losses > 0 else (float("inf") if n else 0.0)
 
