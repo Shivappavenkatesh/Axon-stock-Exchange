@@ -18,6 +18,13 @@ def _buy(ledger, symbol, part, qty, price, ts, stop=None, target=None, costs=10.
                                 meta={"reason": "test entry", "sector": "IT", "original_quantity": qty})
 
 
+def _fill(ledger, pid, symbol, part, side, qty, price, ts):
+    return ledger.record_order(ts=ts, book="paper", part=part, symbol=symbol, side=side, quantity=qty,
+                               order_type="MARKET", reference_price=price, status="FILLED", fill_price=price,
+                               filled_quantity=qty, expected_cost=5.0, actual_cost=5.0, reason="test",
+                               position_id=pid)
+
+
 def test_holdings_show_broker_style_pnl(system):
     ledger = system.ledger
     _buy(ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0), stop=95, target=110)
@@ -134,7 +141,8 @@ def test_held_prices_are_kept_as_history_for_the_monitor(system):
 def test_monitor_page_renders_read_only(system, monkeypatch):
     from streamlit.testing.v1 import AppTest
 
-    _buy(system.ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0), stop=95, target=110)
+    pid = _buy(system.ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0), stop=95, target=110)
+    _fill(system.ledger, pid, "AAA-EQ", Part.SWING, "BUY", 10, 100.0, at(10, 0))
     system.ledger.update_marks({"AAA-EQ": 104.0}, book="paper", ts=at(10, 5))
     system.ledger.close()
     monkeypatch.setenv("AXON_DB_PATH", str(system.settings.db_path))
@@ -143,16 +151,25 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
     app.run()
     assert not app.exception, app.exception
     text = " ".join(m.value for m in app.markdown)
-    assert "Mission control" in text and "Open positions" in text and ">AAA<" in text
-    assert "Kill switch off" in text, "kill switch state is shown, not a button"
+    assert "Good " in text and ("All trades and skipped signals" in text or "Coming up" in text), \
+        "Home (Figma WB01, or WB14 when the market is closed)"
+    assert ">AAA<" in text, "the trade, one row for the buy and its sell (phone list or web table)"
+    assert "Stop new trades" in text and 'class="ax-nav"' in text, "top bar and sidebar (links, not buttons)"
+    for item in ("/money", "/strategies", "/system", "/alerts"):
+        assert f'href="{item}"' in text, f"v3 sidebar and top bar link {item}"
     assert not app.button, "no buttons: the monitor cannot trade or change modes"
     assert "ax-tabbar" in text and 'href="/trades"' in text, "phone tab bar"
-    for screen, marker in [("trades_screen", "Trades"), ("safety_screen", "Brake ladder"),
-                           ("reports_screen", "Reports"), ("brief_screen", "Pre-flight"),
+    for screen, marker in [("trades_screen", "one trade: the buy and its sell"),
+                           ("safety_screen", "Risk&#x27;s all-clear check"),
+                           ("reports_screen", "Reports and learning"), ("brief_screen", "Pre-flight"),
                            ("wrap_screen", "Evening wrap"), ("replay_screen", "Receipt"),
                            ("modes_screen", "Going live"), ("alerts_screen", "Alerts"),
-                           ("income_screen", "The rule"), ("me_screen", "Rules in force"),
-                           ("agents_screen", "agents, one job each")]:
+                           ("income_screen", "The rule"), ("me_screen", "Safety rules (locked)"),
+                           ("agents_screen", "agents, one job each"), ("positions_screen", "If every stop is hit"),
+                           ("stock_screen", "trades in AAA"), ("more_screen", "Your system"),
+                           ("home_screen", "Good "), ("learning_screen", "Strategies and LIVE"),
+                           ("money_screen", "Tax · FY"), ("strategies_screen", "LIVE readiness"),
+                           ("system_screen", "Connections and data")]:
         app = AppTest.from_function(_render_screen, args=(screen,), default_timeout=60)
         app.run()
         assert not app.exception, (screen, app.exception)
@@ -161,12 +178,16 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
 
 
 def _render_screen(name):
+    import streamlit as st
+
     from axon.web import screens
 
+    if name == "stock_screen":
+        st.query_params["symbol"] = "AAA"
     getattr(screens, name)()
 
 
-def test_reports_screen_shows_the_lab(system, monkeypatch):
+def test_learning_screen_shows_the_lab(system, monkeypatch):
     # after test_monitor_page_renders_read_only: Streamlit keeps page state within a process
     from streamlit.testing.v1 import AppTest
 
@@ -177,11 +198,11 @@ def test_reports_screen_shows_the_lab(system, monkeypatch):
     system.ledger.close()
     system.engine.lab.ledger.close()
     monkeypatch.setenv("AXON_DB_PATH", str(system.settings.db_path))
-    app = AppTest.from_function(_render_screen, args=("reports_screen",), default_timeout=60)
+    app = AppTest.from_function(_render_screen, args=("learning_screen",), default_timeout=60)
     app.run()
     assert not app.exception, app.exception
     assert any("Lab book: every signal" in m.value for m in app.markdown)
-    shown = app.dataframe[-1].value  # the Orders tab's table comes first
+    shown = app.dataframe[-1].value  # the lab book table
     assert "ALL SIGNALS" in set(shown["Paper book did"]) and "cost test failed" in set(shown["Paper book did"])
 
 
@@ -228,6 +249,54 @@ def test_monitor_views_for_the_phone_journey(system):
     assert [a["kind"] for a in views.alerts(system.ledger, "Safety")] == ["Safety"]
     inc = views.income(system.ledger, s, "paper", now)
     assert inc["net"] == pytest.approx(100 - 10 - 10 - x["tax"], abs=0.01) and len(inc["grid"]) >= 30
+
+
+def test_monitor_v2_buys_and_sells(system):
+    from axon.web import views
+
+    s = system.settings
+    pid = _buy(system.ledger, "AAA-EQ", Part.SWING, 10, 100.0, at(10, 0), stop=95, target=110)
+    _fill(system.ledger, pid, "AAA-EQ", Part.SWING, "BUY", 10, 100.0, at(10, 0))
+    system.ledger.close_position(pid, ts=at(11, 0), price=110.0, costs=10.0, reason="target hit")
+    _fill(system.ledger, pid, "AAA-EQ", Part.SWING, "SELL", 10, 110.0, at(11, 0))
+    open_id = _buy(system.ledger, "BBB-EQ", Part.INTRADAY, 5, 200.0, at(11, 30), stop=190, target=220)
+    _fill(system.ledger, open_id, "BBB-EQ", Part.INTRADAY, "BUY", 5, 200.0, at(11, 30))
+    system.ledger.update_marks({"BBB-EQ": 204.0}, book="paper", ts=at(11, 35))
+    now = at(12, 0)
+    rows = views.day_trades(system.ledger, "paper", now)
+    assert [(r["side"], r["symbol"]) for r in rows] == [("BUY", "BBB"), ("SELL", "AAA"), ("BUY", "AAA")]
+    assert rows[0]["result"] == "Open · +₹20" and rows[0]["open"] and rows[0]["pnl"] == pytest.approx(20)
+    assert rows[1]["result"].startswith("+₹") and rows[1]["result"].endswith(" net") and rows[2]["result"] == "Sold 11:00"
+    assert rows[1]["position_id"] == rows[2]["position_id"] == pid, "buy and sell of one trade share an id"
+    assert [r["symbol"] for r in views.day_trades(system.ledger, "paper", now, side="SELL")] == ["AAA"]
+    assert [r["symbol"] for r in views.day_trades(system.ledger, "paper", now, part="intraday")] == ["BBB"]
+    later = at(12, 0) + timedelta(days=1)
+    assert views.day_trades(system.ledger, "paper", later) == []
+    assert views.last_session_day(system.ledger, "paper", later) == now.date(), "Home falls back to the last session"
+    sm = views.trade_summary(rows)
+    assert sm["buys"] == 2 and sm["sells"] == 1 and sm["stocks"] == 2 and sm["closed"] == 1 and sm["won"] == 1
+    d = views.trade_detail(system.ledger, pid, now)
+    assert [x["side"] for x in d["steps"]] == ["BUY", "SELL"] and d["verdicts"] == [] and d["held_days"] == 0
+    st_ = views.stock(system.ledger, "paper", "BBB", now)
+    assert st_["held"] and [p["label"] for p in st_["points"]] == ["B"] and st_["last"] == 204.0
+    rk = views.risk_now(system.ledger, s, "paper", now)
+    assert rk["at_stops"] == pytest.approx(-70) and rk["largest"] == "BBB" and rk["positions"] == 1
+    names = [r[0] for r in views.rules_today(system.ledger, s, system.calendar, "paper", now)]
+    assert "Kill switch" in names and "LIVE trading" in names
+    assert views.agents_summary(system.ledger, now)["total"] == 9
+    assert views.next_up(system.ledger, s, system.calendar, "paper", now)
+    assert views.trade_detail(system.ledger, 99999, now) is None
+    assert open_id
+
+
+def test_monitor_themes_dark_by_default_and_complete():
+    from axon.web import ui
+
+    assert set(ui.THEMES["dark"]) == set(ui.THEMES["light"]), "every token has a dark and a light value"
+    args = ui.streamlit_theme_args()
+    assert f"--theme.base={ui.THEME}" in args and f"--theme.backgroundColor={ui.INK}" in args
+    assert ui.INK in ui.CSS and "#FAFAFB" not in ui.CSS and "color:#fff" not in ui.CSS, "no hard-coded light colours"
+    assert "@container" in ui.CSS, "the buys-and-sells table drops columns on narrow cards"
 
 
 def test_foundation_tokens_switch_to_the_mobile_scale():

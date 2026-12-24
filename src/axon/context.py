@@ -74,10 +74,32 @@ class Axon:
 
             tokens = sorted({i.token for i in self.engine.universe + self.engine.intraday_universe
                              if i.exchange == "NSE" and i.token})
+            watch = self.make_price_watch()
             self._stream = FeedGroup.of(angel_feed(self.angel()), tokens,
-                                        journal=BarJournal(self.settings.feed_bars_dir))
+                                        journal=BarJournal(self.settings.feed_bars_dir),
+                                        extra=[str(self.settings.nifty_token)] if watch is not None else [])
+            if watch is not None:
+                self._stream.builder.listeners.append(watch.on_tick)
         self._stream.start()
         return True
+
+    def make_price_watch(self):
+        """The price watch (axon/price_watch.py) on the live feed: a crossed stop or target asks
+        the Trading agent for an exit check at once; a sharp Nifty move sends you a message."""
+        if not self.settings.price_watch:
+            return None
+        from axon.price_watch import PriceWatch
+
+        def trigger(symbols, ts):
+            if self.agents is not None:
+                self.agents.tell("data", "trading", "quick_exits", {"symbols": list(symbols)})
+
+        watch = PriceWatch(trigger, lambda text, ts, key: self.alerter.send(text, ts, key=key),
+                           nifty_token=self.settings.nifty_token, move_pct=self.settings.nifty_move_pct,
+                           window_min=self.settings.nifty_move_minutes)
+        self.engine.price_watch = watch
+        self.engine.refresh_watch()
+        return watch
 
     def stop_stream(self) -> None:
         if self._stream is not None:

@@ -585,3 +585,20 @@ def test_screen_needs_a_profit_in_each_of_the_last_5_years():
 
     assert passes_screen(fundamentals("AAA-EQ", eps5=1.0), CoreRules())
     assert not passes_screen(fundamentals("AAA-EQ", eps5=-0.2), CoreRules())
+
+
+def test_pass_test_shares_tax_by_trade_size(monkeypatch):
+    """A tiny trade must not carry a big trade's share of the tax (HEROMOTOCO, 23 Dec 2026)."""
+    import axon.evaluation as ev
+
+    class Stub:
+        def closed_positions(self, book, part):
+            return [  # one Rs 1,00,000 trade +10%, one Rs 1,000 trade +10%
+                {"realized_pnl": 10_000.0, "entry_price": 1000.0, "quantity": 100, "exit_ts": "2026-12-01"},
+                {"realized_pnl": 100.0, "entry_price": 1000.0, "quantity": 1, "exit_ts": "2026-12-02"},
+            ]
+
+    monkeypatch.setattr(ev, "estimated_tax", lambda *a, **k: 2_020.0)  # 20% of the Rs 10,100 gain
+    t = ev.pass_test(Stub(), Part.SWING)
+    assert t.net_pct == pytest.approx(8.0)  # each trade keeps 10% less 2% tax; equal shares gave -96%
+    assert t.avg_net == pytest.approx((10_100 - 2_020) / 2)

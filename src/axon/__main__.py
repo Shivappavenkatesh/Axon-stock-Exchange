@@ -398,7 +398,10 @@ def _monitor(port: int) -> int:
     cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.address=127.0.0.1",
            f"--server.port={port}", "--server.headless=true", "--browser.gatherUsageStats=false",
            "--global.developmentMode=false"]
-    logging.getLogger("axon").info("monitor on http://127.0.0.1:%d", port)
+    from axon.web import ui  # AXON_MONITOR_THEME (dark or light) reaches Streamlit's own widgets too
+
+    cmd += ui.streamlit_theme_args()
+    logging.getLogger("axon").info("monitor on http://127.0.0.1:%d (%s theme)", port, ui.THEME)
     return subprocess.call(cmd, env=env)
 
 

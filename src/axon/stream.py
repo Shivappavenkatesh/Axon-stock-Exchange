@@ -63,6 +63,7 @@ class BarBuilder:
         self._last_ts: Dict[str, datetime] = {}
         self._day: Optional[date] = None
         self._lock = threading.Lock()
+        self.listeners: List[Callable[[str, datetime, float], None]] = []  # every price, e.g. the price watch
 
     def _new_day(self, day: date) -> None:
         if self._day != day:
@@ -75,6 +76,8 @@ class BarBuilder:
         if price <= 0:
             return
         ts = ts.astimezone(IST)
+        for listen in self.listeners:  # each listener guards itself; it runs on the feed's thread
+            listen(str(token), ts, price)
         with self._lock:
             self._new_day(ts.date())
             if ts < self._last_ts.get(token, ts):
@@ -281,10 +284,13 @@ class FeedGroup:
 
     @classmethod
     def of(cls, connect: Callable[[], object], tokens: Sequence[str], per_connection: int = FEED_MAX_TOKENS,
-           journal=None, **kw) -> "FeedGroup":
+           journal=None, extra: Sequence[str] = (), **kw) -> "FeedGroup":
         tokens = sorted({str(t) for t in tokens})
         builder = kw.pop("builder", None) or BarBuilder()
         chunks = [tokens[k:k + per_connection] for k in range(0, len(tokens), per_connection)] or [[]]
+        # a few extra tokens (the Nifty 50 for the price watch) ride on the last connection, so
+        # 1,000 stocks plus the index still take two connections, not three
+        chunks[-1] = sorted(set(chunks[-1]) | ({str(t) for t in extra} - set(tokens)))
         return cls([PriceStream(connect, c, builder=builder, **kw) for c in chunks], journal=journal)
 
     def for_token(self, token: str) -> Optional[PriceStream]:
