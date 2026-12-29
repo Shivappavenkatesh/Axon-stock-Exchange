@@ -145,6 +145,7 @@ CREATE INDEX IF NOT EXISTS ix_decisions_day ON decisions(book, day, part);
 MIGRATIONS = [
     ("positions", "realized_partial", "REAL NOT NULL DEFAULT 0"),
     ("orders", "proposal_id", "INTEGER"),  # the message-board proposal Risk and Compliance checked
+    ("alerts", "pending", "INTEGER NOT NULL DEFAULT 0"),  # 1: Telegram send failed, retried (alerts.py)
 ]
 
 DEFAULT_MODES = {Part.CORE: Mode.OFF, Part.SWING: Mode.OFF, Part.INTRADAY: Mode.PAPER}
@@ -605,12 +606,20 @@ class Ledger:
                              "AND reason LIKE 'alarm:%'", (reason, _iso(ts), book, part.value, day.isoformat()))
             return cur.rowcount > 0
 
-    def lift_alarm_halts(self, day: date) -> int:
-        """Remove today's halts that an alarm caused (Risk's all-clear plus the owner's confirmation).
-        Halts from the daily loss stop, the profit lock or brakes are never lifted here."""
+    def lift_alarm_halts(self, day: date, book: Optional[str] = None) -> int:
+        """Remove today's halts that an alarm caused (Risk's all-clear plus the owner's confirmation;
+        in paper, the all-clear alone). Halts from the daily loss stop, the profit lock or brakes are
+        never lifted here. `book`: only that book's."""
+        sql, args = "DELETE FROM day_halts WHERE day=? AND reason LIKE 'alarm:%'", [day.isoformat()]
+        if book:
+            sql += " AND book=?"
+            args.append(book)
         with self.tx() as conn:
-            return conn.execute("DELETE FROM day_halts WHERE day=? AND reason LIKE 'alarm:%'",
-                                (day.isoformat(),)).rowcount
+            return conn.execute(sql, tuple(args)).rowcount
+
+    def alarm_halts(self, day: date, book: str) -> List[dict]:
+        return [dict(r) for r in self._q("SELECT * FROM day_halts WHERE day=? AND book=? AND reason LIKE 'alarm:%'",
+                                         (day.isoformat(), book))]
 
     # ------------------------------------------------------------------ release gate (Supervisor)
     def record_gate(self, fingerprint: str, ts: datetime, passed: bool, detail: str = "") -> None:
@@ -674,13 +683,22 @@ class Ledger:
         sql = "SELECT * FROM data_checks WHERE substr(ts,1,10)=?" + (" AND ok=0" if failed_only else "")
         return [dict(r) for r in self._q(sql + " ORDER BY id", (day.isoformat(),))]
 
-    def record_alert(self, ts: datetime, message: str, dedupe_key: Optional[str] = None) -> bool:
-        """Returns False if an alert with the same key was already sent (deduplicated)."""
+    def record_alert(self, ts: datetime, message: str, dedupe_key: Optional[str] = None) -> int:
+        """The new alert's id, or 0 if an alert with the same key was already sent (deduplicated)."""
         with self.tx() as conn:
             if dedupe_key and conn.execute("SELECT 1 FROM alerts WHERE dedupe_key=?", (dedupe_key,)).fetchone():
-                return False
-            conn.execute("INSERT INTO alerts(ts, dedupe_key, message) VALUES (?,?,?)", (_iso(ts), dedupe_key, message))
-            return True
+                return 0
+            cur = conn.execute("INSERT INTO alerts(ts, dedupe_key, message) VALUES (?,?,?)",
+                               (_iso(ts), dedupe_key, message))
+            return int(cur.lastrowid)
+
+    def set_alert_pending(self, alert_id: int, pending: int) -> None:
+        """1: waiting for a retry; 0: sent; 2: given up."""
+        with self.tx() as conn:
+            conn.execute("UPDATE alerts SET pending=? WHERE id=?", (pending, alert_id))
+
+    def pending_alerts(self, limit: int = 20) -> List[dict]:
+        return [dict(r) for r in self._q("SELECT * FROM alerts WHERE pending=1 ORDER BY id LIMIT ?", (limit,))]
 
     def alerts(self, limit: int = 100) -> List[dict]:
         return [dict(r) for r in self._q("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,))]

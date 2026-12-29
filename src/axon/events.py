@@ -61,6 +61,11 @@ class EventCalendar:
                 self._results.setdefault(e.symbol, []).append(e.day)
 
     @classmethod
+    def from_files(cls, *paths: Path) -> "EventCalendar":
+        """events.csv (by hand) plus the results calendar the Data agent keeps (axon/nse_feeds.py)."""
+        return cls([e for p in paths for e in cls.from_file(p).events])
+
+    @classmethod
     def from_file(cls, path: Path) -> "EventCalendar":
         if not Path(path).exists():
             return cls()

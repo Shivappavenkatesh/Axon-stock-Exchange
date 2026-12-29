@@ -18,6 +18,7 @@ from axon.config import Settings, load_settings
 from axon.costs import CostModel
 from axon.engine import Engine
 from axon.events import EventCalendar
+from axon.nse_feeds import RESULTS_CALENDAR
 from axon.ledger import Ledger
 from axon.market_data import BrokerMarketData, RandomMarketData
 from axon.models import Mode, Part
@@ -166,7 +167,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
         universe=universe, intraday_universe=intraday_universe,
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
-        events=EventCalendar.from_file(settings.events_file),
+        events=EventCalendar.from_files(settings.events_file, Path(settings.db_path).parent / RESULTS_CALENDAR),
     )
     axon = Axon(settings, ledger, calendar, alerter, engine,
                 stream_enabled=settings.live_stream and real_data is None, orb_planner=orb_planner)
@@ -207,7 +208,9 @@ def install_agents(axon: Axon):
         problems = []
         if hub.threaded:
             for a in hub.agents.values():
-                if a.name != "supervisor" and not a.alive():
+                if a.name == "supervisor":
+                    continue  # its job ("schedule") lasts all day; the beat check below covers it
+                if not a.alive():
                     problems.append(f"{a.title} agent is not running")
                 elif a.state == "working" and a.since and (now - a.since).total_seconds() > 900:
                     problems.append(f"{a.title} agent stuck on {a.task}")
@@ -227,7 +230,8 @@ def install_agents(axon: Axon):
                  all_clear=all_clear, lift=lift)
     log_file = Path(os.getenv("AXON_LOG_DIR", "logs")) / "axon-run.log"
     hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()),
-                 keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file))
+                 keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file),
+                 backup=lambda p: compliance.backup(p.get("now") or hub.clock()))
     try:  # Learning's strategy register, seeded once from the decisions made before it existed
         from axon.learning_review import seed
 

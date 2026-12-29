@@ -128,6 +128,7 @@ class RecordingBroker:
         pass
 
 
+ISOLATION = ("AXON_ENV_FILE", "AXON_LOG_DIR", "AXON_INTRADAY_DB", "AXON_HISTORY_DB")  # set just above, per test
 SECRET_PREFIXES = ("ANGEL_ONE_", "TELEGRAM_", "AXON_WEB_", "AXON_STATIC_IP", "AXON_BACKUP_STATIC_IP")
 
 
@@ -140,8 +141,9 @@ def isolated_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AXON_ENV_FILE", str(tmp_path / "no-such.env"))
     monkeypatch.setenv("AXON_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("AXON_INTRADAY_DB", str(tmp_path / "intraday.sqlite3"))  # never the real 5-minute history
-    for key in list(os.environ):
-        if key.startswith(SECRET_PREFIXES):
+    monkeypatch.setenv("AXON_HISTORY_DB", str(tmp_path / "history.sqlite3"))  # nor the real daily history
+    for key in list(os.environ):  # every app setting, not only secrets: a shell that loaded .env
+        if key.startswith(SECRET_PREFIXES + ("AXON_",)) and key not in ISOLATION:  # must not change a test
             monkeypatch.delenv(key)
     yield
     os.environ.clear()
@@ -170,7 +172,9 @@ def tmp_settings(tmp_path, monkeypatch):
                                payday=0, telegram_token="", telegram_chat_id="",
                                family_client_ids=frozenset({"TEST1"}), records_dir=tmp_path / "records",
                                release_gate=False,  # the gate itself is tested in test_agent_duties.py
-                               nse_feeds=False)  # no calls to NSE from tests
+                               nse_feeds=False,  # no calls to NSE from tests
+                               paper_money_stops=True)  # the LIVE money limits, tested on the paper book;
+                                                        # the paper default is in test_paper_money_stops.py
 
 
 @pytest.fixture

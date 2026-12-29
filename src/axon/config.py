@@ -248,6 +248,12 @@ class Settings:
     lab_db_path: Optional[Path] = None  # default: lab.sqlite3 next to the ledger
     events_file: Path = DATA_DIR / "events.csv"  # known-event calendar (axon/events.py)
     event_filter: bool = True        # skip new swing/intraday entries around known events
+    # Owner, 24 Dec 2026: the money limits (intraday 1% day loss stop, daily profit lock,
+    # drawdown brakes) are LIVE values. In paper they only alert; paper keeps trading.
+    paper_money_stops: bool = False
+    # Backlog 6 (24 Dec 2026): in paper, Risk lifts an alarm halt itself once its all-clear holds
+    # (LIVE still needs the owner's /clear). 24 Dec: one slow cycle stopped paper from 09:45.
+    paper_alarm_auto_clear: bool = True
     results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
     # intraday's own, wider stock list (owner, 17 Dec 2026): top N of NSE + BSE by traded value,
     # rebuilt nightly by axon/universe_builder.py. None = intraday uses universe_file like swing
@@ -262,6 +268,7 @@ class Settings:
     family_client_ids: frozenset = frozenset()
     records_dir: Path = Path("records")  # Compliance's daily archive of orders and the message board
     records_keep_years: int = 5          # SEBI: algo order records are kept at least five years
+    backup_dir: Optional[Path] = None    # nightly database copies; default data/backup (axon/backup.py)
     release_gate: bool = True            # Supervisor: LIVE orders only on code whose tests passed
     nse_feeds: bool = True               # Data: NSE FII/DII flows and filings after the close
 
@@ -385,10 +392,13 @@ def load_settings() -> Settings:
         fundamentals_file=Path(_s("AXON_FUNDAMENTALS_FILE", str(DATA_DIR / "fundamentals.csv"))),
         events_file=Path(_s("AXON_EVENTS_FILE", str(DATA_DIR / "events.csv"))),
         event_filter=_b("AXON_EVENT_FILTER", True),
+        paper_money_stops=_b("AXON_PAPER_MONEY_STOPS", False),
+        paper_alarm_auto_clear=_b("AXON_PAPER_ALARM_AUTO_CLEAR", True),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
         family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
                                     if s.strip()),
         records_dir=Path(_s("AXON_RECORDS_DIR", "records")),
+        backup_dir=Path(_s("AXON_BACKUP_DIR", "")) if _s("AXON_BACKUP_DIR", "") else None,
         release_gate=_b("AXON_RELEASE_GATE", True),
         nse_feeds=_b("AXON_NSE_FEEDS", True),
     )

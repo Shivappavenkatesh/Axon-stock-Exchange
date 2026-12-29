@@ -19,6 +19,7 @@ message board. Every minute it checks the agents' health and restarts one that d
 from __future__ import annotations
 
 import logging
+import threading
 import time as _time
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -35,6 +36,7 @@ log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
 STOP_AT = time(15, 50)
+FEED_DOWN_ALERT_MIN = 10  # minutes of feed down in market hours before the owner is told
 PAUSE_ALERT_SECONDS = 180  # ticks are 20 s apart; a longer gap means the process was frozen  # the day's work is done after the 15:35 post-close step
 BRIEF_AT = time(9, 0)
 STREAM_AT = time(9, 5)
@@ -99,6 +101,7 @@ class Scheduler:
         hub.register("learning", weekly_review=lambda p: self._weekly_review(when(p)))
         self.gate_runner = None  # tests replace the release gate's test run
         self.nse_client = None   # tests replace the NSE client (None: the real one)
+        self._feed_down_since: Optional[datetime] = None  # in market hours, for the feed-down alert
 
     def _ask(self, agent: str, task: str, now: datetime, timeout: float = 600.0, **payload):
         """Hand `task` to `agent` (the Supervisor waits for it, as it always waited for the job)."""
@@ -119,12 +122,37 @@ class Scheduler:
             return "feed off"
         import json
 
-        a.ledger.beat("feed", now, json.dumps(stream.state(now)))  # for the monitor
+        state = stream.state(now)
+        a.ledger.beat("feed", now, json.dumps(state))  # for the monitor
+        self._feed_alert(now, state)
         slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
         if slot.minute % 30 == 0:
             market = a.market_data()
             log.info("%s; %s", stream.status(now), market.request_stats())
         return stream.status(now)
+
+    def _feed_alert(self, now: datetime, state: dict) -> None:
+        """Tell the owner when the live feed has been down FEED_DOWN_ALERT_MIN minutes in market
+        hours, and when it is back. Stops then wait for the 5-minute cycle, not every price
+        (24 Dec 2026: the feed was down from 09:50 to the 12:12 power cut and nobody knew)."""
+        a = self.axon
+        if not a.calendar.in_session(now):
+            self._feed_down_since = None
+            return
+        if not state.get("up"):
+            self._feed_down_since = self._feed_down_since or now
+            down = (now - self._feed_down_since).total_seconds() / 60
+            if down >= FEED_DOWN_ALERT_MIN:
+                a.alerter.send(f"Live price feed down since {self._feed_down_since:%H:%M} ({state.get('reconnects', 0)} "
+                               f"reconnects; {state.get('error') or 'no error text'}). Stops are checked on the "
+                               "5-minute cycle until it is back.", now, key=f"feed-down:{self._feed_down_since:%Y-%m-%d %H:%M}")
+            return
+        if self._feed_down_since is not None:
+            down = (now - self._feed_down_since).total_seconds() / 60
+            if down >= FEED_DOWN_ALERT_MIN:
+                a.alerter.send(f"Live price feed back at {now:%H:%M} after {down:.0f} min down.", now,
+                               key=f"feed-back:{self._feed_down_since:%Y-%m-%d %H:%M}")
+            self._feed_down_since = None
 
     def _data_check(self, now: datetime) -> str:
         from axon.agents import data_check
@@ -203,7 +231,31 @@ class Scheduler:
             self._last_watch = now
             for note in hub.watch(now):
                 log.warning(note)
+            self._auto_clear_paper(hub, now)
         self.deadman.ping(now, healthy=self._agents_healthy(hub, now))
+
+    def _auto_clear_paper(self, hub, now: datetime) -> None:
+        """Paper only: lift today's alarm halts once Risk's all-clear holds (every agent running,
+        none stuck, no alarm for ALL_CLEAR_QUIET minutes). LIVE alarm halts wait for /clear."""
+        a = self.axon
+        if not a.settings.paper_alarm_auto_clear or not a.ledger.alarm_halts(now.date(), "paper"):
+            return
+        try:
+            verdict = hub.ask("supervisor", "risk", "all_clear", {}, timeout=30, quiet=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("paper all-clear check failed: %s", exc)
+            return
+        if not verdict.get("ok"):
+            return
+        n = a.ledger.lift_alarm_halts(now.date(), book="paper")
+        if n:
+            hub.post("risk", "info", f"paper: {n} alarm halt(s) lifted after the all-clear", verdict)
+            from axon.agents import ALL_CLEAR_QUIET
+
+            a.alerter.send(f"Paper trading resumed at {now:%H:%M}: Risk's all-clear holds (all agents running, "
+                           f"no alarm for {ALL_CLEAR_QUIET} min), so today's alarm stop is lifted. LIVE would "
+                           "wait for /clear.",
+                           now, key=f"paper-resume:{now:%Y-%m-%d %H:%M}")
 
     @staticmethod
     def _agents_healthy(hub, now: datetime) -> bool:
@@ -227,12 +279,17 @@ class Scheduler:
     def tick(self, now: datetime) -> None:
         a = self.axon
         a.ledger.beat("alive", now)
+        a.alerter.retry_pending(now)  # alerts Telegram did not take earlier
         self._supervise(now)
         self.telegram.poll(now)  # /kill and /status work at any hour, and before this tick's cycle
         day = now.date()
         if not a.calendar.has_year(day.year) and self._once(f"nocal:{day}"):
             a.alerter.send(f"NSE holiday list for {day.year} is missing. Add it to the holidays file.", now,
                            key=f"nocal:{day}")
+        elif day.month == 12 and not a.calendar.has_year(day.year + 1) and self._once(f"nocal-next:{day}"):
+            # NSE publishes next year's list in December (22 Dec for 2027); remind daily until it is in
+            a.alerter.send(f"NSE holiday list for {day.year + 1} is not in the holidays file yet. Add it from "
+                           "NSE's circular before 1 January.", now, key=f"nocal-next:{day}")
         if not a.calendar.is_trading_day(day):
             self._ask("trading", "cycle", now)  # logs the skip once a day
             return
@@ -405,7 +462,7 @@ class Scheduler:
                           + (f" ({before} placed before the agents started, not checked)" if before else ""), audit)
         except Exception as exc:  # noqa: BLE001
             log.warning("compliance audit failed: %s", exc)
-        for agent, task in (("compliance", "keep_records"), ("analytics", "reconcile")):
+        for agent, task in (("compliance", "keep_records"), ("compliance", "backup"), ("analytics", "reconcile")):
             try:
                 self._ask(agent, task, now)
             except Exception as exc:  # noqa: BLE001
@@ -532,7 +589,10 @@ class Scheduler:
             return {"skipped": "NSE feeds switched off (AXON_NSE_FEEDS=false)"}
         symbols = {i.symbol for i in a.engine.intraday_universe + a.engine.universe}
         out = collect(now.date(), symbols, Path(a.settings.db_path).parent, client_factory=self.nse_client)
-        for k in ("flows_error", "filings_error"):
+        if "results_dates" in out:
+            a.agents.post("data", "data.ready", f"results calendar: {out['results_dates']} upcoming results meetings, "
+                          f"{out['results_new']} new (used from the next start)", out, recipient="research")
+        for k in ("flows_error", "filings_error", "results_error"):
             if k in out:
                 a.agents.post("data", "data.bad", f"{k.split('_')[0]}: {out[k]}", out)
         if "filings" in out:
@@ -609,6 +669,24 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001 - the audit must never hold up the close
             log.warning("bar audit failed: %s", exc)
 
+    def _start_process_beat(self, every: float = 20.0, clock: Callable[[], datetime] = now_ist) -> threading.Event:
+        """The 'process' heartbeat, from its own thread: the monitor's "Axon is running". The
+        scheduler's own 'alive' beat is written between ticks, and a tick waits for the trading
+        cycle; on 29 Dec 2026 cycles of 3-24 minutes (Angel One refusing history) made the monitor
+        say "Axon is not running" while it was. The health check still reads 'alive' and 'cycle'."""
+        stop = threading.Event()
+
+        def beat() -> None:
+            while not stop.is_set():
+                try:
+                    self.axon.ledger.beat("process", clock())  # wall time: the process is alive now
+                except Exception as exc:  # noqa: BLE001 - a missed beat only makes the monitor cautious
+                    log.debug("process beat not saved: %s", exc)
+                stop.wait(every)
+
+        threading.Thread(target=beat, name="axon-process-beat", daemon=True).start()
+        return stop
+
     def run_day(self, poll_seconds: float = 20.0, stop_at: time = STOP_AT) -> str:
         """Run one trading day, then return so the PC can sleep:
         'closed' at once on weekends and NSE holidays (after one tick, so Telegram commands
@@ -623,6 +701,7 @@ class Scheduler:
         if hub is not None and self.threaded_agents:
             hub.start()
             log.info("agents started: %s", ", ".join(hub.agents))
+        process_beat = self._start_process_beat()
         try:
             while True:
                 now = self.clock()
@@ -648,6 +727,7 @@ class Scheduler:
                     return "done"
                 self.sleep(poll_seconds)
         finally:
+            process_beat.set()
             if hub is not None and hub.threaded:
                 hub.stop()
             allow_sleep()

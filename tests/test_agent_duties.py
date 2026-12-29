@@ -151,6 +151,10 @@ class FakeNse:
                      "sellValue": "13839.29"},
                     {"buyValue": "13769.35", "category": "FII/FPI", "date": "21-Dec-2026", "netValue": "-9429.67",
                      "sellValue": "23199.02"}]
+        if path == "/api/event-calendar":
+            return [{"symbol": "AAA", "purpose": "Financial Results/Dividend", "date": "14-Jan-2027"},
+                    {"symbol": "BBB", "purpose": "Fund Raising", "date": "15-Jan-2027"},
+                    {"symbol": "CCC", "purpose": "Financial Results", "date": "not a date"}]
         if self.fail_filings:
             raise ConnectionError("NSE down")
         return [{"an_dt": "22-Dec-2026 16:40:23", "symbol": "AAA", "desc": "Acquisition",
@@ -334,3 +338,83 @@ def test_the_ai_reviewer_reads_only_the_report_and_records_its_inputs(tmp_path, 
     text = open(out["file"], encoding="utf-8").read()
     assert "Advisory only" in text and out["input_sha256"] in text and "req_1" in text
     assert "declined" in ai_reviewer.run(tmp_path, "paper", at(15, 40), FakeClient("refusal"))["error"]
+
+
+def test_release_gate_tests_never_see_the_apps_settings(monkeypatch, tmp_path):
+    """23-24 Dec 2026: the app's .env settings reached the gate's tests and 46-47 of them failed."""
+    import subprocess
+
+    from axon import release_gate
+
+    monkeypatch.setenv("AXON_CAPITAL_SPLIT", "0/100/100")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "secret")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(cmd, 0, stdout="1 passed\n", stderr="")
+
+    monkeypatch.setattr(release_gate.subprocess, "run", fake_run)
+    assert release_gate.run_tests(tmp_path)[0]
+    assert "AXON_CAPITAL_SPLIT" not in seen and "TELEGRAM_BOT_TOKEN" not in seen
+    assert seen["AXON_ENV_FILE"].endswith("no-such.env") and "PATH" in {k.upper() for k in seen}
+
+
+def test_owner_is_told_when_the_live_feed_stays_down_and_when_it_is_back(system):
+    from datetime import timedelta
+
+    from axon.scheduler import FEED_DOWN_ALERT_MIN, Scheduler
+    sched = Scheduler(system, clock=lambda: at(10, 0))
+    down = {"up": False, "reconnects": 7, "error": "refused"}
+    sched._feed_alert(at(10, 0), down)
+    sched._feed_alert(at(10, 5), down)
+    assert not any("feed down" in m for m in system.sent), "a short drop is not worth a message"
+    sched._feed_alert(at(10, 0) + timedelta(minutes=FEED_DOWN_ALERT_MIN), down)
+    sched._feed_alert(at(10, 15), down)
+    assert sum("Live price feed down since 10:00" in m for m in system.sent) == 1
+    sched._feed_alert(at(10, 20), {"up": True})
+    assert any("Live price feed back at 10:20 after 20 min down" in m for m in system.sent)
+
+
+def test_results_dates_come_from_nses_event_calendar_and_gate_entries(tmp_path):
+    """Backlog 8: events.csv had no results rows; NSE's results page is empty since Mar 2025."""
+    from axon.clock import TradingCalendar
+    from axon.config import DATA_DIR
+    from axon.events import EventCalendar
+    from axon.nse_feeds import RESULTS_CALENDAR, collect
+
+    out = collect(date(2026, 12, 24), ["AAA-EQ"], tmp_path, client_factory=FakeNse)
+    assert out["results_dates"] == 1 and out["results_new"] == 1
+    assert collect(date(2026, 12, 28), ["AAA-EQ"], tmp_path, client_factory=FakeNse)["results_new"] == 0
+    hand = tmp_path / "events.csv"
+    hand.write_text("date,kind,symbol,name\n2027-02-01,market,,Union Budget\n")
+    events = EventCalendar.from_files(hand, tmp_path / RESULTS_CALENDAR)
+    cal = TradingCalendar.from_file(DATA_DIR / "nse_holidays.csv")
+    assert events.block_reason(Part.INTRADAY, "AAA-EQ", date(2027, 1, 14), cal, 2)
+    assert events.block_reason(Part.INTRADAY, "BBB-EQ", date(2027, 1, 15), cal, 2) is None, "fund raising is not results"
+    assert len(events.events) == 2
+
+
+def test_the_monitor_sees_axon_running_during_a_long_cycle(system):
+    """29 Dec 2026: cycles of 3-24 min left the scheduler's 'alive' beat stale, and the monitor
+    said "Axon is not running" while it was. A thread of its own now beats 'process'."""
+    import threading
+    from datetime import timedelta
+
+    from axon.scheduler import Scheduler
+    from axon.web import views
+
+    now = at(13, 0)
+    system.ledger.beat("alive", now - timedelta(minutes=5))  # the scheduler is inside a long cycle
+    assert not views.engine(system.ledger, system.calendar, now)["running"]
+    sched = Scheduler(system, clock=lambda: now)
+    stop = sched._start_process_beat(every=0.01, clock=lambda: now)
+    try:
+        for _ in range(200):
+            if system.ledger.last_beat("process") is not None:
+                break
+            threading.Event().wait(0.01)
+    finally:
+        stop.set()
+    assert views.engine(system.ledger, system.calendar, now)["running"]
+    assert views.last_alive(system.ledger) == now

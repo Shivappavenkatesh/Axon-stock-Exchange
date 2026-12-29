@@ -459,3 +459,26 @@ def test_f5_each_scan_starts_where_the_last_stopped(system, monkeypatch):
     seen.clear()
     system.engine.run_cycle(at(10, 25))
     assert first and seen and seen[0] != first[0], "the second scan starts on a different stock"
+
+
+def test_f12_shipped_holiday_list_has_nse_2027():
+    """NSE circular 173/2026 (22 Dec 2026): ten weekday holidays in 2027."""
+    from datetime import date
+
+    from axon.clock import TradingCalendar
+    from axon.config import DATA_DIR
+    cal = TradingCalendar.from_file(DATA_DIR / "nse_holidays.csv")
+    days = sorted(d for d in cal.holidays if d.year == 2027)
+    assert len(days) == 10 and days[0] == date(2027, 1, 26) and days[-1] == date(2027, 10, 29)
+    assert all(d.weekday() < 5 for d in days)
+
+
+def test_f12_december_reminder_when_next_years_holidays_are_missing(system):
+    from datetime import datetime
+
+    from axon.clock import IST
+    from axon.scheduler import Scheduler
+    system.calendar.holidays = {d: n for d, n in system.calendar.holidays.items() if d.year < 2027}
+    december = datetime(2026, 12, 7, 7, 0, tzinfo=IST)  # a Monday, before the open
+    Scheduler(system, clock=lambda: december).tick(december)
+    assert any("NSE holiday list for 2027 is not in the holidays file yet" in m for m in system.sent)
