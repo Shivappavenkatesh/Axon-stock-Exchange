@@ -129,6 +129,17 @@ if ($code -eq 0) {
         Write-Log "learner starting (log: logs\axon-learner.log)"
         cmd /c "python -m axon learner daily >> `"$(Join-Path $repo 'logs\axon-learner.log')`" 2>&1"
         Write-Log "learner finished (exit $LASTEXITCODE)"
+        # 6. the daily store (src\axon\daily_store.py): every swing stock's daily candles for
+        #    tomorrow's 08:45 refresh and 15:15 decision (about 2,400 stocks, about an hour)
+        Write-Log "daily store starting (log: logs\axon-daily-store.log)"
+        cmd /c "python -m axon daily-store >> `"$(Join-Path $repo 'logs\axon-daily-store.log')`" 2>&1"
+        Write-Log "daily store finished (exit $LASTEXITCODE)"
+        # 7. the swing challenger (research\swing_challenger.py): the 72 list, the Nifty 500 and all
+        #    stocks replayed forward from 30 Dec 2026 on the daily store; research only, trades nothing
+        Write-Log "swing challenger starting (log: logs\axon-challenger.log)"
+        $env:PYTHONPATH = "$(Join-Path $repo 'src');$repo"
+        cmd /c "python -m research.swing_challenger >> `"$(Join-Path $repo 'logs\axon-challenger.log')`" 2>&1"
+        Write-Log "swing challenger finished (exit $LASTEXITCODE)"
     }
 }
 Write-Log "start_axon: done"

@@ -105,7 +105,8 @@ def run_backtest(store: HistoryStore, *, start: date, end: date, capital: float 
     s = apply_overrides(s, overrides)
     # core decides at the open in a backtest (a later cycle would see the day's low or high)
     s = dataclasses.replace(s, core=dataclasses.replace(s.core, decision_time="09:20"),
-                            telegram_token="", telegram_chat_id="")
+                            telegram_token="", telegram_chat_id="",
+                            swing_universe_file=None, daily_store_path=None)  # replays use universe_file
 
     from axon.strategies.core import load_core_assets
     from axon.universe import load_universe

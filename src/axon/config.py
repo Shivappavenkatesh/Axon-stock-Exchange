@@ -262,6 +262,13 @@ class Settings:
     # the market list (29 Dec 2026): top N of NSE + BSE streamed for the monitor's Market page
     # (watching only; trading lists unchanged). Angel One's feed takes 3 x 1,000; 0 = off
     market_list_top: int = 2900
+    # swing's own list (owner, 29 Dec 2026: "all the stocks in consideration"): every stock on the
+    # market list, with NSE sectors, written next to it each night (axon/universe_builder.py). The
+    # 72 stocks of universe_file are always in it. None = swing uses universe_file
+    swing_universe_file: Optional[Path] = None
+    # every swing stock's daily candles, fetched each night after 16:00 (`python -m axon daily-store`),
+    # so the 08:45 refresh and the 15:15 decision need no price-history request for them
+    daily_store_path: Optional[Path] = None
     intraday_min_tier: str = "A"     # "B": the PAPER book's intraday may also trade tier B (>= tier_b_min);
                                      # LIVE intraday always needs tier A
     market_files_dir: Path = Path("data/market_files")  # downloaded NSE/BSE daily files, Angel One list
@@ -284,6 +291,15 @@ def _tier(value: str) -> str:
     if v not in ("A", "B"):
         raise ValueError(f"AXON_INTRADAY_MIN_TIER must be A or B, not {value!r}")
     return v
+
+
+def _swing_list(raw: str, intraday_file: str) -> Optional[Path]:
+    """AXON_SWING_UNIVERSE_FILE, "off", or (unset) swing_universe.csv next to the intraday list."""
+    if raw.strip().lower() == "off":
+        return None
+    if raw.strip():
+        return Path(raw.strip())
+    return Path(intraday_file).with_name("swing_universe.csv") if intraday_file else None
 
 
 def _capital_split(raw: str) -> Dict[Part, float]:
@@ -389,6 +405,9 @@ def load_settings() -> Settings:
         intraday_universe_file=Path(_s("AXON_INTRADAY_UNIVERSE_FILE", "")) if _s("AXON_INTRADAY_UNIVERSE_FILE", "") else None,
         intraday_universe_top=_i("AXON_INTRADAY_UNIVERSE_TOP", 1000),
         market_list_top=_i("AXON_MARKET_LIST_TOP", 2900),
+        swing_universe_file=_swing_list(_s("AXON_SWING_UNIVERSE_FILE", ""), _s("AXON_INTRADAY_UNIVERSE_FILE", "")),
+        daily_store_path=None if _s("AXON_DAILY_STORE", "data/daily_all.sqlite3").lower() in {"", "off"}
+        else Path(_s("AXON_DAILY_STORE", "data/daily_all.sqlite3")),
         intraday_min_tier=_tier(_s("AXON_INTRADAY_MIN_TIER", "A")),
         holidays_file=Path(_s("AXON_HOLIDAYS_FILE", str(DATA_DIR / "nse_holidays.csv"))),
         surveillance_file=Path(_s("AXON_SURVEILLANCE_FILE", str(DATA_DIR / "surveillance.txt"))),

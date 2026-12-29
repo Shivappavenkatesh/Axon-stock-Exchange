@@ -236,6 +236,32 @@ def write_market_list(path: Path, ranked: Sequence[Ranked], summary: dict) -> No
     tmp.replace(path)
 
 
+def write_swing_list(path: Path, market: Sequence[Ranked], base, sectors: Dict[str, str], summary: dict) -> int:
+    """Swing's list (owner, 29 Dec 2026: every stock on the market list): the 72 of universe_file
+    first, then the market list in rank order, with sectors. Swing's liquidity tiers decide which
+    of them it may buy (tier A or B, at least the tier B traded value a day)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    seen = set()
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        f.write(f"# Swing list: the 72 of the base list plus the market list (top {len(market)} NSE+BSE stocks by "
+                f"median traded value, {summary['from']} to {summary['to']}). Built by "
+                f"`python -m axon build-universe`; do not edit by hand.\n")
+        w = csv.writer(f)
+        w.writerow(["symbol", "token", "exchange", "sector"])
+        for i in base:
+            if i.symbol not in seen and i.token:
+                seen.add(i.symbol)
+                w.writerow([i.symbol, i.token, i.exchange, sectors.get(i.symbol, i.sector)])
+        for r in market:
+            if r.symbol not in seen:
+                seen.add(r.symbol)
+                w.writerow([r.symbol, r.token, "NSE", sectors.get(r.symbol, "")])
+    tmp.replace(path)
+    return len(seen)
+
+
 def load_market_list(path: Optional[Path]) -> List[Tuple[str, str, str]]:
     """(symbol, NSE token, name) in rank order; empty when the file is missing."""
     if path is None or not Path(path).exists():
@@ -258,12 +284,22 @@ def run(settings, ledger, today: date, top: int = 1000, days: int = 20,
     market, ranked = ranked[:market_top], ranked[:top]
     summary["kept"] = len(ranked)
     summary["last_value_cr"] = round(ranked[-1].value / 1e7, 2) if ranked else 0.0
-    sectors = {i.symbol: i.sector for i in load_universe(settings.universe_file)}
+    from axon import sectors as nse_sectors
+
+    base = load_universe(settings.universe_file)
+    folder = Path(settings.market_files_dir).parent / "sectors"
+    nse_sectors.refresh(folder, get)
+    # NSE's industry first (one set of labels for sector peers), the 72-stock list's own otherwise
+    sectors = {**{i.symbol: i.sector for i in base if i.sector}, **nse_sectors.load(folder)}
+    summary["with_sector"] = sum(1 for r in ranked if sectors.get(r.symbol))
     write_universe(settings.intraday_universe_file, ranked, summary, sectors)
     if market:
         write_market_list(market_list_path(settings), market, summary)
         summary["market_list"] = len(market)
+        if getattr(settings, "swing_universe_file", None) is not None:
+            summary["swing_list"] = write_swing_list(settings.swing_universe_file, market, base, sectors, summary)
     as_of = date.fromisoformat(summary["to"])
-    ledger.save_adtvs([(r.symbol, as_of, r.nse_value) for r in ranked])
+    # every stock on the market list, so swing's liquidity tiers need no price-history request
+    ledger.save_adtvs([(r.symbol, as_of, r.nse_value) for r in (market if len(market) > len(ranked) else ranked)])
     log.info("intraday universe: %s", summary)
     return summary

@@ -164,6 +164,24 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
             log.warning("intraday universe %s not built yet; intraday uses %s until "
                         "`python -m axon build-universe` runs", settings.intraday_universe_file,
                         settings.universe_file.name)
+    swing_universe = None
+    if settings.swing_universe_file is not None:
+        if settings.swing_universe_file.exists():
+            wide = load_universe(settings.swing_universe_file)
+            have = {i.symbol for i in wide}
+            swing_universe = wide + [i for i in universe if i.symbol not in have]  # the 72 always in
+        else:
+            log.warning("swing list %s not built yet; swing uses %s until `python -m axon build-universe` runs",
+                        settings.swing_universe_file, settings.universe_file.name)
+    daily_store = None
+    if swing_universe is not None and settings.daily_store_path is not None and real_data is None:
+        if Path(settings.daily_store_path).exists():
+            from axon.history import HistoryStore
+
+            daily_store = HistoryStore(settings.daily_store_path)
+        else:
+            log.warning("daily store %s not built yet (`python -m axon daily-store`, nightly after 16:00); "
+                        "swing scans only %s until then", settings.daily_store_path, settings.universe_file.name)
     orb_planner = None
     if settings.intraday_strategy == "orb":
         from axon.intraday_history import IntradayStore, default_path
@@ -187,6 +205,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
                     Part.CORE: "core"},  # the core is planned by Engine._run_core (strategies/core.py)
         data_for_mode=data_for_mode, broker_for_mode=broker_for_mode, alerter=alerter,
         universe=universe, intraday_universe=intraday_universe,
+        swing_universe=swing_universe, daily_store=daily_store,
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
         events=EventCalendar.from_files(settings.events_file, Path(settings.db_path).parent / RESULTS_CALENDAR),
