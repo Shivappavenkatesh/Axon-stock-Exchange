@@ -13,6 +13,11 @@
   6 liquidity: the NSE median traded value is stored as the stock's ADTV, so the liquidity
     tiers and the 0.25%-of-ADTV size cap work without 1,000 price-history requests
 
+  7 the market list (29 Dec 2026): the same ranking, top `market_list_top` (2,900), written to
+    market_list.csv next to the intraday list. The live feed streams it (Angel One: 1,000 stocks
+    a connection, 3 connections) so the monitor's Market page shows live prices across NSE and
+    BSE's traded stocks. Watching only: it changes no trading list
+
   python -m axon build-universe [--top 1000] [--days 20]
 """
 
@@ -211,17 +216,53 @@ def write_universe(path: Path, ranked: Sequence[Ranked], summary: dict, sectors:
     tmp.replace(path)
 
 
+def market_list_path(settings) -> Optional[Path]:
+    """market_list.csv next to the intraday list (None when there is no intraday list file)."""
+    f = settings.intraday_universe_file
+    return f.with_name("market_list.csv") if f is not None else None
+
+
+def write_market_list(path: Path, ranked: Sequence[Ranked], summary: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        f.write(f"# Market list: top {len(ranked)} NSE+BSE stocks by median traded value, {summary['from']} to "
+                f"{summary['to']}, for the live feed and the monitor's Market page. Built by "
+                f"`python -m axon build-universe`; do not edit by hand.\n")
+        w = csv.writer(f)
+        w.writerow(["symbol", "token", "name", "value_cr"])
+        for r in ranked:
+            w.writerow([r.symbol, r.token, r.name, round(r.value / 1e7, 2)])
+    tmp.replace(path)
+
+
+def load_market_list(path: Optional[Path]) -> List[Tuple[str, str, str]]:
+    """(symbol, NSE token, name) in rank order; empty when the file is missing."""
+    if path is None or not Path(path).exists():
+        return []
+    with Path(path).open(encoding="utf-8") as f:
+        rows = csv.DictReader(line for line in f if not line.startswith("#"))
+        return [(r["symbol"], r["token"], r.get("name", "")) for r in rows if r.get("token")]
+
+
 def run(settings, ledger, today: date, top: int = 1000, days: int = 20,
-        get: Callable[[str], Optional[bytes]] = fetch) -> dict:
-    """Build the file named by settings.intraday_universe_file and store each stock's ADTV."""
+        get: Callable[[str], Optional[bytes]] = fetch, market_top: int = 0) -> dict:
+    """Build the file named by settings.intraday_universe_file and store each stock's ADTV.
+    With `market_top`, also the wider market list for the live feed (watching only)."""
     from axon.clock import TradingCalendar
     from axon.universe import load_universe
 
     holidays = set(TradingCalendar.from_file(settings.holidays_file).holidays)
     folder = settings.market_files_dir
-    ranked, summary = build(folder, today - timedelta(days=1), days, top, holidays, get)
+    ranked, summary = build(folder, today - timedelta(days=1), days, max(top, market_top), holidays, get)
+    market, ranked = ranked[:market_top], ranked[:top]
+    summary["kept"] = len(ranked)
+    summary["last_value_cr"] = round(ranked[-1].value / 1e7, 2) if ranked else 0.0
     sectors = {i.symbol: i.sector for i in load_universe(settings.universe_file)}
     write_universe(settings.intraday_universe_file, ranked, summary, sectors)
+    if market:
+        write_market_list(market_list_path(settings), market, summary)
+        summary["market_list"] = len(market)
     as_of = date.fromisoformat(summary["to"])
     ledger.save_adtvs([(r.symbol, as_of, r.nse_value) for r in ranked])
     log.info("intraday universe: %s", summary)

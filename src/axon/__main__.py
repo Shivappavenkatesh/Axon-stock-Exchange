@@ -314,7 +314,8 @@ def main(argv=None) -> int:
             print("Set AXON_INTRADAY_UNIVERSE_FILE (e.g. data/intraday_universe.csv) in .env first.")
             return 1
         summary = build_universe(axon.settings, axon.ledger, now.date(),
-                                 top=args.top or axon.settings.intraday_universe_top, days=args.days)
+                                 top=args.top or axon.settings.intraday_universe_top, days=args.days,
+                                 market_top=axon.settings.market_list_top)
         print(f"intraday universe written to {axon.settings.intraday_universe_file}: {summary}")
         return 0
     if args.cmd == "backtest":

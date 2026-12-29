@@ -39,6 +39,8 @@ RECONNECT_MAX = 60.0
 QUOTE_MODE = 2              # SmartWebSocketV2 quote mode: price, day volume, day VWAP
 NSE_CM = 1                  # SmartWebSocketV2 exchange type for NSE cash
 FEED_MAX_TOKENS = 500       # stocks per connection: Angel One allows 1,000 per session and 3 sessions
+FEED_SESSION_MAX = 1000     # Angel One's limit per connection
+FEED_CONNECTIONS_MAX = 3    # and per account (the market list, 29 Dec 2026, fills all three)
                             # (forum, Dec 2026); users report trouble near the cap, so half of it
 
 
@@ -64,6 +66,13 @@ class BarBuilder:
         self._day: Optional[date] = None
         self._lock = threading.Lock()
         self.listeners: List[Callable[[str, datetime, float], None]] = []  # every price, e.g. the price watch
+        self._last_price: Dict[str, Tuple[float, datetime]] = {}  # token -> latest price and its time
+        self.prev_close: Dict[str, float] = {}                    # token -> yesterday's close (from the feed)
+
+    def last_prices(self) -> Dict[str, Tuple[float, datetime, Optional[float]]]:
+        """token -> (latest price, its time, yesterday's close or None): the Market page snapshot."""
+        with self._lock:
+            return {t: (p, ts, self.prev_close.get(t)) for t, (p, ts) in self._last_price.items()}
 
     def _new_day(self, day: date) -> None:
         if self._day != day:
@@ -71,6 +80,7 @@ class BarBuilder:
             self._bars.clear()
             self._last_volume.clear()
             self._last_ts.clear()
+            self._last_price.clear()
 
     def on_tick(self, token: str, ts: datetime, price: float, day_volume: Optional[float] = None) -> None:
         if price <= 0:
@@ -83,6 +93,7 @@ class BarBuilder:
             if ts < self._last_ts.get(token, ts):
                 return  # an older snapshot arriving late
             self._last_ts[token] = ts
+            self._last_price[token] = (price, ts)
             delta = 0.0
             if day_volume is not None:
                 prev = self._last_volume.get(token)
@@ -226,6 +237,9 @@ class PriceStream:
             tick = parse_tick(data) if isinstance(data, dict) else None
             if tick is None:
                 return
+            close = data.get("closed_price")  # quote mode: the previous session's close, in paise
+            if close:
+                self.builder.prev_close[tick[0]] = float(close) / 100.0
             self.builder.on_tick(*tick)
             self.ticks += 1
             self._last_data = self.clock()
@@ -289,9 +303,14 @@ class FeedGroup:
         self.builder = self.streams[0].builder if self.streams else BarBuilder()
 
     @classmethod
-    def of(cls, connect: Callable[[], object], tokens: Sequence[str], per_connection: int = FEED_MAX_TOKENS,
+    def of(cls, connect: Callable[[], object], tokens: Sequence[str], per_connection: Optional[int] = None,
            journal=None, extra: Sequence[str] = (), **kw) -> "FeedGroup":
         tokens = sorted({str(t) for t in tokens})
+        if per_connection is None:
+            # 500 a connection up to 1,500 stocks; above that the three connections share them
+            # evenly, at most 1,000 each (the caller keeps the total within 3 x 1,000)
+            n = len(tokens) + len(extra)
+            per_connection = min(FEED_SESSION_MAX, max(FEED_MAX_TOKENS, -(-n // FEED_CONNECTIONS_MAX)))
         builder = kw.pop("builder", None) or BarBuilder()
         chunks = [tokens[k:k + per_connection] for k in range(0, len(tokens), per_connection)] or [[]]
         # a few extra tokens (the Nifty 50 for the price watch) ride on the last connection, so

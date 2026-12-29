@@ -50,7 +50,7 @@ Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision o
 
 | # | Item | Why | Status |
 |---|---|---|---|
-| 19 | Start script: start the monitor even when preflight fails; retry preflight after 15:50 too | 25 Dec: no internet at 18:20, script quit after one try and never started the monitor | todo |
-| 20 | A late start must not hold up trading behind the morning liquidity job | 29 Dec: PC off on 28 Dec; the job ran 20+ min (Angel One refusals) and blocked the feed and cycles | todo |
+| 19 | Start script: start the monitor even when preflight fails; retry preflight after 15:50 too | 25 Dec: no internet at 18:20, script quit after one try and never started the monitor | done: monitor starts first; the after-15:50 single try stays (no trading left to start) |
+| 20 | A late start must not hold up trading behind the morning liquidity job | 29 Dec: PC off on 28 Dec; the job ran 20+ min (Angel One refusals) and blocked the feed and cycles | done: after 09:00 the stored figures are used if under a week old |
 | 21 | Angel One price-history refusals slow every cycle | 29 Dec: refusal pauses on every scan; measure with item 7 | todo |
 | 22 | Risk's all-clear counted the Supervisor as stuck after 15 min; monitor said "not running" during long cycles | 29 Dec: paper could not resume, /clear would fail; banner wrong | done |

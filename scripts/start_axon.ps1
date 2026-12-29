@@ -5,10 +5,11 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1
 #
 # What it does:
-#   1. Preflight, retried every 2 minutes for up to 30 minutes (a brief Angel One outage
-#      must not cost the day). If it still fails, a Telegram alert says why.
-#   2. Starts the dashboard if a dashboard login is set, and the read-only Streamlit
-#      monitor (http://127.0.0.1:8501), unless they are already running.
+#   1. Starts the read-only Streamlit monitor (http://127.0.0.1:8501) unless it is running;
+#      it needs no broker or internet, so it comes up even when the preflight fails.
+#      Then the preflight, retried every 2 minutes for up to 30 minutes (a brief Angel One
+#      outage must not cost the day). If it still fails, a Telegram alert says why.
+#   2. Starts the dashboard if a dashboard login is set, unless it is already running.
 #   3. Runs the trading scheduler for the day. It exits by itself after 15:50, or at once
 #      on weekends and NSE holidays, so the PC can sleep at night.
 #   4. Restarts the scheduler after a crash (with a Telegram alert), but never after the
@@ -63,6 +64,16 @@ function Invoke-Preflight([string[]]$extra = @(), [int]$limitSec = 240) {
 
 Write-Log "start_axon: starting (PID $PID)"
 
+# the read-only Streamlit monitor (http://127.0.0.1:8501), if not already running. It reads the
+# ledger only (no Angel One, no internet), so it starts before the preflight: on 25 Dec 2026 a
+# preflight that failed for want of internet left you with no monitor at all.
+$monUp = Get-NetTCPConnection -LocalPort 8501 -State Listen -ErrorAction SilentlyContinue
+if (-not $NoWeb -and -not $monUp) {
+    $monLog = Join-Path $repo "logs\axon-monitor.out.log"
+    Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/c", "python -m axon monitor >> `"$monLog`" 2>&1" -WorkingDirectory $repo
+    Write-Log "monitor started: http://127.0.0.1:8501"
+}
+
 # 1. preflight with retries
 $ok = $false
 $fails = ""
@@ -90,13 +101,6 @@ if (-not $NoWeb -and $hasLogin -and -not $webUp) {
     Write-Log "dashboard started: http://127.0.0.1:8080"
 }
 
-# the read-only Streamlit monitor (http://127.0.0.1:8501), if not already running
-$monUp = Get-NetTCPConnection -LocalPort 8501 -State Listen -ErrorAction SilentlyContinue
-if (-not $NoWeb -and -not $monUp) {
-    $monLog = Join-Path $repo "logs\axon-monitor.out.log"
-    Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/c", "python -m axon monitor >> `"$monLog`" 2>&1" -WorkingDirectory $repo
-    Write-Log "monitor started: http://127.0.0.1:8501"
-}
 
 # 3-4. the trading day, restarted after a crash
 $crashes = 0

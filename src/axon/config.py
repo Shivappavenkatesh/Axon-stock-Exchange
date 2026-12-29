@@ -259,6 +259,9 @@ class Settings:
     # rebuilt nightly by axon/universe_builder.py. None = intraday uses universe_file like swing
     intraday_universe_file: Optional[Path] = None
     intraday_universe_top: int = 1000
+    # the market list (29 Dec 2026): top N of NSE + BSE streamed for the monitor's Market page
+    # (watching only; trading lists unchanged). Angel One's feed takes 3 x 1,000; 0 = off
+    market_list_top: int = 2900
     intraday_min_tier: str = "A"     # "B": the PAPER book's intraday may also trade tier B (>= tier_b_min);
                                      # LIVE intraday always needs tier A
     market_files_dir: Path = Path("data/market_files")  # downloaded NSE/BSE daily files, Angel One list
@@ -385,6 +388,7 @@ def load_settings() -> Settings:
         universe_file=Path(_s("AXON_UNIVERSE_FILE", str(DATA_DIR / "universe.csv"))),
         intraday_universe_file=Path(_s("AXON_INTRADAY_UNIVERSE_FILE", "")) if _s("AXON_INTRADAY_UNIVERSE_FILE", "") else None,
         intraday_universe_top=_i("AXON_INTRADAY_UNIVERSE_TOP", 1000),
+        market_list_top=_i("AXON_MARKET_LIST_TOP", 2900),
         intraday_min_tier=_tier(_s("AXON_INTRADAY_MIN_TIER", "A")),
         holidays_file=Path(_s("AXON_HOLIDAYS_FILE", str(DATA_DIR / "nse_holidays.csv"))),
         surveillance_file=Path(_s("AXON_SURVEILLANCE_FILE", str(DATA_DIR / "surveillance.txt"))),

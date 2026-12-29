@@ -1265,3 +1265,23 @@ def core_mix(settings: Settings, held: List[dict]) -> dict:
     target = {"equity": c.equity_pct, "gold": c.gold_pct, "debt": c.debt_pct}
     return {"total": total, "rows": [(k, values[k] / total * 100 if total else 0.0, target[k]) for k in values],
             "drift": c.drift_points}
+
+
+def market_prices(settings: Settings, now: datetime, sort: str = "All") -> dict:
+    """The Market page: the live feed's latest snapshot (axon/live_prices.py).
+    sort: All (A-Z) · Gainers · Losers (by change from yesterday's close)."""
+    from axon.live_prices import read_snapshot, snapshot_path
+
+    snap = read_snapshot(snapshot_path(settings.feed_bars_dir))
+    rows = []
+    for sym, name, price, close, at in snap["rows"]:
+        chg = round((price / close - 1) * 100, 2) if close else None
+        rows.append({"symbol": _clean(sym), "name": name, "price": price, "change_pct": chg, "at": at})
+    up = sum(1 for r in rows if (r["change_pct"] or 0) > 0)
+    down = sum(1 for r in rows if (r["change_pct"] or 0) < 0)
+    if sort in ("Gainers", "Losers"):
+        rows = [r for r in rows if r["change_pct"] is not None]
+        rows.sort(key=lambda r: r["change_pct"], reverse=sort == "Gainers")
+    as_of = snap["as_of"]
+    age = (now - as_of).total_seconds() if as_of else None
+    return {"as_of": as_of, "age_s": age, "rows": rows, "total": len(snap["rows"]), "up": up, "down": down}

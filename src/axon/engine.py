@@ -23,7 +23,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, time as dtime, timedelta
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from axon.alerts import Alerter
@@ -47,6 +47,11 @@ from axon.universe import adtv_from_daily, eligible, tier_for
 log = logging.getLogger(__name__)
 
 REFRESH_GIVE_UP_AFTER = 5  # consecutive history refusals before the pre-open refresh stops
+# A start after 09:00 (PC off overnight, a crash) must not hold up the feed and the first cycles:
+# on 29 Dec 2026 the catch-up refresh ran 20+ minutes on Angel One refusals. A 20-day average
+# barely moves in a few days, so a late start uses the stored figures when they are this fresh.
+LATE_START_AFTER = dtime(9, 0)
+LIQUIDITY_STALE_DAYS = 7
 # Angel One refuses candle requests well under its documented limits ("Access denied because of
 # exceeding access rate"). Off-hours (25 Nov 2026) about 1 in 4 at random; in market hours
 # (26 Nov 2026) in runs, sometimes after only 2 requests. So a refused candidate is tried once
@@ -1332,11 +1337,20 @@ class Engine:
         the 15:15 decision reads it from the day's cache."""
         source = self.data_for_mode(mode)
         swing_on = self.ledger.get_mode(Part.SWING) is mode and Part.SWING in self.strategies
-        done_today = sum(1 for i in self.universe if self.ledger.latest_adtv_day(i.symbol) == now.date())
+        latest = {i.symbol: self.ledger.latest_adtv_day(i.symbol) for i in self.universe}
+        done_today = sum(1 for d in latest.values() if d == now.date())
         if self.universe and done_today >= 0.8 * len(self.universe):
             # a restart: today's liquidity is already stored; swing loads its history at 15:15
             log.info("liquidity already refreshed today for %d stocks; skipping", done_today)
             return done_today
+        if now.astimezone(IST).time() >= LATE_START_AFTER and self.universe:
+            oldest_ok = now.date() - timedelta(days=LIQUIDITY_STALE_DAYS)
+            fresh = sum(1 for d in latest.values() if d is not None and d >= oldest_ok)
+            if fresh >= 0.8 * len(self.universe):
+                # swing loads its daily history at 15:15 instead; tomorrow's 08:45 refresh runs as usual
+                log.info("late start: using the stored liquidity figures (%d stocks within %d days)",
+                         fresh, LIQUIDITY_STALE_DAYS)
+                return 0
         days = self.s.swing.daily_history_days if swing_on else 25
         done = 0
         seen = set()

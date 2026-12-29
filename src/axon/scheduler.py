@@ -503,7 +503,8 @@ class Scheduler:
         try:
             from axon.universe_builder import run as build_universe
 
-            summary = build_universe(a.settings, a.ledger, now.date(), top=a.settings.intraday_universe_top)
+            summary = build_universe(a.settings, a.ledger, now.date(), top=a.settings.intraday_universe_top,
+                                     market_top=a.settings.market_list_top)
             log.info("intraday universe rebuilt: %s", summary)
         except Exception as exc:  # noqa: BLE001
             log.warning("intraday universe rebuild failed: %s", exc)

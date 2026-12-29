@@ -318,3 +318,13 @@ def test_clock_check_fails_a_wrong_pc_clock_and_skips_the_login():
             raise AssertionError("must not try to log in with a wrong clock")
 
     assert online_checks(NoLogin(), None, skew_fn=lambda: 600.0) == [clock_check(lambda: 600.0)]
+
+
+def test_start_script_starts_the_monitor_before_the_preflight():
+    """Backlog 19 (25 Dec 2026): no internet at the start, preflight failed, and the script
+    quit before it started the monitor, which needs neither the broker nor the internet."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "start_axon.ps1").read_text(encoding="utf-8")
+    assert text.index('python -m axon monitor') < text.index("Invoke-Preflight\n")
+    assert text.count("python -m axon monitor") == 1, "one place starts the monitor"

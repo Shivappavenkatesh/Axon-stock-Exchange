@@ -26,7 +26,7 @@ from typing import List, Optional
 
 import streamlit as st
 
-from axon.clock import IST
+from axon.clock import IST, MARKET_CLOSE, MARKET_OPEN
 from axon.portfolio import summary
 from axon.web import ui, views
 from axon.web.screens import REFRESH, _box, _ctx, _greeting, _html, _lab_tab, _qp, _tabs, _web
@@ -1432,6 +1432,40 @@ def alerts_screen() -> None:
     _tabs("more")
 
 
+# ---------------------------------------------------------------------- Market (live prices)
+@st.fragment(run_every="15s")
+def market_screen() -> None:
+    """Live prices of the market list (top 2,900 NSE + BSE stocks by traded value) from Axon's
+    own live feed. Watching only: Axon trades its own lists; this page changes nothing."""
+    import pandas as pd
+
+    ledger, settings, cal, now, book = _ctx()
+    sort = _qp("sort", "All", ("All", "Gainers", "Losers"))
+    m = views.market_prices(settings, now, sort)
+    if m["as_of"] is None:
+        sub = ("No live prices yet. They start with Axon's live feed at 09:05 on a trading day; the full "
+               "list needs tonight's stock-list build (top 2,900 of NSE and BSE).")
+    else:
+        live = m["age_s"] is not None and m["age_s"] < 120 and MARKET_OPEN <= now.astimezone(IST).time() < MARKET_CLOSE
+        when = f"{m['as_of']:%d %b %H:%M:%S}"
+        sub = (f"{m['total']:,} stocks from Axon's live feed · {m['up']:,} up, {m['down']:,} down · "
+               + (f"live, as of {when}" if live else f"last prices {when}"))
+    seg = ui.filter_links([(k, f"/market?sort={k}") for k in ("All", "Gainers", "Losers")], sort)
+    _html(ui.page_head("Market", sub))
+    _html(seg)
+    if not m["rows"]:
+        return
+    df = pd.DataFrame(m["rows"]).rename(columns={"symbol": "Stock", "name": "Name", "price": "Price ₹",
+                                                 "change_pct": "Change %", "at": "Last trade"})
+    st.dataframe(df, hide_index=True, width="stretch", height=640,
+                 column_config={"Price ₹": st.column_config.NumberColumn(format="%.2f"),
+                                "Change %": st.column_config.NumberColumn(format="%+.2f")})
+    _html('<div class="ax-note">Prices of the top 2,900 NSE and BSE stocks by traded value (a stock on both '
+          'exchanges shows its NSE price). Thinner BSE-only stocks are not streamed: Angel One\'s feed takes '
+          '3,000 stocks. Search with the magnifier at the table\'s top right.</div>')
+    _tabs("more")
+
+
 # ---------------------------------------------------------------------- H01 More (phone hub)
 def more_screen() -> None:
     ledger, settings, cal, now, book = _ctx()
@@ -1448,7 +1482,8 @@ def more_screen() -> None:
         ("reports", ui.BRAND, "Reports", "Daily, weekly and monthly", "", "/reports"),
         ("agents", "#8B5CF6", "System", "Agents, calendar, connections",
          f'<span style="color:var(--profit)">{ag["up"]}/{ag["total"]} running</span>' if ag["running"] else "off", "/system"),
-        ("alerts", ui.LOSS, "Alerts", "Every buy, sell and alarm", "", "/alerts")])))
+        ("alerts", ui.LOSS, "Alerts", "Every buy, sell and alarm", "", "/alerts"),
+        ("market", ui.BRAND, "Market", "Live prices of 2,900 NSE and BSE stocks", "", "/market")])))
     _html('<div class="ax-h">Settings</div>' + ui.kcard("", ui.menu_list([
         ("settings", ui.MUTED, "Settings", "Plan, safety rules, alerts", "", "/me"),
         ("send", ui.PROFIT, "Telegram", "Connected · /kill and /clear work" if settings.telegram_token else "Not set", "", "/me"),

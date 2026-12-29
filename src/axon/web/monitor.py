@@ -18,6 +18,7 @@ Pages (URL)            web (sidebar)              phone (tab bar: Home · Trades
   /                    Home                       Home
   /trades?id=N         Trades + trade detail      Trades
   /positions           Positions                  Positions
+  /market              Market (live prices)       More › Market
   /stock?symbol=X      (from a stock)             Stock chart with B/S markers
   /safety              Safety                     Safety
   /money               Money                      More › Money
@@ -49,7 +50,7 @@ st.set_page_config(page_title="Axon", page_icon=str(screens.STATIC / "axon-a.svg
 st.markdown(ui.CSS, unsafe_allow_html=True)
 
 # Which sidebar item lights up for each page (hidden pages light up their parent).
-ACTIVE = {"": "home", "trades": "trades", "replay": "trades", "positions": "positions", "stock": "positions",
+ACTIVE = {"": "home", "trades": "trades", "replay": "trades", "positions": "positions", "stock": "positions", "market": "market",
           "safety": "safety", "money": "money", "income": "money", "strategies": "strategies", "learning": "strategies",
           "modes": "strategies", "reports": "reports", "brief": "reports", "wrap": "reports", "system": "system",
           "agents": "system", "alerts": "", "me": "settings", "more": "settings"}
@@ -96,6 +97,7 @@ page = st.navigation([
     st.Page(screens.home_screen, title="Home", default=True),
     st.Page(screens.trades_screen, title="Trades", url_path="trades"),
     st.Page(screens.positions_screen, title="Positions", url_path="positions"),
+    st.Page(screens.market_screen, title="Market", url_path="market"),
     st.Page(screens.safety_screen, title="Safety", url_path="safety"),
     st.Page(screens.money_screen, title="Money", url_path="money"),
     st.Page(screens.strategies_screen, title="Strategies", url_path="strategies"),
