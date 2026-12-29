@@ -88,6 +88,9 @@ class Axon:
             self._prices = PriceSnapshot(snapshot_path(self.settings.feed_bars_dir), self._stream.builder, names)
         self._stream.start()
         self._prices.start()
+        md = self.market_data()
+        if hasattr(md, "start_backfill"):
+            md.start_backfill()  # a late start's morning bars, fetched in the background
         return True
 
     def market_list(self):
@@ -117,6 +120,9 @@ class Axon:
         return watch
 
     def stop_stream(self) -> None:
+        md = self._market
+        if md is not None and hasattr(md, "stop_backfill"):
+            md.stop_backfill()
         if self._stream is not None:
             self._stream.stop()
         if self._prices is not None:

@@ -10,7 +10,14 @@ stocks. One live-feed connection streams every stock in the universe; there is n
   StreamingMarketData   the engine's data source: bars from the feed where they are complete;
                         for the part of the day before the feed connected (a late start or a
                         reconnect), one price-history request per stock, kept for the day.
-                        Quotes and daily history are unchanged (they were not being refused).
+                        Quotes come from the feed too (29 Dec 2026): price, time and the day's
+                        average traded price of each stock's last tick; Angel One's price request
+                        is the backup for stocks the feed has not priced today. Daily history is
+                        unchanged.
+  morning bars          after a late start, a background thread fills in the morning's bars at a
+                        pace Angel One accepts (`start_backfill`), so a scan never waits on them:
+                        a stock whose bars are still loading raises BarsPending and is checked on
+                        a later cycle.
 
 The feed sends snapshots, not every trade, so a bar's high and low can miss a price traded
 between two snapshots. `audit()` compares a sample with Angel One's own candles after the
@@ -27,7 +34,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from axon.clock import IST, MARKET_CLOSE, MARKET_OPEN, now_ist
 from axon.logs import redact
-from axon.market_data import closed_candles
+from axon.market_data import DataUnavailable, closed_candles
 from axon.models import Candle, Instrument, Quote
 
 log = logging.getLogger(__name__)
@@ -36,12 +43,23 @@ BAR_MINUTES = 5
 STALE_SECONDS = 90          # no data from any stock for this long in market hours = the feed is down
 RECONNECT_FIRST = 5.0       # seconds before the first reconnect; doubles up to RECONNECT_MAX
 RECONNECT_MAX = 60.0
+BACKFILL_PACE = 1.5         # seconds between morning-bar requests (about 40 a minute)
+BACKFILL_PAUSE_AFTER = 3    # refusals in a row before the backfill pauses
+BACKFILL_PAUSE = 15.0       # length of that pause, in seconds
+
 QUOTE_MODE = 2              # SmartWebSocketV2 quote mode: price, day volume, day VWAP
 NSE_CM = 1                  # SmartWebSocketV2 exchange type for NSE cash
 FEED_MAX_TOKENS = 500       # stocks per connection: Angel One allows 1,000 per session and 3 sessions
 FEED_SESSION_MAX = 1000     # Angel One's limit per connection
 FEED_CONNECTIONS_MAX = 3    # and per account (the market list, 29 Dec 2026, fills all three)
                             # (forum, Dec 2026); users report trouble near the cap, so half of it
+
+
+class BarsPending(DataUnavailable):
+    """A stock's morning bars are still being fetched in the background: not a refusal, not a
+    failure. The scan leaves the stock for a later cycle and does not pause or retry."""
+
+    pending = True
 
 
 def session_open(ts: datetime) -> datetime:
@@ -68,6 +86,13 @@ class BarBuilder:
         self.listeners: List[Callable[[str, datetime, float], None]] = []  # every price, e.g. the price watch
         self._last_price: Dict[str, Tuple[float, datetime]] = {}  # token -> latest price and its time
         self.prev_close: Dict[str, float] = {}                    # token -> yesterday's close (from the feed)
+        self.avg_price: Dict[str, float] = {}                     # token -> the day's average traded price
+
+    def last(self, token: str, day: date) -> Optional[Tuple[float, datetime]]:
+        """The latest price of `token` today and its time, or None if it has not traded today."""
+        with self._lock:
+            got = self._last_price.get(str(token)) if self._day == day else None
+        return got if got is not None and got[1].date() == day else None
 
     def last_prices(self) -> Dict[str, Tuple[float, datetime, Optional[float]]]:
         """token -> (latest price, its time, yesterday's close or None): the Market page snapshot."""
@@ -81,6 +106,7 @@ class BarBuilder:
             self._last_volume.clear()
             self._last_ts.clear()
             self._last_price.clear()
+            self.avg_price.clear()
 
     def on_tick(self, token: str, ts: datetime, price: float, day_volume: Optional[float] = None) -> None:
         if price <= 0:
@@ -241,6 +267,9 @@ class PriceStream:
             if close:
                 self.builder.prev_close[tick[0]] = float(close) / 100.0
             self.builder.on_tick(*tick)
+            avg = data.get("average_traded_price")  # quote mode: the day's VWAP, in paise (set after the
+            if avg:                                  # tick: a new day's first tick clears yesterday's)
+                self.builder.avg_price[tick[0]] = float(avg) / 100.0
             self.ticks += 1
             self._last_data = self.clock()
         except Exception as exc:  # noqa: BLE001 - one bad packet must not end the feed
@@ -406,7 +435,13 @@ class StreamingMarketData:
         self.base = base
         self._stream = stream
         self._history: Dict[Tuple[str, date], Tuple[datetime, List[Candle]]] = {}
-        self.served = {"feed": 0, "saved": 0, "history": 0}
+        self.served = {"feed": 0, "saved": 0, "history": 0, "feed_quotes": 0, "rest_quotes": 0}
+        self._circuits: Dict[str, Tuple[Optional[float], Optional[float]]] = {}  # symbol -> (upper, lower)
+        # the morning-bar backfill: stocks waiting, in the order the scan asked for them
+        self._lock = threading.Lock()
+        self._pending: Dict[str, Tuple[Instrument, datetime]] = {}  # token -> (stock, coverage it needs)
+        self._fill_thread: Optional[threading.Thread] = None
+        self._fill_stop = threading.Event()
 
     @property
     def patient(self) -> bool:
@@ -416,11 +451,60 @@ class StreamingMarketData:
     def patient(self, value: bool) -> None:
         self.base.patient = value
 
+    # ------------------------------------------------------------------ quotes
+    def _feed_quote(self, instrument: Instrument, now: datetime) -> Optional[Quote]:
+        """The stock's last feed price, when its connection is up and it has traded today.
+        Circuit limits are not in the feed's quote mode: the last ones Angel One gave are kept."""
+        stream = self._stream()
+        if stream is None or coverage(stream, now, instrument.token) is None:
+            return None
+        builder = getattr(stream, "builder", None)
+        got = builder.last(instrument.token, now.astimezone(IST).date()) if builder is not None else None
+        if got is None:
+            return None
+        price, ts = got
+        upper, lower = self._circuits.get(instrument.symbol, (None, None))
+        return Quote(instrument.symbol, price, ts, upper_circuit=upper, lower_circuit=lower,
+                     vwap=builder.avg_price.get(str(instrument.token)))
+
+    def _remember(self, q: Quote) -> Quote:
+        if q.upper_circuit or q.lower_circuit:
+            self._circuits[q.symbol] = (q.upper_circuit, q.lower_circuit)
+        return q
+
     def quote(self, instrument: Instrument, now: datetime) -> Quote:
-        return self.base.quote(instrument, now)
+        q = self._feed_quote(instrument, now)
+        if q is not None:
+            self.served["feed_quotes"] += 1
+            return q
+        self.served["rest_quotes"] += 1
+        return self._remember(self.base.quote(instrument, now))
 
     def quotes(self, instruments: Sequence[Instrument], now: datetime) -> Dict[str, Quote]:
-        return self.base.quotes(instruments, now)
+        """Feed prices first; Angel One's price request only for the stocks the feed has not priced.
+        If that request fails, the feed's prices still stand (the rest are reported missing)."""
+        out: Dict[str, Quote] = {}
+        rest: List[Instrument] = []
+        for inst in instruments:
+            q = self._feed_quote(inst, now)
+            if q is None:
+                rest.append(inst)
+            else:
+                out[inst.symbol] = q
+        self.served["feed_quotes"] += len(out)
+        if rest:
+            try:
+                got = self.base.quotes(rest, now)
+            except DataUnavailable:
+                if not out:
+                    raise
+                log.warning("price request for %d stocks the feed has not priced failed; the feed's %d stand",
+                            len(rest), len(out))
+                got = {}
+            self.served["rest_quotes"] += len(got)
+            for sym, q in got.items():
+                out[sym] = self._remember(q)
+        return out
 
     def daily_candles(self, instrument: Instrument, now: datetime, days: int) -> List[Candle]:
         return self.base.daily_candles(instrument, now, days)
@@ -428,7 +512,10 @@ class StreamingMarketData:
     def request_stats(self) -> str:
         base = self.base.request_stats() if hasattr(self.base, "request_stats") else ""
         feed = (f"bars from the live feed {self.served['feed']}, saved on disk {self.served['saved']}, "
-                f"from history {self.served['history']} today")
+                f"from history {self.served['history']} today; prices from the feed {self.served['feed_quotes']}, "
+                f"from Angel One {self.served['rest_quotes']}")
+        if self._pending:
+            feed += f"; morning bars loading for {len(self._pending)}"
         return f"{base}; {feed}" if base else feed
 
     def intraday_candles(self, instrument: Instrument, now: datetime) -> List[Candle]:
@@ -454,22 +541,88 @@ class StreamingMarketData:
                 self.served["saved"] += 1
                 return saved + live
         key = (instrument.token, now.date())
-        cached = self._history.get(key)
+        with self._lock:
+            cached = self._history.get(key)
         if cached is None or cached[0] < cov:
-            for k in [k for k in self._history if k[1] != now.date()]:
-                del self._history[k]
-            self._history[key] = (now, closed_candles(self.base.intraday_candles(instrument, now), now))
-            self.served["history"] += 1
-            cached = self._history[key]
-            if journal is not None:  # kept on disk too, so a later restart need not ask again
-                try:
-                    upto = min(cov, bar_start(now))  # only finished bars count as complete
-                    journal.add(instrument.token, [c for c in cached[1] if c.start < upto], session_open(now), upto)
-                except OSError as exc:
-                    log.warning("history bars not saved to disk: %s", exc)
+            if self.backfilling():
+                # the background thread fetches it; the scan moves on and checks the stock later
+                with self._lock:
+                    self._pending.setdefault(str(instrument.token), (instrument, cov))
+                    waiting = len(self._pending)
+                raise BarsPending(f"{instrument.symbol}: morning bars still loading ({waiting} stocks waiting)")
+            cached = self._fetch_morning(instrument, now, cov)
         else:
             self.served["feed"] += 1
         return [c for c in cached[1] if c.start < cov] + live
+
+    def _fetch_morning(self, instrument: Instrument, now: datetime, cov: datetime):
+        """One history request for the stock's morning, kept for the day and saved to disk."""
+        candles = closed_candles(self.base.intraday_candles(instrument, now), now)
+        key = (instrument.token, now.date())
+        with self._lock:
+            for k in [k for k in self._history if k[1] != now.date()]:
+                del self._history[k]
+            self._history[key] = (now, candles)
+            self.served["history"] += 1
+            cached = self._history[key]
+        journal = getattr(self._stream(), "journal", None)
+        if journal is not None:  # kept on disk too, so a later restart need not ask again
+            try:
+                upto = min(cov, bar_start(now))  # only finished bars count as complete
+                journal.add(instrument.token, [c for c in candles if c.start < upto], session_open(now), upto)
+            except OSError as exc:
+                log.warning("history bars not saved to disk: %s", exc)
+        return cached
+
+    # ------------------------------------------------------------------ morning-bar backfill
+    def backfilling(self) -> bool:
+        return self._fill_thread is not None and self._fill_thread.is_alive()
+
+    def pending(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
+    def fill_next(self, now: datetime) -> Optional[str]:
+        """Fetch the morning of the first stock waiting. Returns 'ok', 'refused' (it goes to the
+        back of the queue) or None when nothing waits."""
+        with self._lock:
+            if not self._pending:
+                return None
+            token = next(iter(self._pending))
+            inst, cov = self._pending.pop(token)
+        try:
+            self._fetch_morning(inst, now, cov)
+            return "ok"
+        except DataUnavailable as exc:
+            with self._lock:
+                self._pending.setdefault(token, (inst, cov))
+            log.debug("morning bars for %s refused: %s", inst.symbol, exc)
+            return "refused"
+
+    def start_backfill(self, clock: Callable[[], datetime] = now_ist, pace: float = BACKFILL_PACE) -> None:
+        if self.backfilling():
+            return
+        self._fill_stop.clear()
+
+        def run() -> None:
+            refused = 0
+            while not self._fill_stop.is_set():
+                got = self.fill_next(clock())
+                if got is None:
+                    self._fill_stop.wait(1.0)
+                    continue
+                refused = refused + 1 if got == "refused" else 0
+                wait = BACKFILL_PAUSE if refused and refused % BACKFILL_PAUSE_AFTER == 0 else pace
+                self._fill_stop.wait(wait)
+
+        self._fill_thread = threading.Thread(target=run, name="axon-morning-bars", daemon=True)
+        self._fill_thread.start()
+
+    def stop_backfill(self) -> None:
+        self._fill_stop.set()
+        if self._fill_thread is not None:
+            self._fill_thread.join(timeout=10)
+        self._fill_thread = None
 
 
 def angel_feed(client) -> Callable[[], object]:

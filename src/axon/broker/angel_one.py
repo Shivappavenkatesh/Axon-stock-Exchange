@@ -21,6 +21,8 @@ the payload builders are tested with a fake client.
 
 from __future__ import annotations
 
+import dataclasses
+
 import logging
 import os
 import time
@@ -217,26 +219,50 @@ class AngelOneClient:
         return Quote(symbol, float(row.get("ltp") or 0), ts, upper_circuit=_num(row.get("upperCircuit")),
                      lower_circuit=_num(row.get("lowerCircuit")), vwap=_num(row.get("avgPrice")))
 
+    QUOTE_CHUNK_TRIES = 2  # a failed 50-stock request is tried once more, then left out
+
     def get_quotes(self, instruments: Sequence[Instrument], patient: bool = True) -> Dict[str, Quote]:
-        """Quotes for many stocks, 50 to a request. Stocks Angel One does not return are left out."""
+        """Quotes for many stocks, 50 to a request. Stocks Angel One does not return are left out.
+        A request that fails twice (a dropped connection, 18-24 Dec 2026) costs only its own 50
+        stocks; only when every request fails does the whole call fail."""
         api = self.api()
         now = datetime.now(IST)
         by_token = {str(i.token): i for i in instruments}
         unique = list(by_token.values())
         out: Dict[str, Quote] = {}
+        failed: List[str] = []
+        chunks = 0
         for k in range(0, len(unique), self.QUOTE_BATCH):
+            chunks += 1
             request: Dict[str, List[str]] = {}
             for inst in unique[k:k + self.QUOTE_BATCH]:
                 request.setdefault(inst.exchange, []).append(str(inst.token))
-            resp = self._call(self.quote_rate, lambda request=request: api.getMarketData("FULL", request), patient)
-            if not (isinstance(resp, dict) and resp.get("status")):
-                raise AngelOneError(f"quotes failed: {resp.get('message') if isinstance(resp, dict) else resp}")
+            resp, error = None, ""
+            for _ in range(self.QUOTE_CHUNK_TRIES):
+                try:
+                    resp = self._call(self.quote_rate, lambda request=request: api.getMarketData("FULL", request),
+                                      patient)
+                except Exception as exc:  # noqa: BLE001 - SmartAPI raises plain exceptions
+                    resp, error = None, str(exc)
+                    continue
+                if isinstance(resp, dict) and resp.get("status"):
+                    break
+                error = str(resp.get("message") if isinstance(resp, dict) else resp)
+                resp = None
+            if resp is None:
+                failed.append(error[:120])
+                continue
             for row in (resp.get("data") or {}).get("fetched") or []:
                 inst = by_token.get(str(row.get("symbolToken")))
                 if inst is not None:
                     q = self._full_quote(inst.symbol, row, now)
                     if q.price > 0:
                         out[inst.symbol] = q
+        if failed and len(failed) == chunks:
+            raise AngelOneError(f"quotes failed: {failed[0]}")
+        if failed:
+            log.warning("quotes: %d of %d requests failed (%s); %d stocks priced", len(failed), chunks, failed[0],
+                        len(out))
         return out
 
     def get_quote(self, instrument: Instrument) -> Quote:
@@ -295,6 +321,14 @@ class AngelOneClient:
             self.verify_static_ip()
         except AngelOneError as exc:
             return OrderResult(False, "REJECTED", message=str(exc))
+        if quote.upper_circuit is None and quote.lower_circuit is None:
+            # a live-feed price has no price limits (29 Dec 2026): ask Angel One once before the order
+            try:
+                limits = self.get_quote(intent.instrument)
+                quote = dataclasses.replace(quote, upper_circuit=limits.upper_circuit,
+                                            lower_circuit=limits.lower_circuit)
+            except Exception as exc:  # noqa: BLE001 - the exchange still rejects an order beyond its limit
+                log.warning("price limits for %s unavailable before the order: %s", intent.instrument.symbol, exc)
         if intent.side.value == "BUY" and quote.upper_circuit and quote.price >= quote.upper_circuit * 0.999:
             return OrderResult(False, "REJECTED", message="stock is at its upper price limit")
         if intent.side.value == "SELL" and quote.lower_circuit and quote.price <= quote.lower_circuit * 1.001:

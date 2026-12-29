@@ -63,6 +63,8 @@ SCAN_PAUSE_SECONDS = 15.0  # length of that pause
 SCAN_GIVE_UP_AFTER = 9     # refusals in a row (after two pauses) before a cycle stops scanning
 SCAN_TRIES = 2             # attempts per candidate per cycle
 SCAN_BUDGET_SECONDS = 150  # time a cycle may spend fetching candidate candles
+SCAN_COVERAGE_CHECK = "scan_coverage"  # the data-check row each intraday scan leaves (29 Dec 2026)
+SCAN_FULL_SHARE = 0.95     # a scan that reaches this share of its candidates counts as complete
 # A buy squeezed by the sleeve's remaining room to under this share of its planned size is skipped:
 # a token position (26 Nov 2026: 1 HEROMOTOCO share) adds costs and a slot, not exposure.
 MIN_SHARE_OF_PLAN = 0.5
@@ -148,6 +150,7 @@ class Engine:
         self._sectors.update({i.symbol: i.sector for i in self.universe})
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
+        self._last_coverage = (0, 0)  # the last intraday scan: (stocks reached, stocks it had)
         self._last_scan: Dict[str, Dict] = {"status": {}, "prices": {}}  # the last candidate load (decisions.py)
         self._monotonic = time.monotonic  # replaceable in tests
         self._sleep = time.sleep
@@ -926,6 +929,8 @@ class Engine:
             source.patient = required  # held positions retry; candidates are skipped when refused
         scan = intraday and not required  # the 5-minute history scan is what Angel One refuses
         batch = None if required else self._batch_quotes(source, instruments, now, book)
+        total = len(instruments)  # the scan's coverage: how many of these it reached a verdict on
+        loading = 0
         # what happened to each candidate, for the peer review's decision capture (passive)
         status: Dict[str, str] = {}
         if not required:
@@ -1011,6 +1016,12 @@ class Engine:
             except DataUnavailable as exc:
                 if required:
                     raise
+                if getattr(exc, "pending", False):
+                    # morning bars still loading in the background (a late start): not a refusal,
+                    # so no pause and no retry; the stock is checked on a later cycle
+                    loading += 1
+                    status[inst.symbol] = "missing_or_stale_data|morning bars still loading"
+                    continue
                 failed_in_a_row += 1
                 if scan and failed_in_a_row % SCAN_PAUSE_AFTER == 0 and failed_in_a_row < SCAN_GIVE_UP_AFTER:
                     log.info("candidate scan: %d refusals in a row (%s); pausing %.0f s",
@@ -1039,9 +1050,31 @@ class Engine:
                 candles[inst.symbol] = closed
         if scan and scanned:
             self._scan_offset += scanned
+        if scan and total:
+            self._record_coverage(now, book, total, status, loading, source)
         if hasattr(source, "patient"):
             source.patient = True
         return quotes, candles
+
+    def _record_coverage(self, now: datetime, book: str, total: int, status: Dict[str, str], loading: int,
+                         source: MarketData) -> None:
+        """One line per intraday scan: how many candidates it reached a verdict on. A stock not
+        reached (time budget, refusals, no price, morning bars still loading) is a missed chance,
+        not a wrong trade; the LIVE gate needs scans that reach (nearly) every stock."""
+        missed = {"budget": 0, "refused": 0, "no price": 0}
+        for text in status.values():
+            if text.startswith("scan_budget"):
+                missed["budget"] += 1
+            elif text.startswith("broker_rate_limit"):
+                missed["refused"] += 1
+            elif text.startswith("missing_or_stale_data|no quote"):
+                missed["no price"] += 1
+        not_reached = sum(missed.values()) + loading
+        parts = [f"{v} {k}" for k, v in missed.items() if v] + ([f"{loading} morning bars loading"] if loading else [])
+        detail = f"checked {total - not_reached} of {total}" + (f" (not reached: {', '.join(parts)})" if parts else "")
+        self.ledger.record_data_check(now, book, "*", SCAN_COVERAGE_CHECK, not_reached <= total * (1 - SCAN_FULL_SHARE),
+                                      detail)
+        self._last_coverage = (total - not_reached, total)
 
     @staticmethod
     def _request_stats(source: MarketData) -> str:

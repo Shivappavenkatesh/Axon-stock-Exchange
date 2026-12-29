@@ -1435,7 +1435,7 @@ def alerts_screen() -> None:
 # ---------------------------------------------------------------------- Market (live prices)
 @st.fragment(run_every="15s")
 def market_screen() -> None:
-    """Live prices of the market list (top 2,900 NSE + BSE stocks by traded value) from Axon's
+    """Live prices of the market list (up to 2,900 NSE + BSE stocks by traded value) from Axon's
     own live feed. Watching only: Axon trades its own lists; this page changes nothing."""
     import pandas as pd
 
@@ -1444,7 +1444,7 @@ def market_screen() -> None:
     m = views.market_prices(settings, now, sort)
     if m["as_of"] is None:
         sub = ("No live prices yet. They start with Axon's live feed at 09:05 on a trading day; the full "
-               "list needs tonight's stock-list build (top 2,900 of NSE and BSE).")
+               "list needs tonight's stock-list build (up to 2,900 of NSE and BSE).")
     else:
         live = m["age_s"] is not None and m["age_s"] < 120 and MARKET_OPEN <= now.astimezone(IST).time() < MARKET_CLOSE
         when = f"{m['as_of']:%d %b %H:%M:%S}"
@@ -1460,7 +1460,7 @@ def market_screen() -> None:
     st.dataframe(df, hide_index=True, width="stretch", height=640,
                  column_config={"Price ₹": st.column_config.NumberColumn(format="%.2f"),
                                 "Change %": st.column_config.NumberColumn(format="%+.2f")})
-    _html('<div class="ax-note">Prices of the top 2,900 NSE and BSE stocks by traded value (a stock on both '
+    _html('<div class="ax-note">Prices of up to 2,900 NSE and BSE stocks, the most traded by value (a stock on both '
           'exchanges shows its NSE price). Thinner BSE-only stocks are not streamed: Angel One\'s feed takes '
           '3,000 stocks. Search with the magnifier at the table\'s top right.</div>')
     _tabs("more")
