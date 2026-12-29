@@ -30,8 +30,15 @@ def _today_start(now: datetime) -> datetime:
 
 
 # ---------------------------------------------------------------------- engine status
+def last_alive(ledger: Ledger) -> Optional[datetime]:
+    """The latest sign the trading process is running: its own 20-second 'process' beat (a thread
+    of its own) or the scheduler's 'alive' beat between ticks, whichever is newer."""
+    beats = [b for b in (ledger.last_beat("process"), ledger.last_beat("alive")) if b is not None]
+    return max(beats) if beats else None
+
+
 def engine(ledger: Ledger, calendar: TradingCalendar, now: datetime, cycle_minutes: int = 5) -> dict:
-    alive = ledger.last_beat("alive")
+    alive = last_alive(ledger)
     cycle = ledger.last_beat("cycle")
     running = bool(alive and now - alive < timedelta(minutes=2))
     in_session = calendar.in_session(now)
@@ -534,7 +541,7 @@ def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) 
 
     day0 = now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
     today = ledger.messages(since=day0, limit=20000)
-    alive = ledger.last_beat("alive")
+    alive = last_alive(ledger)
     running = alive is not None and (now - alive).total_seconds() < 600
     sent: Dict[str, Dict[str, int]] = {}
     for m in today:
@@ -891,7 +898,7 @@ def agents_summary(ledger: Ledger, now: datetime) -> dict:
     """How many of the agents were heard from in the last two minutes (cheap: beats only)."""
     from axon.agents import AGENTS
 
-    alive = ledger.last_beat("alive")
+    alive = last_alive(ledger)
     running = alive is not None and (now - alive).total_seconds() < 600
     up = 0
     for name, _, _ in AGENTS:

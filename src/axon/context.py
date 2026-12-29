@@ -208,7 +208,9 @@ def install_agents(axon: Axon):
         problems = []
         if hub.threaded:
             for a in hub.agents.values():
-                if a.name != "supervisor" and not a.alive():
+                if a.name == "supervisor":
+                    continue  # its job ("schedule") lasts all day; the beat check below covers it
+                if not a.alive():
                     problems.append(f"{a.title} agent is not running")
                 elif a.state == "working" and a.since and (now - a.since).total_seconds() > 900:
                     problems.append(f"{a.title} agent stuck on {a.task}")

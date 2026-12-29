@@ -45,3 +45,12 @@ Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision o
 |---|---|---|---|
 | 17 | In-app actions with PIN and sign-in (Figma A01-A09, B01-B08, C04, E06, F03/F04, G07, H08) | Monitor is read-only; actions are in Telegram | parked (owner decision) |
 | 18 | Peer review: AI reviewer and NSE feed | Still to do since 16 Dec | todo |
+
+## Found 25-29 Dec
+
+| # | Item | Why | Status |
+|---|---|---|---|
+| 19 | Start script: start the monitor even when preflight fails; retry preflight after 15:50 too | 25 Dec: no internet at 18:20, script quit after one try and never started the monitor | todo |
+| 20 | A late start must not hold up trading behind the morning liquidity job | 29 Dec: PC off on 28 Dec; the job ran 20+ min (Angel One refusals) and blocked the feed and cycles | todo |
+| 21 | Angel One price-history refusals slow every cycle | 29 Dec: refusal pauses on every scan; measure with item 7 | todo |
+| 22 | Risk's all-clear counted the Supervisor as stuck after 15 min; monitor said "not running" during long cycles | 29 Dec: paper could not resume, /clear would fail; banner wrong | done |

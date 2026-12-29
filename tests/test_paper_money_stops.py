@@ -85,3 +85,26 @@ def test_paper_alarm_auto_clear_can_be_turned_off(paper):
     paper.ledger.halt_part_for_day("paper", Part.SWING, MONDAY.date(), at(9, 45), "alarm: test")
     Scheduler(paper, clock=lambda: at(11, 0))._auto_clear_paper(paper.agents, at(11, 0))
     assert paper.ledger.is_halted("paper", Part.SWING, MONDAY.date())
+
+
+def test_the_all_clear_passes_after_the_day_has_run_15_minutes(paper):
+    """29 Dec 2026: the Supervisor's all-day "schedule" job counted as stuck after 15 minutes,
+    so neither /clear nor the paper auto-clear could ever pass."""
+    from datetime import timedelta
+
+    hub = paper.agents
+    now = at(13, 0)
+    hub.clock = lambda: now
+    hub.threaded = True
+    for a in hub.agents.values():
+        a.alive = lambda: True
+    sup = hub.agents["supervisor"]
+    sup.state, sup.task, sup.since = "working", "schedule", now - timedelta(minutes=25)
+    sup.beat(force=True)
+    try:
+        all_clear = hub.agents["risk"].handlers["all_clear"]  # called directly: no agent threads in tests
+        assert all_clear({}) == {"ok": True, "problems": []}
+        hub.agents["data"].state, hub.agents["data"].since = "working", now - timedelta(minutes=20)
+        assert not all_clear({})["ok"], "a real stuck agent still blocks it"
+    finally:
+        hub.threaded = False

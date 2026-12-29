@@ -296,8 +296,9 @@ def home_screen() -> None:
                 # WB15: Axon or its prices are down during the session
                 if not eng["running"]:
                     head, text = ("Axon is not running",
-                                  "No new trades until it is back. start_axon restarts it after a crash; "
-                                  "the outside still-alive check alerts you if the PC is down.")
+                                  "No new trades until it is back. Stops are not checked while it is down; they "
+                                  "apply again at the next start. start_axon restarts it after a crash; a PC that is off or offline "
+                                  "alerts you only if the outside still-alive check is set (AXON_DEADMAN_URL).")
                 else:
                     head, text = ("Live prices are late",
                                   f"{fresh}. Axon falls back to price requests; with no fresh prices a cycle "
@@ -814,8 +815,9 @@ def safety_screen() -> None:
         banner = ui.banner3(f"Brake on · {sf['brakes']}", f"The book is −{sf['drawdown']:.1f}% from its peak.", "warn")
         resume = "Brakes lift by themselves as the book recovers."
     elif not ag["running"] and cal.in_session(now):
-        banner = ui.banner3("Axon is not running", "No new trades until it is back. Open trades keep their stops; "
-                            "start_axon restarts it and you get an alert.", "bad")
+        banner = ui.banner3("Axon is not running", "No new trades until it is back. Stops are not checked while it is "
+                            "down; they apply again at the next start. start_axon restarts it after a crash; a PC that is off or offline alerts "
+                            "you only if the outside still-alive check is set (AXON_DEADMAN_URL).", "bad")
         resume = ""
     elif not ag["running"]:
         banner = ui.banner3("Market closed · Axon is idle", "Nothing is bought or sold until the next market day. "

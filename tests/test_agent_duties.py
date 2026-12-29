@@ -393,3 +393,28 @@ def test_results_dates_come_from_nses_event_calendar_and_gate_entries(tmp_path):
     assert events.block_reason(Part.INTRADAY, "AAA-EQ", date(2027, 1, 14), cal, 2)
     assert events.block_reason(Part.INTRADAY, "BBB-EQ", date(2027, 1, 15), cal, 2) is None, "fund raising is not results"
     assert len(events.events) == 2
+
+
+def test_the_monitor_sees_axon_running_during_a_long_cycle(system):
+    """29 Dec 2026: cycles of 3-24 min left the scheduler's 'alive' beat stale, and the monitor
+    said "Axon is not running" while it was. A thread of its own now beats 'process'."""
+    import threading
+    from datetime import timedelta
+
+    from axon.scheduler import Scheduler
+    from axon.web import views
+
+    now = at(13, 0)
+    system.ledger.beat("alive", now - timedelta(minutes=5))  # the scheduler is inside a long cycle
+    assert not views.engine(system.ledger, system.calendar, now)["running"]
+    sched = Scheduler(system, clock=lambda: now)
+    stop = sched._start_process_beat(every=0.01, clock=lambda: now)
+    try:
+        for _ in range(200):
+            if system.ledger.last_beat("process") is not None:
+                break
+            threading.Event().wait(0.01)
+    finally:
+        stop.set()
+    assert views.engine(system.ledger, system.calendar, now)["running"]
+    assert views.last_alive(system.ledger) == now

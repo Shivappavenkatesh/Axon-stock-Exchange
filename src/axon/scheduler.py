@@ -19,6 +19,7 @@ message board. Every minute it checks the agents' health and restarts one that d
 from __future__ import annotations
 
 import logging
+import threading
 import time as _time
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -668,6 +669,24 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001 - the audit must never hold up the close
             log.warning("bar audit failed: %s", exc)
 
+    def _start_process_beat(self, every: float = 20.0, clock: Callable[[], datetime] = now_ist) -> threading.Event:
+        """The 'process' heartbeat, from its own thread: the monitor's "Axon is running". The
+        scheduler's own 'alive' beat is written between ticks, and a tick waits for the trading
+        cycle; on 29 Dec 2026 cycles of 3-24 minutes (Angel One refusing history) made the monitor
+        say "Axon is not running" while it was. The health check still reads 'alive' and 'cycle'."""
+        stop = threading.Event()
+
+        def beat() -> None:
+            while not stop.is_set():
+                try:
+                    self.axon.ledger.beat("process", clock())  # wall time: the process is alive now
+                except Exception as exc:  # noqa: BLE001 - a missed beat only makes the monitor cautious
+                    log.debug("process beat not saved: %s", exc)
+                stop.wait(every)
+
+        threading.Thread(target=beat, name="axon-process-beat", daemon=True).start()
+        return stop
+
     def run_day(self, poll_seconds: float = 20.0, stop_at: time = STOP_AT) -> str:
         """Run one trading day, then return so the PC can sleep:
         'closed' at once on weekends and NSE holidays (after one tick, so Telegram commands
@@ -682,6 +701,7 @@ class Scheduler:
         if hub is not None and self.threaded_agents:
             hub.start()
             log.info("agents started: %s", ", ".join(hub.agents))
+        process_beat = self._start_process_beat()
         try:
             while True:
                 now = self.clock()
@@ -707,6 +727,7 @@ class Scheduler:
                     return "done"
                 self.sleep(poll_seconds)
         finally:
+            process_beat.set()
             if hub is not None and hub.threaded:
                 hub.stop()
             allow_sleep()
