@@ -49,3 +49,39 @@ def test_brakes_do_not_stop_paper_but_still_apply_live(paper):
     free = risk.unbraked(locked)
     assert free.entries_allowed and not free.close_satellites and free.risk_multiplier == 1.0
     assert free.drawdown_pct == 16.0
+
+
+def test_a_paper_alarm_stop_lifts_itself_after_the_all_clear_but_live_waits(paper):
+    """Backlog 6: 24 Dec 2026 one slow cycle stopped paper swing and intraday from 09:45."""
+    from datetime import timedelta
+
+    from axon.scheduler import Scheduler
+
+    day = MONDAY.date()
+    clock = {"t": at(9, 45)}
+    paper.agents.clock = lambda: clock["t"]
+    sched = Scheduler(paper, clock=lambda: clock["t"])
+    paper.agents.alarm("supervisor", "Trading did not finish cycle within 600 s", key="slow")
+    paper.ledger.halt_part_for_day("live", Part.SWING, day, at(9, 45), "alarm: Trading did not finish cycle")
+    assert paper.ledger.is_halted("paper", Part.INTRADAY, day)
+
+    clock["t"] = at(9, 50)  # the alarm is 5 minutes old: no all-clear yet
+    sched._auto_clear_paper(paper.agents, clock["t"])
+    assert paper.ledger.is_halted("paper", Part.INTRADAY, day)
+
+    clock["t"] = at(9, 45) + timedelta(minutes=11)
+    sched._auto_clear_paper(paper.agents, clock["t"])
+    assert not paper.ledger.is_halted("paper", Part.INTRADAY, day)
+    assert not paper.ledger.is_halted("paper", Part.SWING, day)
+    assert paper.ledger.is_halted("live", Part.SWING, day), "LIVE waits for the owner's /clear"
+    assert any("Paper trading resumed at 09:56" in m for m in paper.sent)
+
+
+def test_paper_alarm_auto_clear_can_be_turned_off(paper):
+    import dataclasses as dc
+
+    from axon.scheduler import Scheduler
+    paper.settings = dc.replace(paper.settings, paper_alarm_auto_clear=False)
+    paper.ledger.halt_part_for_day("paper", Part.SWING, MONDAY.date(), at(9, 45), "alarm: test")
+    Scheduler(paper, clock=lambda: at(11, 0))._auto_clear_paper(paper.agents, at(11, 0))
+    assert paper.ledger.is_halted("paper", Part.SWING, MONDAY.date())

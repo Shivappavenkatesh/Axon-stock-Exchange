@@ -7,9 +7,14 @@ Filings         NSE corporate announcements for a day. For the stocks Axon trade
                 facts are extracted: the announcement type, amounts in rupees (crore/lakh), dates
                 mentioned, and the link to the filing. Kept in data/filings/<day>.csv.
 
+Results dates  NSE's event calendar of board meetings (about five weeks ahead). Meetings whose
+                purpose is financial results go to data/results_calendar.csv, in the format of
+                events.csv (backlog 8, 24 Dec 2026: events.csv had no results rows and NSE's results
+                page has been empty since Mar 2025). The known-event rule reads both files.
+
 The Data agent only collects and checks. What a filing means for trading is Research's call
-(scope), so nothing here changes a list, a gate or an order. events.csv, which gates entries,
-stays maintained by hand.
+(scope), so nothing here changes a list or an order. events.csv stays maintained by hand; the
+results calendar is the one file written here that the event rule reads.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ BASE = "https://www.nseindia.com"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/120.0 Safari/537.36")
 FLOW_FIELDS = ["date", "category", "buy_cr", "sell_cr", "net_cr"]
+RESULTS_CALENDAR = "results_calendar.csv"  # in the data folder, next to the ledger
 FILING_FIELDS = ["time", "symbol", "type", "amounts_cr", "dates", "subject", "link"]
 
 # announcement type from NSE's own category ("desc") and the text, first match wins
@@ -187,7 +193,60 @@ def collect(day: date, symbols: Iterable[str], data_dir: Path,
                    filing_types=_counts(r["type"] for r in kept))
     except Exception as exc:  # noqa: BLE001
         out["filings_error"] = str(exc)[:200]
+    try:
+        rows = fetch_results_calendar(client)
+        out["results_dates"] = len(rows)
+        out["results_new"] = save_results_calendar(rows, data_dir / RESULTS_CALENDAR)
+    except Exception as exc:  # noqa: BLE001
+        out["results_error"] = str(exc)[:200]
     return out
+
+
+RESULTS_PURPOSE = re.compile(r"financial result", re.I)
+EVENT_FIELDS = ["date", "kind", "symbol", "name"]
+
+
+def fetch_results_calendar(client: NseClient) -> List[dict]:
+    """Upcoming board meetings for financial results: [{date, kind, symbol, name}]."""
+    out = []
+    for r in client.get("/api/event-calendar") or []:
+        if not RESULTS_PURPOSE.search(r.get("purpose") or ""):
+            continue
+        try:
+            day = datetime.strptime((r.get("date") or "").strip(), "%d-%b-%Y").date()
+        except ValueError:
+            continue
+        symbol = (r.get("symbol") or "").strip().upper()
+        if symbol:
+            out.append({"date": day.isoformat(), "kind": "results", "symbol": f"{symbol}-EQ",
+                        "name": "results (board meeting, NSE event calendar)"})
+    return out
+
+
+def save_results_calendar(rows: Iterable[dict], path: Path) -> int:
+    """Merge into the file (one row per stock and day, sorted). Returns how many rows are new.
+    A meeting NSE moves leaves its old date in the file: one extra cautious day, never a missed one."""
+    path = Path(path)
+    have: Dict[tuple, dict] = {}
+    if path.exists():
+        with path.open(encoding="utf-8") as f:
+            lines = (ln for ln in f if ln.strip() and not ln.startswith("#"))
+            for r in csv.DictReader(lines):
+                have[(r["date"], r["symbol"])] = r
+    new = 0
+    for r in rows:
+        if (r["date"], r["symbol"]) not in have:
+            have[(r["date"], r["symbol"])] = r
+            new += 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        f.write("# Results dates from NSE's event calendar, written each evening by the Data agent\n"
+                "# (axon/nse_feeds.py). Do not edit by hand; add your own events to events.csv.\n")
+        w = csv.DictWriter(f, fieldnames=EVENT_FIELDS)
+        w.writeheader()
+        for key in sorted(have):
+            w.writerow({k: have[key].get(k, "") for k in EVENT_FIELDS})
+    return new
 
 
 def _counts(xs: Iterable[str]) -> Dict[str, int]:

@@ -17,9 +17,9 @@ Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision o
 
 | # | Item | Why | Status |
 |---|---|---|---|
-| 6 | A slow cycle must not stop paper for the day | 24 Dec: one cycle over 600 s, Supervisor halted swing and intraday until /clear | todo |
-| 7 | Size the intraday scan to Angel One's rate limit | 36 scan-budget stops, 130 refusal pauses, ~1,550 history requests on 24 Dec | todo |
-| 8 | Upcoming results dates in the event list | `events.csv` has no results rows; NSE results page empty since Mar 2025; Q3 season starts mid-Jan | todo |
+| 6 | A slow cycle must not stop paper for the day | 24 Dec: one cycle over 600 s, Supervisor halted swing and intraday until /clear | done |
+| 7 | Size the intraday scan to Angel One's rate limit | 36 scan-budget stops, 130 refusal pauses, ~1,550 history requests on 24 Dec | waiting: measure 28 Dec with the feed fixed (item 4 likely caused most of the load) |
+| 8 | Upcoming results dates in the event list | `events.csv` has no results rows; NSE results page empty since Mar 2025; Q3 season starts mid-Jan | done |
 
 ## Then: make paper evidence count for LIVE
 

@@ -151,6 +151,10 @@ class FakeNse:
                      "sellValue": "13839.29"},
                     {"buyValue": "13769.35", "category": "FII/FPI", "date": "21-Dec-2026", "netValue": "-9429.67",
                      "sellValue": "23199.02"}]
+        if path == "/api/event-calendar":
+            return [{"symbol": "AAA", "purpose": "Financial Results/Dividend", "date": "14-Jan-2027"},
+                    {"symbol": "BBB", "purpose": "Fund Raising", "date": "15-Jan-2027"},
+                    {"symbol": "CCC", "purpose": "Financial Results", "date": "not a date"}]
         if self.fail_filings:
             raise ConnectionError("NSE down")
         return [{"an_dt": "22-Dec-2026 16:40:23", "symbol": "AAA", "desc": "Acquisition",
@@ -370,3 +374,22 @@ def test_owner_is_told_when_the_live_feed_stays_down_and_when_it_is_back(system)
     assert sum("Live price feed down since 10:00" in m for m in system.sent) == 1
     sched._feed_alert(at(10, 20), {"up": True})
     assert any("Live price feed back at 10:20 after 20 min down" in m for m in system.sent)
+
+
+def test_results_dates_come_from_nses_event_calendar_and_gate_entries(tmp_path):
+    """Backlog 8: events.csv had no results rows; NSE's results page is empty since Mar 2025."""
+    from axon.clock import TradingCalendar
+    from axon.config import DATA_DIR
+    from axon.events import EventCalendar
+    from axon.nse_feeds import RESULTS_CALENDAR, collect
+
+    out = collect(date(2026, 12, 24), ["AAA-EQ"], tmp_path, client_factory=FakeNse)
+    assert out["results_dates"] == 1 and out["results_new"] == 1
+    assert collect(date(2026, 12, 28), ["AAA-EQ"], tmp_path, client_factory=FakeNse)["results_new"] == 0
+    hand = tmp_path / "events.csv"
+    hand.write_text("date,kind,symbol,name\n2027-02-01,market,,Union Budget\n")
+    events = EventCalendar.from_files(hand, tmp_path / RESULTS_CALENDAR)
+    cal = TradingCalendar.from_file(DATA_DIR / "nse_holidays.csv")
+    assert events.block_reason(Part.INTRADAY, "AAA-EQ", date(2027, 1, 14), cal, 2)
+    assert events.block_reason(Part.INTRADAY, "BBB-EQ", date(2027, 1, 15), cal, 2) is None, "fund raising is not results"
+    assert len(events.events) == 2

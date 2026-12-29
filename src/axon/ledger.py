@@ -606,12 +606,20 @@ class Ledger:
                              "AND reason LIKE 'alarm:%'", (reason, _iso(ts), book, part.value, day.isoformat()))
             return cur.rowcount > 0
 
-    def lift_alarm_halts(self, day: date) -> int:
-        """Remove today's halts that an alarm caused (Risk's all-clear plus the owner's confirmation).
-        Halts from the daily loss stop, the profit lock or brakes are never lifted here."""
+    def lift_alarm_halts(self, day: date, book: Optional[str] = None) -> int:
+        """Remove today's halts that an alarm caused (Risk's all-clear plus the owner's confirmation;
+        in paper, the all-clear alone). Halts from the daily loss stop, the profit lock or brakes are
+        never lifted here. `book`: only that book's."""
+        sql, args = "DELETE FROM day_halts WHERE day=? AND reason LIKE 'alarm:%'", [day.isoformat()]
+        if book:
+            sql += " AND book=?"
+            args.append(book)
         with self.tx() as conn:
-            return conn.execute("DELETE FROM day_halts WHERE day=? AND reason LIKE 'alarm:%'",
-                                (day.isoformat(),)).rowcount
+            return conn.execute(sql, tuple(args)).rowcount
+
+    def alarm_halts(self, day: date, book: str) -> List[dict]:
+        return [dict(r) for r in self._q("SELECT * FROM day_halts WHERE day=? AND book=? AND reason LIKE 'alarm:%'",
+                                         (day.isoformat(), book))]
 
     # ------------------------------------------------------------------ release gate (Supervisor)
     def record_gate(self, fingerprint: str, ts: datetime, passed: bool, detail: str = "") -> None:

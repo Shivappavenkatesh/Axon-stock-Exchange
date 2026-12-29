@@ -230,7 +230,31 @@ class Scheduler:
             self._last_watch = now
             for note in hub.watch(now):
                 log.warning(note)
+            self._auto_clear_paper(hub, now)
         self.deadman.ping(now, healthy=self._agents_healthy(hub, now))
+
+    def _auto_clear_paper(self, hub, now: datetime) -> None:
+        """Paper only: lift today's alarm halts once Risk's all-clear holds (every agent running,
+        none stuck, no alarm for ALL_CLEAR_QUIET minutes). LIVE alarm halts wait for /clear."""
+        a = self.axon
+        if not a.settings.paper_alarm_auto_clear or not a.ledger.alarm_halts(now.date(), "paper"):
+            return
+        try:
+            verdict = hub.ask("supervisor", "risk", "all_clear", {}, timeout=30, quiet=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("paper all-clear check failed: %s", exc)
+            return
+        if not verdict.get("ok"):
+            return
+        n = a.ledger.lift_alarm_halts(now.date(), book="paper")
+        if n:
+            hub.post("risk", "info", f"paper: {n} alarm halt(s) lifted after the all-clear", verdict)
+            from axon.agents import ALL_CLEAR_QUIET
+
+            a.alerter.send(f"Paper trading resumed at {now:%H:%M}: Risk's all-clear holds (all agents running, "
+                           f"no alarm for {ALL_CLEAR_QUIET} min), so today's alarm stop is lifted. LIVE would "
+                           "wait for /clear.",
+                           now, key=f"paper-resume:{now:%Y-%m-%d %H:%M}")
 
     @staticmethod
     def _agents_healthy(hub, now: datetime) -> bool:
@@ -564,7 +588,10 @@ class Scheduler:
             return {"skipped": "NSE feeds switched off (AXON_NSE_FEEDS=false)"}
         symbols = {i.symbol for i in a.engine.intraday_universe + a.engine.universe}
         out = collect(now.date(), symbols, Path(a.settings.db_path).parent, client_factory=self.nse_client)
-        for k in ("flows_error", "filings_error"):
+        if "results_dates" in out:
+            a.agents.post("data", "data.ready", f"results calendar: {out['results_dates']} upcoming results meetings, "
+                          f"{out['results_new']} new (used from the next start)", out, recipient="research")
+        for k in ("flows_error", "filings_error", "results_error"):
             if k in out:
                 a.agents.post("data", "data.bad", f"{k.split('_')[0]}: {out[k]}", out)
         if "filings" in out:

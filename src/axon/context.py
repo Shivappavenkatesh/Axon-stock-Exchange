@@ -18,6 +18,7 @@ from axon.config import Settings, load_settings
 from axon.costs import CostModel
 from axon.engine import Engine
 from axon.events import EventCalendar
+from axon.nse_feeds import RESULTS_CALENDAR
 from axon.ledger import Ledger
 from axon.market_data import BrokerMarketData, RandomMarketData
 from axon.models import Mode, Part
@@ -166,7 +167,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
         universe=universe, intraday_universe=intraday_universe,
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
-        events=EventCalendar.from_file(settings.events_file),
+        events=EventCalendar.from_files(settings.events_file, Path(settings.db_path).parent / RESULTS_CALENDAR),
     )
     axon = Axon(settings, ledger, calendar, alerter, engine,
                 stream_enabled=settings.live_stream and real_data is None, orb_planner=orb_planner)
