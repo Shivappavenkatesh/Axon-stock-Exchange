@@ -2,8 +2,12 @@
 
   1 the daily "bhavcopy" files of NSE and BSE (every listed security's OHLC, volume and traded
     value; one file per exchange per day), downloaded once each into data/market_files/ and kept
-  2 company shares only: NSE series EQ (not BE/BZ trade-for-trade, not SME) and ISINs starting
-    INE (INF = ETFs and funds)
+  2 company shares (NSE series EQ, ISIN INE), and since 29 Dec 2026 (owner: "all the stocks,
+    mutual funds, ETF etc") also ETFs (series EQ, ISIN INF) except money-market and bond ETFs,
+    and REITs and InvITs (series RR, IV). Left out: SME shares (sold in lots), trade-for-trade
+    shares (BE/BZ: the exchange's own warning flag, no intraday), bonds and government
+    securities. Mutual funds are not traded on the exchange during the day (one NAV after the
+    close, through a fund platform), so they cannot be candidates
   3 each stock's daily traded value on NSE + BSE (joined by ISIN), median over the last `days`
     trading days; a stock needs at least 3/4 of those days. Ranked by that median: the top N
   4 traded on NSE (the live feed and nearly all the liquidity are there). A BSE-only listing
@@ -12,6 +16,11 @@
     one is left out
   6 liquidity: the NSE median traded value is stored as the stock's ADTV, so the liquidity
     tiers and the 0.25%-of-ADTV size cap work without 1,000 price-history requests
+
+  7 the market list (29 Dec 2026): the same ranking, top `market_list_top` (2,900), written to
+    market_list.csv next to the intraday list. The live feed streams it (Angel One: 1,000 stocks
+    a connection, 3 connections) so the monitor's Market page shows live prices across NSE and
+    BSE's traded stocks. Watching only: it changes no trading list
 
   python -m axon build-universe [--top 1000] [--days 20]
 """
@@ -41,6 +50,38 @@ MIN_SHARE_OF_DAYS = 0.75
 MAX_LOOKBACK_DAYS = 60       # calendar days searched for `days` trading days
 
 
+# money-market and bond ETFs: they barely move, so they are no swing or intraday candidate
+DEBT_ETF_WORDS = ("LIQUID", "LIQ", "CASH", "GILT", "GSEC", "G-SEC", "SDL", "BOND", "BBETF", "TBILL", "T-BILL",
+                  "OVERNIGHT", "MONEY", "DEBT", "CRISIL", "IBX", "1D", "CPSEBOND", "GOVT", "GSC")
+SERIES_SUFFIX = {"EQ": "EQ", "RR": "RR", "IV": "IV"}  # REITs trade as -RR, InvITs as -IV at Angel One
+
+
+def is_debt_etf(symbol: str, name: str) -> bool:
+    text = f"{symbol} {name}".upper()
+    return any(w in text for w in DEBT_ETF_WORDS)
+
+
+def kind_of(symbol: str, isin: str) -> str:
+    """stock, etf or reit (REITs and InvITs) from the Axon symbol and the ISIN."""
+    if symbol.endswith(("-RR", "-IV")):
+        return "reit"
+    return "etf" if isin.startswith("INF") else "stock"
+
+
+def sector_of_fund(r) -> str:
+    """A sector label for an ETF or REIT/InvIT (NSE's industry lists cover company shares only)."""
+    if r.kind == "reit":
+        return "REIT/InvIT"
+    text = f"{r.symbol} {r.name}".upper()
+    if any(w in text for w in ("SILVER", "SILV", "SLVR")):
+        return "ETF: silver"
+    if "GOLD" in text:
+        return "ETF: gold"
+    if any(w in text for w in ("NASDAQ", "MON100", "MONQ", "FANG", "S&P", "HANG", "HKTECH", "NYSE", "US ", "GLOBAL")):
+        return "ETF: international"
+    return "ETF: equity"
+
+
 @dataclass(frozen=True)
 class Ranked:
     symbol: str          # Axon form, e.g. RELIANCE-EQ
@@ -49,6 +90,7 @@ class Ranked:
     name: str
     value: float         # median NSE + BSE traded value a day, rupees
     nse_value: float     # median NSE traded value a day, rupees (stored as ADTV)
+    kind: str = "stock"  # stock, etf or reit (REITs and InvITs)
 
 
 # --------------------------------------------------------------------------- downloads
@@ -105,31 +147,38 @@ def _num(x) -> float:
 
 
 def nse_day(rows: Iterable[dict]) -> Dict[str, Tuple[str, str, float]]:
-    """ISIN -> (NSE symbol, name, traded value) for company shares in series EQ."""
+    """ISIN -> (Axon symbol, name, traded value): company shares and REITs/InvITs (ISIN INE, series
+    EQ, RR, IV) and ETFs (ISIN INF, series EQ) other than money-market and bond ETFs."""
     out = {}
     for r in rows:
         isin = (r.get("ISIN") or "").strip()
-        if (r.get("SctySrs") or "").strip() != "EQ" or not isin.startswith("INE"):
+        series = (r.get("SctySrs") or "").strip()
+        sym, name = (r.get("TckrSymb") or "").strip(), (r.get("FinInstrmNm") or "").strip()
+        if isin.startswith("INE") and series in SERIES_SUFFIX:
+            pass
+        elif isin.startswith("INF") and series == "EQ" and not is_debt_etf(sym, name):
+            pass
+        else:
             continue
-        out[isin] = ((r.get("TckrSymb") or "").strip(), (r.get("FinInstrmNm") or "").strip(), _num(r.get("TtlTrfVal")))
+        out[isin] = (f"{sym}-{SERIES_SUFFIX[series]}", name, _num(r.get("TtlTrfVal")))
     return out
 
 
 def bse_day(rows: Iterable[dict]) -> Dict[str, float]:
-    """ISIN -> BSE traded value (company shares)."""
+    """ISIN -> BSE traded value (company shares, REITs/InvITs and ETFs; NSE decides which count)."""
     out: Dict[str, float] = {}
     for r in rows:
         isin = (r.get("ISIN") or "").strip()
-        if isin.startswith("INE"):
+        if isin.startswith(("INE", "INF")):
             out[isin] = out.get(isin, 0.0) + _num(r.get("TtlTrfVal"))
     return out
 
 
 def angel_tokens(path: Path) -> Dict[str, str]:
-    """'RELIANCE-EQ' -> NSE token."""
+    """'RELIANCE-EQ' (and REITs '-RR', InvITs '-IV') -> NSE token."""
     data = json.loads(path.read_text(encoding="utf-8"))
     return {str(x["symbol"]): str(x["token"]) for x in data
-            if x.get("exch_seg") == "NSE" and str(x.get("symbol", "")).endswith("-EQ")}
+            if x.get("exch_seg") == "NSE" and str(x.get("symbol", "")).endswith(("-EQ", "-RR", "-IV"))}
 
 
 # --------------------------------------------------------------------------- ranking
@@ -150,13 +199,13 @@ def rank(nse_days: Sequence[Dict[str, Tuple[str, str, float]]], bse_days: Sequen
         sym, name, _ = latest.get(isin) or seen[0]
         nse_vals = [d[isin][2] if isin in d else 0.0 for d in nse_days]
         both = [v + (bse_days[k].get(isin, 0.0) if k < len(bse_days) else 0.0) for k, v in enumerate(nse_vals)]
-        axon_sym = f"{sym}-EQ"
+        axon_sym = sym if "-" in sym[-3:] else f"{sym}-EQ"
         token = tokens.get(axon_sym)
         if not token:
             left["no Angel One token"] += 1
             continue
         ranked.append(Ranked(axon_sym, token, isin, name, float(statistics.median(both)),
-                             float(statistics.median(nse_vals))))
+                             float(statistics.median(nse_vals)), kind_of(axon_sym, isin)))
     ranked.sort(key=lambda r: (-r.value, r.symbol))
     return ranked[:top], left
 
@@ -211,18 +260,98 @@ def write_universe(path: Path, ranked: Sequence[Ranked], summary: dict, sectors:
     tmp.replace(path)
 
 
+def market_list_path(settings) -> Optional[Path]:
+    """market_list.csv next to the intraday list (None when there is no intraday list file)."""
+    f = settings.intraday_universe_file
+    return f.with_name("market_list.csv") if f is not None else None
+
+
+def write_market_list(path: Path, ranked: Sequence[Ranked], summary: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        f.write(f"# Market list: top {len(ranked)} NSE+BSE stocks by median traded value, {summary['from']} to "
+                f"{summary['to']}, for the live feed and the monitor's Market page. Built by "
+                f"`python -m axon build-universe`; do not edit by hand.\n")
+        w = csv.writer(f)
+        w.writerow(["symbol", "token", "name", "value_cr"])
+        for r in ranked:
+            w.writerow([r.symbol, r.token, r.name, round(r.value / 1e7, 2)])
+    tmp.replace(path)
+
+
+def write_swing_list(path: Path, market: Sequence[Ranked], base, sectors: Dict[str, str], summary: dict) -> int:
+    """Swing's list (owner, 29 Dec 2026: every stock on the market list): the 72 of universe_file
+    first, then the market list in rank order, with sectors. Swing's liquidity tiers decide which
+    of them it may buy (tier A or B, at least the tier B traded value a day)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    seen = set()
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        f.write(f"# Swing list: the 72 of the base list plus the market list (top {len(market)} NSE+BSE stocks by "
+                f"median traded value, {summary['from']} to {summary['to']}). Built by "
+                f"`python -m axon build-universe`; do not edit by hand.\n")
+        w = csv.writer(f)
+        w.writerow(["symbol", "token", "exchange", "sector"])
+        for i in base:
+            if i.symbol not in seen and i.token:
+                seen.add(i.symbol)
+                w.writerow([i.symbol, i.token, i.exchange, sectors.get(i.symbol, i.sector)])
+        for r in market:
+            if r.symbol not in seen:
+                seen.add(r.symbol)
+                w.writerow([r.symbol, r.token, "NSE", sectors.get(r.symbol, "")])
+    tmp.replace(path)
+    return len(seen)
+
+
+def load_market_list(path: Optional[Path]) -> List[Tuple[str, str, str]]:
+    """(symbol, NSE token, name) in rank order; empty when the file is missing."""
+    if path is None or not Path(path).exists():
+        return []
+    with Path(path).open(encoding="utf-8") as f:
+        rows = csv.DictReader(line for line in f if not line.startswith("#"))
+        return [(r["symbol"], r["token"], r.get("name", "")) for r in rows if r.get("token")]
+
+
 def run(settings, ledger, today: date, top: int = 1000, days: int = 20,
-        get: Callable[[str], Optional[bytes]] = fetch) -> dict:
-    """Build the file named by settings.intraday_universe_file and store each stock's ADTV."""
+        get: Callable[[str], Optional[bytes]] = fetch, market_top: int = 0) -> dict:
+    """Build the file named by settings.intraday_universe_file and store each stock's ADTV.
+    With `market_top`, also the wider market list for the live feed (watching only)."""
     from axon.clock import TradingCalendar
     from axon.universe import load_universe
 
     holidays = set(TradingCalendar.from_file(settings.holidays_file).holidays)
     folder = settings.market_files_dir
-    ranked, summary = build(folder, today - timedelta(days=1), days, top, holidays, get)
-    sectors = {i.symbol: i.sector for i in load_universe(settings.universe_file)}
+    from axon.strategies.core import load_core_assets
+
+    full, summary = build(folder, today - timedelta(days=1), days, 100_000, holidays, get)
+    # the core's own ETFs stay the core's: no other part trades the same units
+    core = {i.symbol for i in load_core_assets(settings.core_assets_file).by_role().values()}
+    market = full[:market_top]
+    ranked = [r for r in full if r.kind != "reit" and r.symbol not in core][:top]  # REITs: swing only
+    summary["kinds"] = {k: sum(1 for r in market if r.kind == k) for k in ("stock", "etf", "reit")}
+    summary["kept"] = len(ranked)
+    summary["last_value_cr"] = round(ranked[-1].value / 1e7, 2) if ranked else 0.0
+    from axon import sectors as nse_sectors
+
+    base = load_universe(settings.universe_file)
+    folder = Path(settings.market_files_dir).parent / "sectors"
+    nse_sectors.refresh(folder, get)
+    # NSE's industry first (one set of labels for sector peers), the 72-stock list's own otherwise
+    sectors = {**{i.symbol: i.sector for i in base if i.sector}, **nse_sectors.load(folder),
+               **{r.symbol: sector_of_fund(r) for r in full if r.kind != "stock"}}
+    summary["with_sector"] = sum(1 for r in ranked if sectors.get(r.symbol))
     write_universe(settings.intraday_universe_file, ranked, summary, sectors)
+    if market:
+        write_market_list(market_list_path(settings), market, summary)
+        summary["market_list"] = len(market)
+        if getattr(settings, "swing_universe_file", None) is not None:
+            summary["swing_list"] = write_swing_list(settings.swing_universe_file,
+                                                     [r for r in market if r.symbol not in core], base, sectors, summary)
     as_of = date.fromisoformat(summary["to"])
-    ledger.save_adtvs([(r.symbol, as_of, r.nse_value) for r in ranked])
+    # every stock on the market list, so swing's liquidity tiers need no price-history request
+    ledger.save_adtvs([(r.symbol, as_of, r.nse_value) for r in (market if len(market) > len(ranked) else ranked)])
     log.info("intraday universe: %s", summary)
     return summary

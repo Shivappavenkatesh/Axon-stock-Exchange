@@ -809,6 +809,8 @@ def engine_card(lines: List[str], healthy: bool) -> str:
 
 # ---------------------------------------------------------------------- phone tab bar
 _ICONS = {
+    "market": '<path d="M3 17l5-6 4 4 8-9M15 6h5v5" fill="none" stroke="currentColor" stroke-width="2" '
+              'stroke-linecap="round" stroke-linejoin="round"/>',
     "home": '<path d="M4 11l8-7 8 7v9h-5v-6h-6v6H4z" fill="none" stroke="currentColor" stroke-width="2" '
             'stroke-linejoin="round"/>',
     "trades": '<path d="M7 4v16M7 4l-3 3M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3" fill="none" stroke="currentColor" '
@@ -1089,7 +1091,7 @@ _ICONS.update({
 _ICONS["system"] = _ICONS["agents"]
 
 NAV = [("home", "Home", "/"), ("trades", "Trades", "/trades"), ("positions", "Positions", "/positions"),
-       ("safety", "Safety", "/safety"), ("money", "Money", "/money"), ("strategies", "Strategies", "/strategies"),
+       ("market", "Market", "/market"), ("safety", "Safety", "/safety"), ("money", "Money", "/money"), ("strategies", "Strategies", "/strategies"),
        ("reports", "Reports", "/reports"), ("system", "System", "/system"), ("settings", "Settings", "/me")]
 
 

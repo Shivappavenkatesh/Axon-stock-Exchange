@@ -147,6 +147,8 @@ def feed(ledger: Ledger, book: str, now: datetime, limit: int = 12) -> List[dict
                       "colour": ui.PROFIT if o["side"] == "BUY" else ui.CORE})
     skips: Dict[str, List[str]] = {}
     for e in ledger.events("cost_test", since=start):
+        if WAIVED in (e["detail"] or ""):
+            continue  # the paper book took it anyway: it shows as a BUY, not a skip
         skips.setdefault(e["ts"][:16], []).append(e["detail"].split(":")[0].replace("-EQ", ""))
     for ts, names in skips.items():
         items.append({"ts": ts, "title": f"Skipped {len(names)}: cost test",
@@ -679,7 +681,7 @@ def day_trades(ledger: Ledger, book: str, now: datetime, period: str = "Today", 
         args.append(part)
     if symbol:
         sql += " AND symbol=?"
-        args.append(symbol if symbol.endswith("-EQ") else symbol + "-EQ")
+        args.append(full_symbol(symbol))
     orders_ = [dict(o) for o in ledger._q(sql + " ORDER BY ts DESC, id DESC LIMIT ?", tuple(args + [limit]))]
     pids = sorted({o["position_id"] for o in orders_ if o["position_id"]})
     pos: Dict[int, dict] = {}
@@ -777,8 +779,8 @@ def trade_detail(ledger: Ledger, position_id: int, now: datetime) -> Optional[di
 def stock(ledger: Ledger, book: str, symbol: str, now: datetime, days: int = 31) -> dict:
     """One stock: its recorded prices with Axon's buys and sells on them, what is held and
     what earlier trades in it made."""
-    sym = symbol.upper().replace("-EQ", "")
-    full = sym + "-EQ"
+    full = full_symbol(symbol)
+    sym = full.removesuffix("-EQ")
     since = now - timedelta(days=days)
     marks = [m for m in ledger._q("SELECT ts, price FROM marks WHERE book=? AND symbol=? AND ts>=? ORDER BY ts",
                                   (book, full, since.isoformat()))]
@@ -873,7 +875,7 @@ def universe_rank(settings: Settings, symbol: str) -> Optional[int]:
                 if ln and not ln.startswith("#")][1:]
     except OSError:
         return None
-    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    full = full_symbol(symbol)
     return rows.index(full) + 1 if full in rows else None
 
 
@@ -928,6 +930,12 @@ CANDLE_RANGES = {  # range -> (interval label, minutes per candle or "D"/"W", tr
 }
 
 
+def full_symbol(symbol: str) -> str:
+    """'RELIANCE' -> 'RELIANCE-EQ'; REITs (-RR) and InvITs (-IV) keep their own ending."""
+    s = (symbol or "").upper()
+    return s if s.endswith(("-EQ", "-RR", "-IV")) else s + "-EQ"
+
+
 def _universe_file(settings: Settings) -> Path:
     """The intraday list: the configured file, else data/intraday_universe.csv (where the
     nightly build writes it), else the packaged copy."""
@@ -944,7 +952,7 @@ def _journal_bars(settings: Settings, symbol: str, day) -> List[dict]:
     """Today's live-feed 5-minute bars for one stock, read straight from the saved file
     (read-only: the trading loop's journal also prunes old files, the monitor never does)."""
     path = _universe_file(settings)
-    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    full = full_symbol(symbol)
     token = None
     try:
         for ln in path.read_text(encoding="utf-8").splitlines():
@@ -1003,7 +1011,7 @@ def candles(settings: Settings, symbol: str, rng: str, now: datetime) -> dict:
     from axon import intraday_history
 
     label, step, back = CANDLE_RANGES.get(rng, CANDLE_RANGES["1M"])
-    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    full = full_symbol(symbol)
     today = now.astimezone(IST).date()
     rows: List[dict] = []
     path = intraday_history.default_path()
@@ -1089,6 +1097,9 @@ def round_trips(ledger: Ledger, book: str, now: datetime, period: str = "Today",
     return out
 
 
+WAIVED = "cost test off, trade taken"  # engine.py logs this when paper takes a trade that fails the test
+
+
 def skipped_signals(ledger: Ledger, now: datetime, period: str = "Today", day=None, limit: int = 200) -> List[dict]:
     """Signals Axon did not trade because the round trip would cost too much (the cost test).
     The lab book still takes them, so Strategies can show what they would have made."""
@@ -1102,6 +1113,8 @@ def skipped_signals(ledger: Ledger, now: datetime, period: str = "Today", day=No
             continue
         if d < since or len(out) >= limit:
             break
+        if WAIVED in (e["detail"] or ""):
+            continue  # paper intraday's cost test is off: the trade was taken, not skipped
         sym, _, why = (e["detail"] or "").partition(":")
         out.append({"ts": e["ts"], "when": e["ts"][11:16] if d == day.isoformat() else f"{d[8:10]}/{d[5:7]} {e['ts'][11:16]}",
                     "symbol": sym.replace("-EQ", "").strip(), "why": "Costs too high: " + why.strip()[:110]})
@@ -1265,3 +1278,23 @@ def core_mix(settings: Settings, held: List[dict]) -> dict:
     target = {"equity": c.equity_pct, "gold": c.gold_pct, "debt": c.debt_pct}
     return {"total": total, "rows": [(k, values[k] / total * 100 if total else 0.0, target[k]) for k in values],
             "drift": c.drift_points}
+
+
+def market_prices(settings: Settings, now: datetime, sort: str = "All") -> dict:
+    """The Market page: the live feed's latest snapshot (axon/live_prices.py).
+    sort: All (A-Z) · Gainers · Losers (by change from yesterday's close)."""
+    from axon.live_prices import read_snapshot, snapshot_path
+
+    snap = read_snapshot(snapshot_path(settings.feed_bars_dir))
+    rows = []
+    for sym, name, price, close, at in snap["rows"]:
+        chg = round((price / close - 1) * 100, 2) if close else None
+        rows.append({"symbol": _clean(sym), "name": name, "price": price, "change_pct": chg, "at": at})
+    up = sum(1 for r in rows if (r["change_pct"] or 0) > 0)
+    down = sum(1 for r in rows if (r["change_pct"] or 0) < 0)
+    if sort in ("Gainers", "Losers"):
+        rows = [r for r in rows if r["change_pct"] is not None]
+        rows.sort(key=lambda r: r["change_pct"], reverse=sort == "Gainers")
+    as_of = snap["as_of"]
+    age = (now - as_of).total_seconds() if as_of else None
+    return {"as_of": as_of, "age_s": age, "rows": rows, "total": len(snap["rows"]), "up": up, "down": down}

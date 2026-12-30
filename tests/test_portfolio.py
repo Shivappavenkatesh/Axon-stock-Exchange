@@ -169,7 +169,7 @@ def test_monitor_page_renders_read_only(system, monkeypatch):
                            ("stock_screen", "trades in AAA"), ("more_screen", "Your system"),
                            ("home_screen", "Good "), ("learning_screen", "Strategies and LIVE"),
                            ("money_screen", "Tax · FY"), ("strategies_screen", "LIVE readiness"),
-                           ("system_screen", "Connections and data")]:
+                           ("system_screen", "Connections and data"), ("market_screen", "Market")]:
         app = AppTest.from_function(_render_screen, args=(screen,), default_timeout=60)
         app.run()
         assert not app.exception, (screen, app.exception)

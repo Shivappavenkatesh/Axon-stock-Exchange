@@ -5,10 +5,11 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\start_axon.ps1
 #
 # What it does:
-#   1. Preflight, retried every 2 minutes for up to 30 minutes (a brief Angel One outage
-#      must not cost the day). If it still fails, a Telegram alert says why.
-#   2. Starts the dashboard if a dashboard login is set, and the read-only Streamlit
-#      monitor (http://127.0.0.1:8501), unless they are already running.
+#   1. Starts the read-only Streamlit monitor (http://127.0.0.1:8501) unless it is running;
+#      it needs no broker or internet, so it comes up even when the preflight fails.
+#      Then the preflight, retried every 2 minutes for up to 30 minutes (a brief Angel One
+#      outage must not cost the day). If it still fails, a Telegram alert says why.
+#   2. Starts the dashboard if a dashboard login is set, unless it is already running.
 #   3. Runs the trading scheduler for the day. It exits by itself after 15:50, or at once
 #      on weekends and NSE holidays, so the PC can sleep at night.
 #   4. Restarts the scheduler after a crash (with a Telegram alert), but never after the
@@ -63,6 +64,16 @@ function Invoke-Preflight([string[]]$extra = @(), [int]$limitSec = 240) {
 
 Write-Log "start_axon: starting (PID $PID)"
 
+# the read-only Streamlit monitor (http://127.0.0.1:8501), if not already running. It reads the
+# ledger only (no Angel One, no internet), so it starts before the preflight: on 25 Dec 2026 a
+# preflight that failed for want of internet left you with no monitor at all.
+$monUp = Get-NetTCPConnection -LocalPort 8501 -State Listen -ErrorAction SilentlyContinue
+if (-not $NoWeb -and -not $monUp) {
+    $monLog = Join-Path $repo "logs\axon-monitor.out.log"
+    Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/c", "python -m axon monitor >> `"$monLog`" 2>&1" -WorkingDirectory $repo
+    Write-Log "monitor started: http://127.0.0.1:8501"
+}
+
 # 1. preflight with retries
 $ok = $false
 $fails = ""
@@ -90,13 +101,6 @@ if (-not $NoWeb -and $hasLogin -and -not $webUp) {
     Write-Log "dashboard started: http://127.0.0.1:8080"
 }
 
-# the read-only Streamlit monitor (http://127.0.0.1:8501), if not already running
-$monUp = Get-NetTCPConnection -LocalPort 8501 -State Listen -ErrorAction SilentlyContinue
-if (-not $NoWeb -and -not $monUp) {
-    $monLog = Join-Path $repo "logs\axon-monitor.out.log"
-    Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/c", "python -m axon monitor >> `"$monLog`" 2>&1" -WorkingDirectory $repo
-    Write-Log "monitor started: http://127.0.0.1:8501"
-}
 
 # 3-4. the trading day, restarted after a crash
 $crashes = 0
@@ -125,6 +129,17 @@ if ($code -eq 0) {
         Write-Log "learner starting (log: logs\axon-learner.log)"
         cmd /c "python -m axon learner daily >> `"$(Join-Path $repo 'logs\axon-learner.log')`" 2>&1"
         Write-Log "learner finished (exit $LASTEXITCODE)"
+        # 6. the daily store (src\axon\daily_store.py): every swing stock's daily candles for
+        #    tomorrow's 08:45 refresh and 15:15 decision (about 2,400 stocks, about an hour)
+        Write-Log "daily store starting (log: logs\axon-daily-store.log)"
+        cmd /c "python -m axon daily-store >> `"$(Join-Path $repo 'logs\axon-daily-store.log')`" 2>&1"
+        Write-Log "daily store finished (exit $LASTEXITCODE)"
+        # 7. the swing challenger (research\swing_challenger.py): the 72 list, the Nifty 500 and all
+        #    stocks replayed forward from 30 Dec 2026 on the daily store; research only, trades nothing
+        Write-Log "swing challenger starting (log: logs\axon-challenger.log)"
+        $env:PYTHONPATH = "$(Join-Path $repo 'src');$repo"
+        cmd /c "python -m research.swing_challenger >> `"$(Join-Path $repo 'logs\axon-challenger.log')`" 2>&1"
+        Write-Log "swing challenger finished (exit $LASTEXITCODE)"
     }
 }
 Write-Log "start_axon: done"

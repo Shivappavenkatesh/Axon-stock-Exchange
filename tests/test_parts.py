@@ -555,6 +555,30 @@ def test_a_restart_does_not_refresh_liquidity_again(swing):
     assert calls == [], "today's figures are stored, so a restarted Axon goes straight to trading"
 
 
+def test_a_late_start_uses_recent_stored_liquidity_instead_of_waiting(swing):
+    from datetime import timedelta as _td
+
+    from axon.models import Mode
+    calls = []
+    swing.data.daily_candles = lambda inst, now, days: calls.append(inst.symbol) or []
+    with swing.ledger.tx() as conn:  # PC off over the weekend: the last figures are 3 days old
+        conn.execute("UPDATE adtv SET day=?", ((MONDAY.date() - _td(days=3)).isoformat(),))
+    assert swing.engine.refresh_liquidity(Mode.PAPER, at(10, 30)) == 0
+    assert calls == [], "a late start goes straight to the feed and the cycles"
+
+
+def test_a_late_start_still_refreshes_figures_that_are_too_old(swing):
+    from datetime import timedelta as _td
+
+    from axon.models import Mode
+    calls = []
+    swing.data.daily_candles = lambda inst, now, days: calls.append(inst.symbol) or []
+    with swing.ledger.tx() as conn:  # off for two weeks: the stored averages are out of date
+        conn.execute("UPDATE adtv SET day=?", ((MONDAY.date() - _td(days=14)).isoformat(),))
+    swing.engine.refresh_liquidity(Mode.PAPER, at(10, 30))
+    assert calls, "figures older than a week are fetched again"
+
+
 def test_core_holdings_are_repriced_every_cycle_not_only_at_10(core):
     core.engine.run_cycle(at(10, 0))
     nifty = holdings(core)["NIFTYETF-EQ"]

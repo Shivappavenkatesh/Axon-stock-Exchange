@@ -18,7 +18,7 @@ Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision o
 | # | Item | Why | Status |
 |---|---|---|---|
 | 6 | A slow cycle must not stop paper for the day | 24 Dec: one cycle over 600 s, Supervisor halted swing and intraday until /clear | done |
-| 7 | Size the intraday scan to Angel One's rate limit | 36 scan-budget stops, 130 refusal pauses, ~1,550 history requests on 24 Dec | waiting: measure 28 Dec with the feed fixed (item 4 likely caused most of the load) |
+| 7 | Size the intraday scan to Angel One's rate limit | 36 scan-budget stops, 130 refusal pauses, ~1,550 history requests on 24 Dec | built 29 Dec, to measure 30 Dec: two causes found. (a) a failed bulk price request fell back to one request per stock (~2 s each; 18-24 Dec, even with no history requests), (b) after a late start each stock's morning bars were fetched inside the scan. Fixes: prices from the live feed; a failed 50-stock chunk costs only its stocks; morning bars fetched by a background thread; each scan records 'checked X of Y' and the intraday LIVE gate needs 90% complete scans over 5 days |
 | 8 | Upcoming results dates in the event list | `events.csv` has no results rows; NSE results page empty since Mar 2025; Q3 season starts mid-Jan | done |
 
 ## Then: make paper evidence count for LIVE
@@ -50,7 +50,7 @@ Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision o
 
 | # | Item | Why | Status |
 |---|---|---|---|
-| 19 | Start script: start the monitor even when preflight fails; retry preflight after 15:50 too | 25 Dec: no internet at 18:20, script quit after one try and never started the monitor | todo |
-| 20 | A late start must not hold up trading behind the morning liquidity job | 29 Dec: PC off on 28 Dec; the job ran 20+ min (Angel One refusals) and blocked the feed and cycles | todo |
-| 21 | Angel One price-history refusals slow every cycle | 29 Dec: refusal pauses on every scan; measure with item 7 | todo |
+| 19 | Start script: start the monitor even when preflight fails; retry preflight after 15:50 too | 25 Dec: no internet at 18:20, script quit after one try and never started the monitor | done: monitor starts first; the after-15:50 single try stays (no trading left to start) |
+| 20 | A late start must not hold up trading behind the morning liquidity job | 29 Dec: PC off on 28 Dec; the job ran 20+ min (Angel One refusals) and blocked the feed and cycles | done: after 09:00 the stored figures are used if under a week old |
+| 21 | Angel One price-history refusals slow every cycle | 29 Dec: refusal pauses on every scan; measure with item 7 | built with item 7: history is now asked only by the background morning-bar thread, never in a scan |
 | 22 | Risk's all-clear counted the Supervisor as stuck after 15 min; monitor said "not running" during long cycles | 29 Dec: paper could not resume, /clear would fail; banner wrong | done |

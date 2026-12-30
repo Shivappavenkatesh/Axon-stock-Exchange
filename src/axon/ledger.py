@@ -683,6 +683,11 @@ class Ledger:
         sql = "SELECT * FROM data_checks WHERE substr(ts,1,10)=?" + (" AND ok=0" if failed_only else "")
         return [dict(r) for r in self._q(sql + " ORDER BY id", (day.isoformat(),))]
 
+    def recent_checks(self, check: str, book: str, limit: int = 5000) -> List[dict]:
+        """The latest rows of one kind of data check for a book, newest first."""
+        return [dict(r) for r in self._q("SELECT * FROM data_checks WHERE check_name=? AND book=? ORDER BY id DESC "
+                                         "LIMIT ?", (check, book, int(limit)))]
+
     def record_alert(self, ts: datetime, message: str, dedupe_key: Optional[str] = None) -> int:
         """The new alert's id, or 0 if an alert with the same key was already sent (deduplicated)."""
         with self.tx() as conn:

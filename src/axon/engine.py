@@ -23,7 +23,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, time as dtime, timedelta
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from axon.alerts import Alerter
@@ -46,7 +46,13 @@ from axon.universe import adtv_from_daily, eligible, tier_for
 
 log = logging.getLogger(__name__)
 
+NIFTY_STORE_SYMBOL = "NIFTY 50"  # the Nifty's name in the nightly daily store (axon/history.py NIFTY)
 REFRESH_GIVE_UP_AFTER = 5  # consecutive history refusals before the pre-open refresh stops
+# A start after 09:00 (PC off overnight, a crash) must not hold up the feed and the first cycles:
+# on 29 Dec 2026 the catch-up refresh ran 20+ minutes on Angel One refusals. A 20-day average
+# barely moves in a few days, so a late start uses the stored figures when they are this fresh.
+LATE_START_AFTER = dtime(9, 0)
+LIQUIDITY_STALE_DAYS = 7
 # Angel One refuses candle requests well under its documented limits ("Access denied because of
 # exceeding access rate"). Off-hours (25 Nov 2026) about 1 in 4 at random; in market hours
 # (26 Nov 2026) in runs, sometimes after only 2 requests. So a refused candidate is tried once
@@ -58,6 +64,8 @@ SCAN_PAUSE_SECONDS = 15.0  # length of that pause
 SCAN_GIVE_UP_AFTER = 9     # refusals in a row (after two pauses) before a cycle stops scanning
 SCAN_TRIES = 2             # attempts per candidate per cycle
 SCAN_BUDGET_SECONDS = 150  # time a cycle may spend fetching candidate candles
+SCAN_COVERAGE_CHECK = "scan_coverage"  # the data-check row each intraday scan leaves (29 Dec 2026)
+SCAN_FULL_SHARE = 0.95     # a scan that reaches this share of its candidates counts as complete
 # A buy squeezed by the sleeve's remaining room to under this share of its planned size is skipped:
 # a token position (26 Nov 2026: 1 HEROMOTOCO share) adds costs and a slot, not exposure.
 MIN_SHARE_OF_PLAN = 0.5
@@ -121,7 +129,8 @@ class Engine:
                  broker_for_mode: Callable[[Mode], object], alerter: Alerter, universe: Sequence[Instrument],
                  surveillance: Optional[Set[str]] = None, filter_override: Optional[Callable] = None,
                  core_assets: Optional[CoreAssets] = None, lab=None, events=None,
-                 intraday_universe: Optional[Sequence[Instrument]] = None):
+                 intraday_universe: Optional[Sequence[Instrument]] = None,
+                 swing_universe: Optional[Sequence[Instrument]] = None, daily_store=None):
         self.s = settings
         self.lab = lab  # the no-limits lab book beside PAPER and LIVE (axon/lab.py), or None
         self.ledger = ledger
@@ -133,6 +142,11 @@ class Engine:
         self.universe = list(universe)
         # intraday's own wider list (settings.intraday_universe_file); swing and core keep `universe`
         self.intraday_universe = list(intraday_universe) if intraday_universe else self.universe
+        # swing's own list (settings.swing_universe_file: the market list, owner 29 Dec 2026)
+        self.swing_universe = list(swing_universe) if swing_universe else self.universe
+        # the nightly daily candles of every swing stock (axon/daily_store.py), or None
+        self.daily_store = daily_store
+        self._store_day: Optional[Tuple[date, bool]] = None
         self.surveillance = surveillance or set()
         self.events = events  # known-event calendar (axon/events.py), or None
         self.risk = RiskEngine(settings, ledger, self.surveillance, events, calendar)
@@ -140,9 +154,11 @@ class Engine:
         self._filter_override = filter_override
         self.core_assets = core_assets if core_assets is not None else load_core_assets(settings.core_assets_file)
         self._sectors = {i.symbol: i.sector for i in self.intraday_universe}
+        self._sectors.update({i.symbol: i.sector for i in self.swing_universe if i.sector})
         self._sectors.update({i.symbol: i.sector for i in self.universe})
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
+        self._last_coverage = (0, 0)  # the last intraday scan: (stocks reached, stocks it had)
         self._last_scan: Dict[str, Dict] = {"status": {}, "prices": {}}  # the last candidate load (decisions.py)
         self._monotonic = time.monotonic  # replaceable in tests
         self._sleep = time.sleep
@@ -889,7 +905,9 @@ class Engine:
 
     # ------------------------------------------------------------------ helpers
     def universe_for(self, part: Part) -> List[Instrument]:
-        return self.intraday_universe if part is Part.INTRADAY else self.universe
+        if part is Part.INTRADAY:
+            return self.intraday_universe
+        return self.swing_universe if part is Part.SWING else self.universe
 
     def candidates(self, part: Part) -> List[Instrument]:
         # paper intraday may also trade tier B (settings.intraday_min_tier); LIVE always needs tier A
@@ -921,6 +939,8 @@ class Engine:
             source.patient = required  # held positions retry; candidates are skipped when refused
         scan = intraday and not required  # the 5-minute history scan is what Angel One refuses
         batch = None if required else self._batch_quotes(source, instruments, now, book)
+        total = len(instruments)  # the scan's coverage: how many of these it reached a verdict on
+        loading = 0
         # what happened to each candidate, for the peer review's decision capture (passive)
         status: Dict[str, str] = {}
         if not required:
@@ -1006,6 +1026,12 @@ class Engine:
             except DataUnavailable as exc:
                 if required:
                     raise
+                if getattr(exc, "pending", False):
+                    # morning bars still loading in the background (a late start): not a refusal,
+                    # so no pause and no retry; the stock is checked on a later cycle
+                    loading += 1
+                    status[inst.symbol] = "missing_or_stale_data|morning bars still loading"
+                    continue
                 failed_in_a_row += 1
                 if scan and failed_in_a_row % SCAN_PAUSE_AFTER == 0 and failed_in_a_row < SCAN_GIVE_UP_AFTER:
                     log.info("candidate scan: %d refusals in a row (%s); pausing %.0f s",
@@ -1034,9 +1060,31 @@ class Engine:
                 candles[inst.symbol] = closed
         if scan and scanned:
             self._scan_offset += scanned
+        if scan and total:
+            self._record_coverage(now, book, total, status, loading, source)
         if hasattr(source, "patient"):
             source.patient = True
         return quotes, candles
+
+    def _record_coverage(self, now: datetime, book: str, total: int, status: Dict[str, str], loading: int,
+                         source: MarketData) -> None:
+        """One line per intraday scan: how many candidates it reached a verdict on. A stock not
+        reached (time budget, refusals, no price, morning bars still loading) is a missed chance,
+        not a wrong trade; the LIVE gate needs scans that reach (nearly) every stock."""
+        missed = {"budget": 0, "refused": 0, "no price": 0}
+        for text in status.values():
+            if text.startswith("scan_budget"):
+                missed["budget"] += 1
+            elif text.startswith("broker_rate_limit"):
+                missed["refused"] += 1
+            elif text.startswith("missing_or_stale_data|no quote"):
+                missed["no price"] += 1
+        not_reached = sum(missed.values()) + loading
+        parts = [f"{v} {k}" for k, v in missed.items() if v] + ([f"{loading} morning bars loading"] if loading else [])
+        detail = f"checked {total - not_reached} of {total}" + (f" (not reached: {', '.join(parts)})" if parts else "")
+        self.ledger.record_data_check(now, book, "*", SCAN_COVERAGE_CHECK, not_reached <= total * (1 - SCAN_FULL_SHARE),
+                                      detail)
+        self._last_coverage = (total - not_reached, total)
 
     @staticmethod
     def _request_stats(source: MarketData) -> str:
@@ -1086,12 +1134,65 @@ class Engine:
         if key not in self._daily_cache:
             if len(self._daily_cache) > 5000:
                 self._daily_cache.clear()
+            stored = self._stored_daily(source, inst, today, days)
+            if stored is not None:
+                self._daily_cache[key] = stored
+                return stored
+            if self._store_only(source, inst):
+                return []  # a wide-list stock the nightly store lacks: never a broker request
             try:
                 raw = source.daily_candles(inst, now, days + 5)
             except DataUnavailable:
                 return []
             self._daily_cache[key] = [c for c in raw if c.start.astimezone(IST).date() < today][-days:]
         return self._daily_cache[key]
+
+    def _previous_trading_day(self, today: date) -> date:
+        d = today - timedelta(days=1)
+        for _ in range(15):
+            if self.calendar.is_trading_day(d):
+                return d
+            d -= timedelta(days=1)
+        return d
+
+    def _store_fresh(self, today: date) -> bool:
+        """The nightly store has the Nifty's previous trading day (it ran last night)."""
+        if self.daily_store is None:
+            return False
+        if self._store_day is None or self._store_day[0] != today:
+            try:
+                last = self.daily_store.last_day(NIFTY_STORE_SYMBOL)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("daily store unreadable: %s", exc)
+                last = None
+            fresh = last is not None and last >= self._previous_trading_day(today)
+            if not fresh:
+                log.warning("daily store not fresh (Nifty to %s); swing scans only its base list today", last)
+            self._store_day = (today, fresh)
+        return self._store_day[1]
+
+    def _stored_daily(self, source: MarketData, inst: Instrument, today: date, days: int) -> Optional[List[Candle]]:
+        """The stock's daily candles before today from the nightly store, or None (not there, stale)."""
+        if not getattr(source, "is_real", True) or not self._store_fresh(today):
+            return None
+        bars = [c for c in self.daily_store.candles(inst.symbol, start=today - timedelta(days=int(days * 1.6) + 10))
+                if c.start.astimezone(IST).date() < today]
+        if not bars or bars[-1].start.astimezone(IST).date() < self._previous_trading_day(today):
+            return None
+        return bars[-days:]
+
+    def _store_only(self, source: MarketData, inst: Instrument) -> bool:
+        """A swing-list stock outside the base list, core assets and the Nifty: its daily history
+        comes only from the nightly store (2,000+ requests would not fit before the open)."""
+        if not getattr(source, "is_real", True) or self.swing_universe is self.universe:
+            return False
+        if inst.symbol in self._base_daily_symbols():
+            return False
+        return inst.symbol not in self.ledger.all_open_symbols()
+
+    def _base_daily_symbols(self) -> Set[str]:
+        return ({i.symbol for i in self.universe} | {i.symbol for i in self.core_assets.by_role().values()}
+                | {"NIFTY 50", NIFTY_STORE_SYMBOL})
 
     def _load_daily(self, source: MarketData, instruments: Sequence[Instrument], now: datetime, book: str,
                     days: int) -> Dict[str, List[Candle]]:
@@ -1106,6 +1207,8 @@ class Engine:
                     log.warning("daily history load stopped after %d refusals in a row", failed_in_a_row)
                     break
                 daily = self._daily(source, inst, now, days)
+                if not daily and self._store_only(source, inst):
+                    continue  # not in the nightly store: no request was made, nothing refused
                 failed_in_a_row = 0 if daily else failed_in_a_row + 1
                 problem = self.guard.check_daily(daily, now, days) if real else (None if daily else "no daily candles")
                 if problem:
@@ -1332,20 +1435,35 @@ class Engine:
         the 15:15 decision reads it from the day's cache."""
         source = self.data_for_mode(mode)
         swing_on = self.ledger.get_mode(Part.SWING) is mode and Part.SWING in self.strategies
-        done_today = sum(1 for i in self.universe if self.ledger.latest_adtv_day(i.symbol) == now.date())
+        latest = {i.symbol: self.ledger.latest_adtv_day(i.symbol) for i in self.universe}
+        done_today = sum(1 for d in latest.values() if d == now.date())
         if self.universe and done_today >= 0.8 * len(self.universe):
             # a restart: today's liquidity is already stored; swing loads its history at 15:15
             log.info("liquidity already refreshed today for %d stocks; skipping", done_today)
             return done_today
+        if now.astimezone(IST).time() >= LATE_START_AFTER and self.universe:
+            oldest_ok = now.date() - timedelta(days=LIQUIDITY_STALE_DAYS)
+            fresh = sum(1 for d in latest.values() if d is not None and d >= oldest_ok)
+            if fresh >= 0.8 * len(self.universe):
+                # swing loads its daily history at 15:15 instead; tomorrow's 08:45 refresh runs as usual
+                log.info("late start: using the stored liquidity figures (%d stocks within %d days)",
+                         fresh, LIQUIDITY_STALE_DAYS)
+                return 0
         days = self.s.swing.daily_history_days if swing_on else 25
         done = 0
         seen = set()
         failed_in_a_row = 0
-        for inst in self.universe + list(self.core_assets.by_role().values()):
+        extras = []
+        if self.swing_universe is not self.universe and (self._store_fresh(now.astimezone(IST).date())
+                                                         or not getattr(source, "is_real", True)):
+            extras = self.swing_universe  # from the nightly store: no requests
+        for inst in self.universe + list(self.core_assets.by_role().values()) + list(extras):
             if inst.symbol in seen or (getattr(source, "is_real", True) and not inst.token):
                 continue
             seen.add(inst.symbol)
             daily = self._daily(source, inst, now, days)
+            if not daily and self._store_only(source, inst):
+                continue  # not in the nightly store; its traded value comes from the stock list build
             if not daily:
                 self.ledger.record_data_check(now, mode.book, inst.symbol, "adtv", False, "daily candles unavailable")
                 failed_in_a_row += 1

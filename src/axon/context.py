@@ -40,6 +40,7 @@ class Axon:
     _angel: Optional[object] = None
     stream_enabled: bool = False      # the live feed (settings.live_stream, and real Angel One data)
     _stream: Optional[object] = None
+    _prices: Optional[object] = None  # the Market page snapshot writer (axon/live_prices.py)
     _market: Optional[object] = None
     orb_planner: Optional[object] = None  # the opening-range setups, when intraday runs that strategy
     agents: Optional[object] = None       # the eight agents and their message board (axon/agents.py)
@@ -73,16 +74,32 @@ class Axon:
             from axon.feed_journal import BarJournal
             from axon.stream import FeedGroup, angel_feed
 
-            tokens = sorted({i.token for i in self.engine.universe + self.engine.intraday_universe
-                             if i.exchange == "NSE" and i.token})
+            from axon.live_prices import PriceSnapshot, snapshot_path
+
+            listed = [i for i in self.engine.universe + self.engine.intraday_universe if i.exchange == "NSE" and i.token]
+            names = {i.token: (i.symbol, "") for i in listed}
             watch = self.make_price_watch()
+            extra = [str(self.settings.nifty_token)] if watch is not None else []
+            tokens = market_feed_tokens(sorted(names), self.market_list(), names, len(extra))
             self._stream = FeedGroup.of(angel_feed(self.angel()), tokens,
-                                        journal=BarJournal(self.settings.feed_bars_dir),
-                                        extra=[str(self.settings.nifty_token)] if watch is not None else [])
+                                        journal=BarJournal(self.settings.feed_bars_dir), extra=extra)
             if watch is not None:
                 self._stream.builder.listeners.append(watch.on_tick)
+            self._prices = PriceSnapshot(snapshot_path(self.settings.feed_bars_dir), self._stream.builder, names)
         self._stream.start()
+        self._prices.start()
+        md = self.market_data()
+        if hasattr(md, "start_backfill"):
+            md.start_backfill()  # a late start's morning bars, fetched in the background
         return True
+
+    def market_list(self):
+        """The market list's (symbol, token, name) in rank order; [] when it is off or not built yet."""
+        if self.settings.market_list_top <= 0:
+            return []
+        from axon.universe_builder import load_market_list, market_list_path
+
+        return load_market_list(market_list_path(self.settings))[:self.settings.market_list_top]
 
     def make_price_watch(self):
         """The price watch (axon/price_watch.py) on the live feed: a crossed stop or target asks
@@ -103,8 +120,13 @@ class Axon:
         return watch
 
     def stop_stream(self) -> None:
+        md = self._market
+        if md is not None and hasattr(md, "stop_backfill"):
+            md.stop_backfill()
         if self._stream is not None:
             self._stream.stop()
+        if self._prices is not None:
+            self._prices.stop()
 
     def logout(self) -> None:
         if self._angel is not None:
@@ -142,6 +164,24 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
             log.warning("intraday universe %s not built yet; intraday uses %s until "
                         "`python -m axon build-universe` runs", settings.intraday_universe_file,
                         settings.universe_file.name)
+    swing_universe = None
+    if settings.swing_universe_file is not None:
+        if settings.swing_universe_file.exists():
+            wide = load_universe(settings.swing_universe_file)
+            have = {i.symbol for i in wide}
+            swing_universe = wide + [i for i in universe if i.symbol not in have]  # the 72 always in
+        else:
+            log.warning("swing list %s not built yet; swing uses %s until `python -m axon build-universe` runs",
+                        settings.swing_universe_file, settings.universe_file.name)
+    daily_store = None
+    if swing_universe is not None and settings.daily_store_path is not None and real_data is None:
+        if Path(settings.daily_store_path).exists():
+            from axon.history import HistoryStore
+
+            daily_store = HistoryStore(settings.daily_store_path)
+        else:
+            log.warning("daily store %s not built yet (`python -m axon daily-store`, nightly after 16:00); "
+                        "swing scans only %s until then", settings.daily_store_path, settings.universe_file.name)
     orb_planner = None
     if settings.intraday_strategy == "orb":
         from axon.intraday_history import IntradayStore, default_path
@@ -165,6 +205,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
                     Part.CORE: "core"},  # the core is planned by Engine._run_core (strategies/core.py)
         data_for_mode=data_for_mode, broker_for_mode=broker_for_mode, alerter=alerter,
         universe=universe, intraday_universe=intraday_universe,
+        swing_universe=swing_universe, daily_store=daily_store,
         surveillance=load_symbol_set(settings.surveillance_file),
         core_assets=load_core_assets(settings.core_assets_file),
         events=EventCalendar.from_files(settings.events_file, Path(settings.db_path).parent / RESULTS_CALENDAR),
@@ -241,3 +282,23 @@ def install_agents(axon: Axon):
     axon.engine.gate = OrderGate(hub)
     axon.agents = hub
     return hub
+
+
+def market_feed_tokens(trading: list, market: list, names: dict, extra: int) -> list:
+    """The feed's stocks: every trading-list token first, then the market list in rank order
+    until Angel One's 3 x 1,000 is full (less the `extra` index tokens). Fills `names`
+    (token -> (symbol, name)) for the Market page."""
+    from axon.stream import FEED_CONNECTIONS_MAX, FEED_SESSION_MAX
+
+    room = FEED_CONNECTIONS_MAX * FEED_SESSION_MAX - extra
+    tokens = list(dict.fromkeys(str(t) for t in trading))[:room]
+    have = set(tokens)
+    for sym, token, name in market:
+        token = str(token)
+        if token in have:
+            names[token] = (sym, name)  # a trading-list stock: add its name
+        elif len(tokens) < room:
+            tokens.append(token)
+            have.add(token)
+            names[token] = (sym, name)
+    return sorted(tokens)

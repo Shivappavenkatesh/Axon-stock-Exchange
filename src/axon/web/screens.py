@@ -427,6 +427,6 @@ def agents_screen() -> None:
 
 
 # ---------------------------------------------------------------------- the Figma screens (pages.py)
-from axon.web.pages import (alerts_screen, home_screen, learning_screen, me_screen, mission_control,  # noqa: E402,F401,F811
+from axon.web.pages import (alerts_screen, home_screen, market_screen, learning_screen, me_screen, mission_control,  # noqa: E402,F401,F811
                             money_screen, more_screen, positions_screen, reports_screen, safety_screen,
                             stock_screen, strategies_screen, system_screen, trades_screen)

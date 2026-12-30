@@ -16,6 +16,32 @@ class ModeChangeRefused(Exception):
     pass
 
 
+# Intraday goes LIVE only on scans that reach its whole list (29 Dec 2026: a scan stopped by its
+# time budget left 576 of 1,000 stocks unchecked). Judged on the paper book's last few trading days.
+SCAN_GATE_DAYS = 5          # trading days of paper scans looked at
+SCAN_GATE_COMPLETE = 0.90   # share of those scans that must be complete (each reaching 95% of its stocks)
+
+
+def scan_coverage(ledger: Ledger, book: str = Mode.PAPER.book, days: int = SCAN_GATE_DAYS) -> dict:
+    """How complete the intraday scans were on the last `days` trading days that had scans."""
+    from axon.engine import SCAN_COVERAGE_CHECK
+
+    rows, seen = [], []
+    for r in ledger.recent_checks(SCAN_COVERAGE_CHECK, book):
+        day = str(r["ts"])[:10]
+        if day not in seen:
+            if len(seen) == days:
+                break
+            seen.append(day)
+        rows.append(r)
+    complete = sum(1 for r in rows if r["ok"])
+    share = complete / len(rows) if rows else 0.0
+    ok = len(seen) >= days and share >= SCAN_GATE_COMPLETE
+    return {"days": len(seen), "scans": len(rows), "complete": complete, "share": share, "passed": ok,
+            "reason": (f"{complete} of {len(rows)} scans complete on the last {len(seen)} trading days"
+                       + ("" if ok else f" (needs {SCAN_GATE_DAYS} days and {SCAN_GATE_COMPLETE:.0%})"))}
+
+
 def live_confirmation_text(part: Part) -> str:
     return f"LIVE {part.value}"
 
@@ -44,6 +70,9 @@ def change_mode(*, ledger: Ledger, alerter: Alerter, settings: Settings, part: P
             result = pass_test(ledger, part, Mode.PAPER.book, live_gate=True)
             if not result.passed:
                 raise ModeChangeRefused(f"{part.value} has not passed its paper test: {result.reason}")
+            cover = scan_coverage(ledger)
+            if not cover["passed"]:
+                raise ModeChangeRefused(f"intraday scans do not yet reach the whole list: {cover['reason']}")
         else:
             # core and swing: live after a paper run of 2-3 months (spec rollout); swing also
             # needs its full paper pass test (60 trades, 15 Dec 2026: a stronger pass)

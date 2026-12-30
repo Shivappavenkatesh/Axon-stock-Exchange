@@ -18,6 +18,7 @@
   python -m axon outside-data [--day D]  NSE FII/DII figures and the day's filings for our stocks
   python -m axon expectations            each paper strategy's recent backtest (Research, weekly)
   python -m axon build-universe [--top N] intraday's stock list: top N of NSE + BSE by traded value
+  python -m axon daily-store             every swing stock's daily candles, nightly after 16:00
   python -m axon orb-backtest [--start D] [--end D] [--stop-atr 0.1,0.25,0.5]  opening-range breakout research
   python -m axon backtest [--start D] [--end D] [--parts core,swing] [--set swing.stop_atr=2.5]
   python -m axon web                     dashboard on 127.0.0.1:8080 (login required)
@@ -115,6 +116,7 @@ def main(argv=None) -> int:
     sp = sub.add_parser("build-universe", help="intraday's stock list: top N of NSE + BSE by traded value")
     sp.add_argument("--top", type=int, default=0, help="default AXON_INTRADAY_UNIVERSE_TOP (1000)")
     sp.add_argument("--days", type=int, default=20)
+    sub.add_parser("daily-store", help="every swing stock's daily candles (nightly, after 16:00)")
     sp = sub.add_parser("orb-backtest", help="opening-range breakout on stocks in play, on 5-minute history")
     sp.add_argument("--start", default="")
     sp.add_argument("--end", default="")
@@ -314,9 +316,12 @@ def main(argv=None) -> int:
             print("Set AXON_INTRADAY_UNIVERSE_FILE (e.g. data/intraday_universe.csv) in .env first.")
             return 1
         summary = build_universe(axon.settings, axon.ledger, now.date(),
-                                 top=args.top or axon.settings.intraday_universe_top, days=args.days)
+                                 top=args.top or axon.settings.intraday_universe_top, days=args.days,
+                                 market_top=axon.settings.market_list_top)
         print(f"intraday universe written to {axon.settings.intraday_universe_file}: {summary}")
         return 0
+    if args.cmd == "daily-store":
+        return _daily_store(axon, now)
     if args.cmd == "backtest":
         return _backtest(axon, args)
     if args.cmd == "preflight":
@@ -423,6 +428,31 @@ def _single_instance():
         s.close()
         return None
     return s
+
+
+def _daily_store(axon, now) -> int:
+    from axon.daily_store import extra_lists, instruments_for, refresh
+    from axon.intraday_history import quiet_hours
+
+    path = axon.settings.daily_store_path
+    if path is None:
+        print("The daily store is off (AXON_DAILY_STORE=off).")
+        return 0
+    if quiet_hours(now):
+        print("Not during trading hours: run it after 16:00.")
+        return 1
+    e = axon.engine
+    instruments = instruments_for([e.universe, list(e.core_assets.by_role().values()), e.swing_universe,
+                                   *extra_lists()])
+    log = logging.getLogger("axon.daily_store")
+    log.info("daily store: fetching %d instruments into %s", len(instruments), path)
+    with _awake():
+        result = refresh(path, axon.angel(), instruments, now.date(),
+                         progress=lambda i, n, sym, msg: log.info("%d/%d %s: %s", i, n, sym, msg)
+                         if i % 100 == 0 or msg.startswith("failed") else None)
+    axon.logout()
+    print(f"daily store: {result}")
+    return 0 if result["replaced"] else 1
 
 
 def _history(axon, args) -> int:
