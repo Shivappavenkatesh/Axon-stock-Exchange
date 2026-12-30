@@ -178,3 +178,13 @@ def test_the_monitor_keeps_reit_and_invit_endings():
 
     assert full_symbol("reliance") == "RELIANCE-EQ"
     assert full_symbol("EMBASSY-RR") == "EMBASSY-RR" and full_symbol("PGINVIT-IV") == "PGINVIT-IV"
+
+
+def test_a_paper_trade_taken_despite_the_cost_test_is_not_shown_as_skipped(system):
+    from axon.web import views
+
+    system.ledger.log_event(at(9, 50), "cost_test", "AAA-EQ: round trip 1367.44 > 20% of risk 5936.05 "
+                                                    "(paper: cost test off, trade taken)")
+    system.ledger.log_event(at(9, 55), "cost_test", "BBB-EQ: round trip 900.00 > 20% of risk 3000.00")
+    got = views.skipped_signals(system.ledger, at(10, 0))
+    assert [r["symbol"] for r in got] == ["BBB"]

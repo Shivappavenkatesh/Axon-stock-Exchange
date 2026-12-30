@@ -147,6 +147,8 @@ def feed(ledger: Ledger, book: str, now: datetime, limit: int = 12) -> List[dict
                       "colour": ui.PROFIT if o["side"] == "BUY" else ui.CORE})
     skips: Dict[str, List[str]] = {}
     for e in ledger.events("cost_test", since=start):
+        if WAIVED in (e["detail"] or ""):
+            continue  # the paper book took it anyway: it shows as a BUY, not a skip
         skips.setdefault(e["ts"][:16], []).append(e["detail"].split(":")[0].replace("-EQ", ""))
     for ts, names in skips.items():
         items.append({"ts": ts, "title": f"Skipped {len(names)}: cost test",
@@ -1095,6 +1097,9 @@ def round_trips(ledger: Ledger, book: str, now: datetime, period: str = "Today",
     return out
 
 
+WAIVED = "cost test off, trade taken"  # engine.py logs this when paper takes a trade that fails the test
+
+
 def skipped_signals(ledger: Ledger, now: datetime, period: str = "Today", day=None, limit: int = 200) -> List[dict]:
     """Signals Axon did not trade because the round trip would cost too much (the cost test).
     The lab book still takes them, so Strategies can show what they would have made."""
@@ -1108,6 +1113,8 @@ def skipped_signals(ledger: Ledger, now: datetime, period: str = "Today", day=No
             continue
         if d < since or len(out) >= limit:
             break
+        if WAIVED in (e["detail"] or ""):
+            continue  # paper intraday's cost test is off: the trade was taken, not skipped
         sym, _, why = (e["detail"] or "").partition(":")
         out.append({"ts": e["ts"], "when": e["ts"][11:16] if d == day.isoformat() else f"{d[8:10]}/{d[5:7]} {e['ts'][11:16]}",
                     "symbol": sym.replace("-EQ", "").strip(), "why": "Costs too high: " + why.strip()[:110]})
