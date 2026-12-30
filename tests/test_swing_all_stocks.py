@@ -151,3 +151,30 @@ def test_the_morning_refresh_reads_the_store_and_never_gives_up_on_missing_wide_
     assert system.ledger.latest_adtv_day("WIDE1-EQ") == MONDAY.date()
     assert not any("Liquidity refresh stopped" in m for m in system.sent)
     assert not set(system.data.candle_requests) & {i.symbol for i in many}
+
+
+def test_etfs_and_reits_join_swing_but_the_cores_etfs_and_reits_stay_out_of_intraday(system, tmp_path):
+    files = {}
+    for d in (date(2026, 11, 20), date(2026, 11, 19), date(2026, 11, 18)):
+        rows = [("", "INE1", "ZZZ", "EQ", "ZZZ", "6e8"), ("", "INF1", "SILVERBEES", "EQ", "SILVER ETF", "9e8"),
+                ("", "INF2", "NIFTYETF", "EQ", "NIFTY ETF", "8e8"), ("", "INE9", "EMBASSY", "RR", "EMBASSY", "3e8")]
+        files[NSE_URL.format(d=d)] = nse_zip(rows)
+    files[ANGEL_URL] = json.dumps([{"symbol": s, "token": t, "exch_seg": "NSE"} for s, t in
+                                   (("ZZZ-EQ", "7"), ("SILVERBEES-EQ", "8"), ("NIFTYETF-EQ", "101"),
+                                    ("EMBASSY-RR", "9"))]).encode()
+    s = dataclasses.replace(system.settings, intraday_universe_file=tmp_path / "iu.csv",
+                            swing_universe_file=tmp_path / "swing.csv", market_files_dir=tmp_path / "mf")
+    summary = run(s, system.ledger, MONDAY.date(), top=10, days=3, get=files.get, market_top=10)
+    swing = {i.symbol: i.sector for i in load_universe(tmp_path / "swing.csv")}
+    intraday = [i.symbol for i in load_universe(tmp_path / "iu.csv")]
+    assert swing["SILVERBEES-EQ"] == "ETF: silver" and swing["EMBASSY-RR"] == "REIT/InvIT"
+    assert "NIFTYETF-EQ" not in swing and "NIFTYETF-EQ" not in intraday, "the core's own ETF stays the core's"
+    assert intraday == ["SILVERBEES-EQ", "ZZZ-EQ"], "REITs and InvITs are swing only"
+    assert summary["kinds"] == {"stock": 1, "etf": 2, "reit": 1}
+
+
+def test_the_monitor_keeps_reit_and_invit_endings():
+    from axon.web.views import full_symbol
+
+    assert full_symbol("reliance") == "RELIANCE-EQ"
+    assert full_symbol("EMBASSY-RR") == "EMBASSY-RR" and full_symbol("PGINVIT-IV") == "PGINVIT-IV"

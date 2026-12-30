@@ -131,3 +131,39 @@ the survivorship result. The backtests show a tie, not a loss, and paper is wher
   the 72, the Nifty 500 and all stocks.
   - Verdict at 60 closed trades a list.
   - If no wider list beats the 72, propose going back to the 72.
+
+### Owner, same night: ETFs, REITs, "mutual funds etc." for swing and intraday
+
+The owner asked that swing and intraday look at "all the stocks, mutual funds, ETF etc" before
+picking candidates. Of what trades on NSE (28 Dec 2026 file; the last column counts those trading at
+least ₹5 crore a day):
+
+| kind | listed | ≥ ₹5 cr a day | decision |
+|---|---|---|---|
+| company shares (EQ) | 2,461 | 925 | in (already) |
+| ETFs | 372 | 52 | in for swing and intraday, except the money-market and bond ETFs and the core's own four |
+| REITs and InvITs (RR, IV) | 16 | 11 | in for swing only (not intraday) |
+| SME shares (SM, ST) | 459 | 3 | out: sold in lots of ₹1 lakh or more; the sizing does not handle lots |
+| trade-for-trade shares (BE, BZ) | 201 | 6 | out: the exchange's own warning flag; no intraday allowed |
+| bonds and government securities | ~150 | 2 | out: not what the swing or intraday rules are for |
+| mutual funds | n/a | n/a | not possible (see below) |
+
+- **Mutual funds** are not traded on the exchange during the day. They are bought or sold at one
+  price (NAV) fixed after the close, through a fund platform, not as an exchange order, so they cannot
+  be a swing or intraday candidate. ETFs are the exchange-traded form of the same index funds, and
+  they are in.
+- **The core's own ETFs** (NIFTYBEES, JUNIORBEES, GOLDBEES, LIQUIDBEES) stay out of swing and
+  intraday, so two parts never hold the same units in one demat account. Other fund houses' Nifty and
+  gold ETFs are in.
+- **ETF sectors** are "ETF: equity", "ETF: gold", "ETF: silver" and "ETF: international";
+  REITs and InvITs are "REIT/InvIT".
+- **Costs:** the cost model charges ETFs the share rate of STT, which is higher than the ETF rate,
+  so ETF results are, if anything, understated.
+- **Intraday** keeps the top 1,000 by traded value, now ranked across shares and ETFs together.
+  The 1,000th trades ₹5.4 crore a day, just above the tier B floor (₹5 crore), so nothing that
+  intraday could trade is left out.
+
+The lists on 29 Dec 2026:
+- market list 2,734 (2,390 shares, 328 ETFs, 16 REITs/InvITs);
+- swing list 2,731;
+- intraday list 1,000, including 38 ETFs.

@@ -679,7 +679,7 @@ def day_trades(ledger: Ledger, book: str, now: datetime, period: str = "Today", 
         args.append(part)
     if symbol:
         sql += " AND symbol=?"
-        args.append(symbol if symbol.endswith("-EQ") else symbol + "-EQ")
+        args.append(full_symbol(symbol))
     orders_ = [dict(o) for o in ledger._q(sql + " ORDER BY ts DESC, id DESC LIMIT ?", tuple(args + [limit]))]
     pids = sorted({o["position_id"] for o in orders_ if o["position_id"]})
     pos: Dict[int, dict] = {}
@@ -777,8 +777,8 @@ def trade_detail(ledger: Ledger, position_id: int, now: datetime) -> Optional[di
 def stock(ledger: Ledger, book: str, symbol: str, now: datetime, days: int = 31) -> dict:
     """One stock: its recorded prices with Axon's buys and sells on them, what is held and
     what earlier trades in it made."""
-    sym = symbol.upper().replace("-EQ", "")
-    full = sym + "-EQ"
+    full = full_symbol(symbol)
+    sym = full.removesuffix("-EQ")
     since = now - timedelta(days=days)
     marks = [m for m in ledger._q("SELECT ts, price FROM marks WHERE book=? AND symbol=? AND ts>=? ORDER BY ts",
                                   (book, full, since.isoformat()))]
@@ -873,7 +873,7 @@ def universe_rank(settings: Settings, symbol: str) -> Optional[int]:
                 if ln and not ln.startswith("#")][1:]
     except OSError:
         return None
-    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    full = full_symbol(symbol)
     return rows.index(full) + 1 if full in rows else None
 
 
@@ -928,6 +928,12 @@ CANDLE_RANGES = {  # range -> (interval label, minutes per candle or "D"/"W", tr
 }
 
 
+def full_symbol(symbol: str) -> str:
+    """'RELIANCE' -> 'RELIANCE-EQ'; REITs (-RR) and InvITs (-IV) keep their own ending."""
+    s = (symbol or "").upper()
+    return s if s.endswith(("-EQ", "-RR", "-IV")) else s + "-EQ"
+
+
 def _universe_file(settings: Settings) -> Path:
     """The intraday list: the configured file, else data/intraday_universe.csv (where the
     nightly build writes it), else the packaged copy."""
@@ -944,7 +950,7 @@ def _journal_bars(settings: Settings, symbol: str, day) -> List[dict]:
     """Today's live-feed 5-minute bars for one stock, read straight from the saved file
     (read-only: the trading loop's journal also prunes old files, the monitor never does)."""
     path = _universe_file(settings)
-    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    full = full_symbol(symbol)
     token = None
     try:
         for ln in path.read_text(encoding="utf-8").splitlines():
@@ -1003,7 +1009,7 @@ def candles(settings: Settings, symbol: str, rng: str, now: datetime) -> dict:
     from axon import intraday_history
 
     label, step, back = CANDLE_RANGES.get(rng, CANDLE_RANGES["1M"])
-    full = symbol if symbol.endswith("-EQ") else symbol + "-EQ"
+    full = full_symbol(symbol)
     today = now.astimezone(IST).date()
     rows: List[dict] = []
     path = intraday_history.default_path()

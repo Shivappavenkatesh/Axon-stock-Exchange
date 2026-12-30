@@ -40,12 +40,18 @@ def bse_csv(rows) -> bytes:
     return buf.getvalue().encode()
 
 
-def test_only_company_shares_in_series_eq_count():
+def test_shares_etfs_and_reits_count_but_not_t2t_sme_bonds_or_money_market_etfs():
     rows = [dict(ISIN="INE001", TckrSymb="AAA", SctySrs="EQ", FinInstrmNm="AAA Ltd", TtlTrfVal="100"),
             dict(ISIN="INE002", TckrSymb="BBB", SctySrs="BE", FinInstrmNm="BBB Ltd", TtlTrfVal="900"),  # T2T
-            dict(ISIN="INF003", TckrSymb="NIFTYETF", SctySrs="EQ", FinInstrmNm="Nifty ETF", TtlTrfVal="999")]
-    assert nse_day(rows) == {"INE001": ("AAA", "AAA Ltd", 100.0)}
-    assert bse_day([dict(ISIN="INE001", TtlTrfVal="5"), dict(ISIN="INF003", TtlTrfVal="7")]) == {"INE001": 5.0}
+            dict(ISIN="INE005", TckrSymb="SMEX", SctySrs="SM", FinInstrmNm="Sme Ltd", TtlTrfVal="900"),
+            dict(ISIN="IN0020", TckrSymb="754GS2036", SctySrs="GS", FinInstrmNm="GOI", TtlTrfVal="900"),
+            dict(ISIN="INF003", TckrSymb="NIFTYETF", SctySrs="EQ", FinInstrmNm="Nifty ETF", TtlTrfVal="999"),
+            dict(ISIN="INF004", TckrSymb="LIQUIDBEES", SctySrs="EQ", FinInstrmNm="ETF LIQUID", TtlTrfVal="999"),
+            dict(ISIN="INE006", TckrSymb="EMBASSY", SctySrs="RR", FinInstrmNm="Embassy REIT", TtlTrfVal="50")]
+    assert nse_day(rows) == {"INE001": ("AAA-EQ", "AAA Ltd", 100.0), "INF003": ("NIFTYETF-EQ", "Nifty ETF", 999.0),
+                             "INE006": ("EMBASSY-RR", "Embassy REIT", 50.0)}
+    assert bse_day([dict(ISIN="INE001", TtlTrfVal="5"), dict(ISIN="INF003", TtlTrfVal="7"),
+                    dict(ISIN="IN0020", TtlTrfVal="9")]) == {"INE001": 5.0, "INF003": 7.0}
 
 
 def test_rank_by_median_nse_plus_bse_and_leave_out_thin_or_unknown_stocks():
