@@ -34,7 +34,7 @@ INTRADAY_DAYS = 120
 SWING_DAYS = 365
 ADTV_DAYS = 20
 MIN_BARS = 70
-CAPITAL = 10_000_000.0
+CAPITAL = 100_000_000.0  # the paper book: ₹10 crore since 30 Dec 2026 (was ₹1 crore)
 
 
 def _figures(nets: Sequence[float], days: int) -> dict:
