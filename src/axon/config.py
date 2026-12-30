@@ -264,6 +264,11 @@ class Settings:
     # Owner, 24 Dec 2026: the money limits (intraday 1% day loss stop, daily profit lock,
     # drawdown brakes) are LIVE values. In paper they only alert; paper keeps trading.
     paper_money_stops: bool = False
+    # top picks sized up, paper only (owner 30 Dec 2026: "take calculated risk"): the strongest
+    # top_pick_n signals of a cycle get top_pick_size x the usual size (risk, position and ADTV caps);
+    # it turns itself off once the peer review shows the top picks not beating the other signals
+    top_pick_size: float = 1.5
+    top_pick_n: int = 5
     # Backlog 6 (24 Dec 2026): in paper, Risk lifts an alarm halt itself once its all-clear holds
     # (LIVE still needs the owner's /clear). 24 Dec: one slow cycle stopped paper from 09:45.
     paper_alarm_auto_clear: bool = True
@@ -434,6 +439,8 @@ def load_settings() -> Settings:
         events_file=Path(_s("AXON_EVENTS_FILE", str(DATA_DIR / "events.csv"))),
         event_filter=_b("AXON_EVENT_FILTER", True),
         paper_money_stops=_b("AXON_PAPER_MONEY_STOPS", False),
+        top_pick_size=min(max(_f("AXON_TOP_PICK_SIZE", 1.5), 1.0), 2.0),
+        top_pick_n=_i("AXON_TOP_PICK_N", 5),
         paper_alarm_auto_clear=_b("AXON_PAPER_ALARM_AUTO_CLEAR", True),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
         family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
