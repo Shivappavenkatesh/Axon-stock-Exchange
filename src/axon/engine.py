@@ -95,6 +95,28 @@ def _above_vwap(quote: Quote) -> float:
     return quote.price / quote.vwap - 1 if quote.vwap else 0.0
 
 
+
+def top_pick_evidence(path, part: Part) -> str:
+    """'' while the top-pick size-up may stay on; otherwise the reason it is off. Reads the peer
+    review's across-days aggregate: off when a top-5 comparison for this part is confirmed worse,
+    or has 20+ days with the top 5 on average no better than the other signals."""
+    try:
+        agg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""   # no aggregate yet: the test runs
+    want = "intraday" if part is Part.INTRADAY else "swing"
+    for r in agg.get("results", []):
+        if r.get("part") != want or not str(r.get("name", "")).endswith("top 5 vs other signals"):
+            continue
+        whole = r.get("whole") or {}
+        verdict = str(r.get("verdict", ""))
+        if verdict.endswith("(worse)"):
+            return f"{r['name']}: {verdict}"
+        if whole.get("n", 0) >= agg.get("min_days", 20) and (whole.get("mean") or 0.0) <= 0.0:
+            return f"{r['name']}: top 5 no better over {whole['n']} days ({whole.get('mean', 0.0):+.2f})"
+    return ""
+
+
 @dataclass
 class PartResult:
     part: str
@@ -161,6 +183,7 @@ class Engine:
         # stocks outside the lists that are moving today (axon/movers.py), for the lab book only:
         # a callable (now, exclude) -> [Mover], set by axon/context.py when the live feed runs
         self.movers: Optional[Callable] = None
+        self._top_pick_cache: Dict[Part, Tuple[date, float]] = {}
         # what each feed stock is doing today: a callable (now) -> {symbol: {"change", "value", "pace"}},
         # recorded with each signal so the peer review can test which of them pick better (30 Dec 2026)
         self.today: Optional[Callable] = None
@@ -570,14 +593,16 @@ class Engine:
             ok_candidates = [i for i in candidates if i.symbol in c_candles]
         kill = bool(self.ledger.kill_switch().get("active")) if lab is not None else False
         captured: List[Tuple[Signal, str]] = []
-        for signal in strategy.entries(ok_candidates, view):
+        boost = self.top_pick_multiplier(mode, part, now)
+        for rank, signal in enumerate(strategy.entries(ok_candidates, view)):
             sym = signal.instrument.symbol
             if gate:
                 outcome = f"skip {sym}: {gate}"
             elif sym in entered:
                 outcome = f"skip {sym}: already traded today"  # one breakout per stock per day
             else:
-                outcome = self._enter(signal, mode, now, brakes, quotes)
+                outcome = self._enter(signal, mode, now, brakes, quotes,
+                                      size_mult=boost if rank < self.s.top_pick_n else 1.0)
                 (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
             captured.append((signal, outcome))
             if lab is not None:
@@ -1352,7 +1377,25 @@ class Engine:
         r = self.s.intraday
         return PartRules(r.risk_pct, r.capital_cap_pct, r.adtv_cap_pct)
 
-    def _enter(self, signal: Signal, mode: Mode, now: datetime, brakes, quotes: Dict[str, Quote]) -> str:
+    def top_pick_multiplier(self, mode: Mode, part: Part, now: datetime) -> float:
+        """Size for the cycle's top picks: paper only, and off once the peer review's across-days
+        check has 20+ days showing the top 5 not beating the other signals (or confirmed worse)."""
+        mult = self.s.top_pick_size
+        if mode is not Mode.PAPER or part not in (Part.INTRADAY, Part.SWING) or mult <= 1.0:
+            return 1.0
+        day = now.date()
+        cached = self._top_pick_cache.get(part)
+        if cached and cached[0] == day:
+            return cached[1]
+        why = top_pick_evidence(self.s.reports_dir / "peer_review_aggregate_paper.json", part)
+        value = 1.0 if why else mult
+        if why:
+            log.info("top picks at normal size: %s", why)
+        self._top_pick_cache[part] = (day, value)
+        return value
+
+    def _enter(self, signal: Signal, mode: Mode, now: datetime, brakes, quotes: Dict[str, Quote],
+               size_mult: float = 1.0) -> str:
         book = mode.book
         sym = signal.instrument.symbol
         capital = self.ledger.nav(book)
@@ -1360,9 +1403,12 @@ class Engine:
         if not approval.ok:
             return f"skip {sym}: {approval.reason}"
         rules = self.rules_for(signal.part)
+        if mode is not Mode.PAPER:
+            size_mult = 1.0   # top-pick size-up is a paper test only
         size = size_position(capital=capital, price=signal.price, stop=signal.stop, risk_pct=rules.risk_pct,
-                             capital_cap_pct=rules.capital_cap_pct, adtv=self.ledger.latest_adtv(sym),
-                             adtv_cap_pct=rules.adtv_cap_pct, risk_multiplier=approval.risk_multiplier)
+                             capital_cap_pct=rules.capital_cap_pct * size_mult, adtv=self.ledger.latest_adtv(sym),
+                             adtv_cap_pct=rules.adtv_cap_pct * size_mult,
+                             risk_multiplier=approval.risk_multiplier * size_mult)
         qty = size.quantity
         room = self.risk.sleeve_room(book, signal.part, capital)
         qty = min(qty, math.floor(room / signal.price)) if signal.price > 0 else 0
@@ -1389,8 +1435,9 @@ class Engine:
         if signal.target is None and hasattr(strategy, "target_for"):
             signal.target = strategy.target_for(signal, rt_cost / planned_risk)
         quote = quotes.get(sym) or Quote(sym, signal.price, now)
+        reason = signal.reason + (f" (top pick, {size_mult:g}x size)" if size_mult > 1.0 else "")
         return self._place_buy(signal.part, mode, signal.instrument, qty, signal.price, quote, now,
-                               stop=signal.stop, target=signal.target, reason=signal.reason)
+                               stop=signal.stop, target=signal.target, reason=reason)
 
     def _place_buy(self, part: Part, mode: Mode, inst: Instrument, qty: int, ref_price: float, quote: Quote,
                    now: datetime, *, stop: Optional[float], target: Optional[float], reason: str,
