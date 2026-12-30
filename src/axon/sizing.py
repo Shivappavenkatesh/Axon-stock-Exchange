@@ -18,6 +18,13 @@ class SizeResult:
     limited_by: str
 
 
+def capped_stop(price: float, stop: float, max_pct: float) -> float:
+    """The stop, moved up if needed so it is at most max_pct below the price (max_pct 0 = unchanged)."""
+    if max_pct <= 0:
+        return stop
+    return max(stop, price * (1 - max_pct / 100.0))
+
+
 def size_position(*, capital: float, price: float, stop: float, risk_pct: float,
                   capital_cap_pct: float, adtv: Optional[float], adtv_cap_pct: float,
                   risk_multiplier: float = 1.0) -> SizeResult:

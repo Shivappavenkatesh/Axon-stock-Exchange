@@ -28,6 +28,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional, Sequence
 
+from axon.sizing import capped_stop
 from axon.clock import IST, TradingCalendar, parse_hhmm
 from axon.config import SwingRules
 from axon.indicators import atr, sma
@@ -83,7 +84,7 @@ class SwingTrendStrategy:
             if tp is not None:
                 out.append(tp)
                 continue
-            if not half_sold and pos.target is not None and price >= pos.target:
+            if not self.r.hold_winners and not half_sold and pos.target is not None and price >= pos.target:
                 half = pos.quantity // 2
                 if half >= 1:
                     out.append(ExitRequest(pos.id, f"target hit ({price:.2f} >= {pos.target:.2f}): half sold",
@@ -94,6 +95,12 @@ class SwingTrendStrategy:
             if not view.decision:
                 continue
             daily = view.daily.get(pos.symbol) or []
+            avg20 = sma([c.close for c in daily], self.r.sma_fast)
+            trail = self._trail(pos, price, daily, avg20)
+            if trail is not None:
+                if trail:
+                    out.append(ExitRequest(pos.id, trail))
+                continue
             if half_sold:
                 avg20 = sma([c.close for c in daily], self.r.sma_fast)
                 if avg20 is not None and price < avg20:
@@ -102,9 +109,32 @@ class SwingTrendStrategy:
                 continue
             held = self.calendar.trading_days_between(pos.entry_ts.astimezone(IST).date(),
                                                       view.now.astimezone(IST).date())
-            if held >= self.r.time_stop_days:
+            growing = price > pos.entry_price and avg20 is not None and price >= avg20
+            if held >= self.r.time_stop_days and not (self.r.hold_winners and growing):
                 out.append(ExitRequest(pos.id, f"time stop: {held} trading days without stop or target"))
         return out
+
+    def _trail(self, pos: Position, price: float, daily: Sequence[Candle], avg20: Optional[float]):
+        """The owner's trail (30 Dec 2026). None: not trailing yet. "": trailing, hold.
+        Otherwise the reason to sell everything."""
+        r = self.r
+        if r.trail_start_pct <= 0 or pos.entry_price <= 0:
+            return None
+        start = pos.entry_ts.astimezone(IST).date()
+        closes = [c.close for c in daily if c.start.astimezone(IST).date() >= start] + [price]
+        peak = max(closes)
+        if peak < pos.entry_price * (1 + r.trail_start_pct / 100.0) - 1e-6:  # 100 x 1.10 is 110.0000...01
+            return None
+        up = (peak / pos.entry_price - 1) * 100.0
+        if r.trail_pct > 0:
+            level = peak * (1 - r.trail_pct / 100.0)
+            if price <= level + 1e-6:
+                return (f"trail: {(1 - price / peak) * 100:.1f}% below the high {peak:.2f} "
+                        f"(up {up:.1f}% at the high; sells at {r.trail_pct:g}% down)")
+            return ""
+        if avg20 is not None and price < avg20:
+            return f"trail: close under the 20-day average ({price:.2f} < {avg20:.2f}) after a high up {up:.1f}%"
+        return ""
 
     # ------------------------------------------------------------------ entries
     def entries(self, candidates: Sequence[Instrument], view: MarketView) -> List[Signal]:
@@ -164,7 +194,8 @@ class SwingTrendStrategy:
         a = atr(daily, r.atr_period)
         if a is None or a <= 0:
             return no("ATR unavailable")
-        stop = round(price - r.stop_atr * a, 2)
+        stop = price - r.stop_atr * a
+        stop = round(capped_stop(price, stop, r.stop_max_pct), 2)
         if stop <= 0:
             return no("stop at or below zero")
         score = price / avg200 - 1.0

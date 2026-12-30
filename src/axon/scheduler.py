@@ -32,6 +32,7 @@ from axon.models import Mode, Part
 from axon.report import monthly_review, write_daily_report
 from axon.risk import RiskEngine
 
+AUDIT_SAMPLE = 10  # stocks per group in the after-close bar audit
 log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
@@ -129,6 +130,14 @@ class Scheduler:
         if slot.minute % 30 == 0:
             market = a.market_data()
             log.info("%s; %s", stream.status(now), market.request_stats())
+            lag = getattr(getattr(stream, "builder", None), "lag", None)
+            if lag is not None:  # how late prices arrive (30 Dec 2026)
+                from axon.stream import lag_line
+
+                got = lag.report()
+                log.info(lag_line(got))
+                if got.get("prices"):
+                    a.ledger.log_event(now, "price_delay", json.dumps(got))
         return stream.status(now)
 
     def _feed_alert(self, now: datetime, state: dict) -> None:
@@ -664,9 +673,26 @@ class Scheduler:
             from axon.stream import audit, audit_json, audit_line
 
             market = a.market_data()
-            result = audit(stream, getattr(market, "base", market), a.engine.universe, now)
-            a.ledger.log_event(now, "bar_audit", audit_json(result))
-            log.info("%s; %s", audit_line(result), market.request_stats() if hasattr(market, "request_stats") else "")
+            base = getattr(market, "base", market)
+            # 10 of the large stocks and 10 from the less traded half of the intraday list (30 Dec 2026:
+            # the audit had only checked 5 large stocks)
+            small = a.engine.intraday_universe[len(a.engine.intraday_universe) // 2:]
+            for label, insts in (("large", a.engine.universe), ("smaller", small)):
+                result = audit(stream, base, insts, now, sample=AUDIT_SAMPLE)
+                result["group"] = label
+                a.ledger.log_event(now, "bar_audit", audit_json(result))
+                log.info("%s (%s stocks); %s", audit_line(result), label,
+                         market.request_stats() if hasattr(market, "request_stats") else "")
+            lag = getattr(getattr(stream, "builder", None), "lag", None)
+            if lag is not None:
+                import json
+
+                from axon.stream import lag_line
+
+                day = lag.day_report()
+                log.info(lag_line(day, "today"))
+                if day.get("prices"):
+                    a.ledger.log_event(now, "price_delay_day", json.dumps(day))
         except Exception as exc:  # noqa: BLE001 - the audit must never hold up the close
             log.warning("bar audit failed: %s", exc)
 

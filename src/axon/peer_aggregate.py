@@ -35,6 +35,7 @@ from axon.clock import IST
 
 MIN_DAYS = 20          # days before any pattern is judged
 EXPLORE_SHARE = 0.6    # earlier share of days used to explore; the rest checks
+from axon.peer_review import FACTOR_NAMES  # noqa: E402
 RANK_BUCKETS = ((1, 10, "rank 1-10"), (11, 50, "rank 11-50"), (51, 10**9, "rank 51+"))
 UNIVERSE = "evaluated universe (from first cycle)"
 
@@ -80,6 +81,10 @@ def day_values(report: dict) -> Dict[str, float]:
                 by_rank[label].append(i["net"])
     for label, xs in by_rank.items():
         out[label] = statistics.fmean(xs)
+    # does the ranking pick better? top 5 against the other signals, and each factor's halves (30 Dec 2026)
+    for key, s in (intr.get("splits") or {}).items():
+        if s.get("n"):
+            out[f"split: {key}"] = s["mean"]
     # the bought stocks' real paper result against the model's exit at 14:45
     gaps = [i["actual_pct"] - i["net"] for i in groups.get("filled", [])
             if i.get("actual_pct") is not None and i.get("net") is not None]
@@ -92,6 +97,9 @@ def day_values(report: dict) -> Dict[str, float]:
                        ("universe", "evaluated universe")):
             if (s.get(g) or {}).get("n"):
                 out[f"swing {h}d: {key}"] = s[g]["mean"]
+        for g, v in s.items():
+            if (g.startswith("top ") or g == "other signals" or g.endswith(" half")) and v.get("n"):
+                out[f"swing {h}d: split: {g}"] = v["mean"]
     return out
 
 
@@ -121,7 +129,19 @@ def _dynamic_comparisons(days: Sequence[Dict[str, float]]) -> List[Tuple[str, st
         if label in keys:
             out.append((f"{label} vs universe", "intraday", label, "universe",
                         f"signals ranked {label[5:]} in their cycle, against the universe"))
+    pairs = [("top 5", "other signals", "top 5 vs other signals",
+              "the 5 strongest signals of the cycle against the other signals")]
+    for f, what in FACTOR_NAMES.items():
+        pairs.append((f"{f}: higher half", f"{f}: lower half", f"{f}: higher vs lower half",
+                      f"signals with the higher half of {what} against the lower half"))
+    for a, b, name, what in pairs:
+        if f"split: {a}" in keys and f"split: {b}" in keys:
+            out.append((name, "intraday", f"split: {a}", f"split: {b}", what))
     for h in sorted({k.split("d:")[0][6:] for k in keys if k.startswith("swing ")}, key=int):
+        for a, b, name, what in pairs:
+            if f"swing {h}d: split: {a}" in keys and f"swing {h}d: split: {b}" in keys:
+                out.append((f"swing {h}d {name}", "swing", f"swing {h}d: split: {a}",
+                            f"swing {h}d: split: {b}", f"swing, {h} decision day(s) later: {what}"))
         out.append((f"swing {h}d bought vs universe", "swing", f"swing {h}d: bought", f"swing {h}d: universe",
                     f"swing buys against every evaluated swing stock, {h} decision day(s) later"))
         out.append((f"swing {h}d passed over vs universe", "swing", f"swing {h}d: qualified, not bought",

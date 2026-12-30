@@ -158,6 +158,12 @@ class Engine:
         self._sectors.update({i.symbol: i.sector for i in self.universe})
         self._daily_cache: Dict[Tuple[str, str, date, int], List[Candle]] = {}
         self._scan_offset = 0  # where the next candidate scan starts (rotates through the universe)
+        # stocks outside the lists that are moving today (axon/movers.py), for the lab book only:
+        # a callable (now, exclude) -> [Mover], set by axon/context.py when the live feed runs
+        self.movers: Optional[Callable] = None
+        # what each feed stock is doing today: a callable (now) -> {symbol: {"change", "value", "pace"}},
+        # recorded with each signal so the peer review can test which of them pick better (30 Dec 2026)
+        self.today: Optional[Callable] = None
         self._last_coverage = (0, 0)  # the last intraday scan: (stocks reached, stocks it had)
         self._last_scan: Dict[str, Dict] = {"status": {}, "prices": {}}  # the last candidate load (decisions.py)
         self._monotonic = time.monotonic  # replaceable in tests
@@ -582,8 +588,80 @@ class Engine:
                                              kill_switch=kill, once_per_day=once_per_day))
                 except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
                     log.warning("lab entry failed for %s: %s", sym, exc)
+        if lab is not None and part is Part.INTRADAY and window and self.movers is not None:
+            try:
+                res.lab.extend(self._lab_movers(strategy, source, candidates, view, now, book, lab, kill,
+                                                once_per_day))
+            except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
+                log.warning("lab moving-today check failed: %s", exc)
         self._capture_decisions(now, book, part, strategy, candidates, scan_info, ok_candidates, captured, view)
         return res
+
+    def _lab_movers(self, strategy, source: MarketData, candidates: Sequence[Instrument], view: MarketView,
+                    now: datetime, book: str, lab, kill: bool, once_per_day: bool) -> List[str]:
+        """Stocks outside the intraday list that are moving today (axon/movers.py), checked by the
+        same strategy and taken by the lab book only, labelled "outside the list, moving today".
+        The paper and live books never see them (owner, 30 Dec 2026)."""
+        from axon.movers import MAX_MOVERS, at_upper_limit
+
+        listed = {i.symbol for i in candidates} | {i.symbol for i in self.intraday_universe} | set(view.quotes)
+        blocked = set(self.surveillance) | set(self.s.restricted_symbols)
+        found = self.movers(now, listed | blocked)[:MAX_MOVERS]
+        if not found:
+            return []
+        by_sym = {m.instrument.symbol: m for m in found}
+        insts = [m.instrument for m in found]
+        try:  # the feed has no price limits: Angel One's price request has them
+            base = getattr(source, "base", source)
+            limits = base.quotes(insts, now)
+        except DataUnavailable as exc:
+            log.info("moving today: price limits unavailable (%s); none checked", exc)
+            return []
+        ok = [i for i in insts if i.symbol in limits and limits[i.symbol].upper_circuit
+              and not at_upper_limit(max(by_sym[i.symbol].price, limits[i.symbol].price), limits[i.symbol].upper_circuit)]
+        if not ok:
+            return []
+        m_quotes, m_candles = self._load(source, ok, now, required=False, book=book, intraday=True, count=False)
+        mview = MarketView(now=now, quotes={**view.quotes, **m_quotes}, intraday={**view.intraday, **m_candles},
+                           daily={}, decision=False, candidates=[i.symbol for i in ok])
+        out = [f"lab: {len(found)} stocks outside the list moving today, {len(ok)} not at their upper limit"]
+        for signal in strategy.entries([i for i in ok if i.symbol in m_candles], mview):
+            sym = signal.instrument.symbol
+            m = by_sym[sym]
+            out.append(lab.enter(signal, f"skip {sym}: outside the list, moving today ({m.pace:.0f}x normal)",
+                                 strategy=strategy, rules=self.rules_for(Part.INTRADAY),
+                                 sizing_capital=self.ledger.nav(book),
+                                 adtv=max(self.ledger.latest_adtv(sym) or 0.0, m.value), quote=m_quotes.get(sym),
+                                 now=now, kill_switch=kill, once_per_day=once_per_day))
+        return out
+
+    def signal_factors(self, now: datetime, symbols: Sequence[str]) -> Dict[str, Dict[str, float]]:
+        """For each signal: its move today, today's trading against its normal pace, and its
+        sector's average move today (other stocks of the sector on the feed). Recorded only; the
+        peer review tests whether each one picks better before any of them is used."""
+        if not symbols or self.today is None:
+            return {}
+        try:
+            today = self.today(now)
+        except Exception as exc:  # noqa: BLE001 - recorded only, never needed
+            log.debug("today's factors unavailable: %s", exc)
+            return {}
+        by_sector: Dict[str, List[Tuple[str, float]]] = {}
+        for sym, t in today.items():
+            sec = self._sectors.get(sym)
+            if sec and t.get("change") is not None:
+                by_sector.setdefault(sec, []).append((sym, t["change"]))
+        out: Dict[str, Dict[str, float]] = {}
+        for sym in symbols:
+            t = today.get(sym)
+            if not t:
+                continue
+            f = {k: round(t[k], 4) for k in ("change", "pace") if t.get(k) is not None and t[k] != float("inf")}
+            peers = [c for s, c in by_sector.get(self._sectors.get(sym, ""), []) if s != sym]
+            if len(peers) >= 3:
+                f["sector"] = round(sum(peers) / len(peers), 4)
+            out[sym] = f
+        return out
 
     def _capture_decisions(self, now: datetime, book: str, part: Part, strategy, candidates: Sequence[Instrument],
                            scan_info: Dict, evaluated: Sequence[Instrument], captured, view: MarketView) -> None:
@@ -598,6 +676,7 @@ class Engine:
             rows = build_rows(now=now, book=book, part=part.value, strategy=name, universe=self.universe_for(part),
                               eligible=by_symbol, scan=scan_info, evaluated=[i.symbol for i in evaluated],
                               signals=captured, sectors=self._sectors,
+                              factors=self.signal_factors(now, [s.instrument.symbol for s, _ in captured]),
                               explain=(lambda sym: explain(by_symbol[sym], view)) if explain else None)
             self.ledger.record_decisions(rows)
         except Exception as exc:  # noqa: BLE001 - capture must never affect trading
@@ -926,7 +1005,8 @@ class Engine:
         return Instrument(p.symbol, p.token, p.exchange, self._sectors.get(p.symbol, p.meta.get("sector", "")))
 
     def _load(self, source: MarketData, instruments: Sequence[Instrument], now: datetime, *, required: bool,
-              book: str, intraday: bool = True, screen: Optional[Callable[[str, Quote], bool]] = None):
+              book: str, intraday: bool = True, screen: Optional[Callable[[str, Quote], bool]] = None,
+              count: bool = True):
         """Quotes (and closed 5-minute candles when `intraday`). For held positions any
         problem skips the cycle; for candidates the stock is just left out (and logged).
         `screen` is the strategy's own choice of which candidates need candles; without one,
@@ -938,6 +1018,8 @@ class Engine:
         if hasattr(source, "patient"):
             source.patient = required  # held positions retry; candidates are skipped when refused
         scan = intraday and not required  # the 5-minute history scan is what Angel One refuses
+        # count=False (the lab's moving-today stocks): no scan rotation, no coverage line
+        rotate = scan and count
         batch = None if required else self._batch_quotes(source, instruments, now, book)
         total = len(instruments)  # the scan's coverage: how many of these it reached a verdict on
         loading = 0
@@ -974,7 +1056,7 @@ class Engine:
                 instruments.sort(key=lambda i: -_above_vwap(batch[i.symbol]))
                 log.info("intraday screen: %d of %d stocks at or above their VWAP; candles for those only",
                          len(instruments), len(listed))
-        elif scan and instruments:
+        elif rotate and instruments:
             # no batch quotes: start each scan where the last one stopped, so a broker refusing
             # requests early in the list cannot hide the same stocks every cycle
             k = self._scan_offset % len(instruments)
@@ -1058,9 +1140,9 @@ class Engine:
                 self._last_scan["prices"].setdefault(inst.symbol, (quote.price, quote.ts))
             if intraday:
                 candles[inst.symbol] = closed
-        if scan and scanned:
+        if rotate and scanned:
             self._scan_offset += scanned
-        if scan and total:
+        if rotate and total:
             self._record_coverage(now, book, total, status, loading, source)
         if hasattr(source, "patient"):
             source.patient = True

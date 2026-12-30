@@ -60,6 +60,8 @@ class IntradayRules:
     entry_end: str = "13:00"
     forced_exit: str = "14:45"
     stop_atr: float = 1.5
+    stop_max_pct: float = 1.0       # stop at most this % below the buy price (owner 30 Dec 2026: no trade loses
+                                    # more than 1% of the money in it; research/stop_pct.py; 0 = the ATR stop alone)
     target_atr: float = 2.0
     take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off; see the research note)
     daily_profit_lock_pct: float = 5.0  # the day's intraday P&L reaches 5% of the intraday allocation: close
@@ -106,7 +108,9 @@ class SwingRules:
     pullback_tolerance_pct: float = 1.0  # a low within 1% above the 20-day average counts as a touch
     atr_period: int = 14
     stop_atr: float = 3.0            # spec said 2.0; 3.0 from research (docs/research/2026-11-22-...)
-    risk_pct: float = 0.75           # % of total capital per trade
+    stop_max_pct: float = 0.0        # stop at most this % below the buy price (0 = off). Not used for swing:
+                                     # at 1% the cost test blocks every trade, at 2% it loses (research/stop_pct.py)
+    risk_pct: float = 1.0            # % of total capital per trade (owner 30 Dec 2026: max 1%; was 0.75)
     adtv_cap_pct: float = 1.0        # capacity: at most 1% of the stock's ADTV
     capital_cap_pct: float = 3.0     # % of total capital per position: 6 fit in the 20% sleeve (was 10.0)
     target_r_low: float = 2.0        # 2R when costs are under 0.1R ...
@@ -119,6 +123,15 @@ class SwingRules:
     daily_profit_lock_pct: float = 5.0  # the day's swing P&L reaches 5% of the swing allocation: sell every swing
                                         # position and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
     time_stop_days: int = 15         # trading days
+    # the owner's rule (30 Dec 2026): "if it steadily grows do not sell; if it grows to 110 and
+    # steadily declines, sell". hold_winners: no half sale at the R target and no time stop while
+    # the price is above entry and above its 20-day average. Once the highest close since entry
+    # is up trail_start_pct, a fall of trail_pct from that high sells everything (0 = a close
+    # under the 20-day average instead). AXON_SWING_HOLD_WINNERS=false and AXON_SWING_TRAIL_START_PCT=0
+    # bring back the rules before 30 Dec (half at 2-3R, 15-day time stop)
+    hold_winners: bool = True        # adopted 30 Dec 2026: research/swing_hold_winners.py
+    trail_start_pct: float = 10.0
+    trail_pct: float = 5.0
     # swing variant E, adopted 22 Nov 2026 after the in- and out-of-sample backtests in
     # docs/research/2026-11-22-swing-and-core-mix.md; the spec's original rules are
     # stop_atr=2.0, require_ma_stack=false, near_high_pct=0
@@ -338,6 +351,7 @@ def load_settings() -> Settings:
         max_vix=_f("AXON_INTRADAY_MAX_VIX", 20.0),
         risk_pct=_f("AXON_INTRADAY_RISK_PCT", 0.25),
         capital_cap_pct=_f("AXON_INTRADAY_POSITION_CAP_PCT", 2.5),
+        stop_max_pct=_f("AXON_INTRADAY_STOP_MAX_PCT", 1.0),
         max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
         take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
         daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
@@ -364,12 +378,16 @@ def load_settings() -> Settings:
         tax=TaxRates(intraday_pct=_f("AXON_TAX_INTRADAY_PCT", 30.0)),
         swing=SwingRules(
             decision_time=_s("AXON_SWING_DECISION_TIME", "15:15"),
-            risk_pct=_f("AXON_SWING_RISK_PCT", 0.75),
+            risk_pct=_f("AXON_SWING_RISK_PCT", 1.0),
             capital_cap_pct=_f("AXON_SWING_POSITION_CAP_PCT", 3.0),
+            stop_max_pct=_f("AXON_SWING_STOP_MAX_PCT", 0.0),
             max_open=_i("AXON_SWING_MAX_OPEN", 0),
             max_per_sector=_i("AXON_SWING_MAX_PER_SECTOR", 0),
             take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
             daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
+            hold_winners=_b("AXON_SWING_HOLD_WINNERS", True),
+            trail_start_pct=_f("AXON_SWING_TRAIL_START_PCT", 10.0),
+            trail_pct=_f("AXON_SWING_TRAIL_PCT", 5.0),
         ),
         core=CoreRules(
             decision_time=_s("AXON_CORE_DECISION_TIME", "10:00"),

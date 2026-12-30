@@ -46,6 +46,9 @@ RECONNECT_MAX = 60.0
 BACKFILL_PACE = 1.5         # seconds between morning-bar requests (about 40 a minute)
 BACKFILL_PAUSE_AFTER = 3    # refusals in a row before the backfill pauses
 BACKFILL_PAUSE = 15.0       # length of that pause, in seconds
+LATE_START_BARS = 7         # a late start: with this many closed feed bars that carry the exchange's
+                            # VWAP, a stock is checked on them while its morning bars load (30 Dec 2026:
+                            # Angel One refused most morning-bar requests; the backlog took 5 hours)
 
 QUOTE_MODE = 2              # SmartWebSocketV2 quote mode: price, day volume, day VWAP
 NSE_CM = 1                  # SmartWebSocketV2 exchange type for NSE cash
@@ -75,10 +78,85 @@ def bar_start(ts: datetime, minutes: int = BAR_MINUTES) -> datetime:
     return open_ + timedelta(minutes=k * minutes)
 
 
+LAG_BIN_MS = 50            # the arrival-delay histogram: 50 ms bins ...
+LAG_MAX_MS = 120_000       # ... up to 2 minutes (later is counted in the last bin)
+
+
+class LagMeter:
+    """How late each price arrives: this PC's receive time minus the exchange's own time on it
+    (owner, 30 Dec 2026). A histogram per window (reset when reported) and for the day. Market
+    hours only; the PC's clock must be right (the start-up check compares it with internet time)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._day: Optional[date] = None
+        self.window = [0] * (LAG_MAX_MS // LAG_BIN_MS + 1)
+        self.today = [0] * (LAG_MAX_MS // LAG_BIN_MS + 1)
+        self.early = 0          # exchange time after the receive time by over a second: a clock problem
+
+    def add(self, exchange_ts: datetime, received: datetime) -> None:
+        ex = exchange_ts.astimezone(IST)
+        if not (MARKET_OPEN <= ex.time() < MARKET_CLOSE):
+            return
+        ms = (received - exchange_ts).total_seconds() * 1000.0
+        with self._lock:
+            if self._day != ex.date():
+                self._day = ex.date()
+                self.today = [0] * len(self.today)
+                self.window = [0] * len(self.window)
+                self.early = 0
+            if ms < -1000:
+                self.early += 1
+                return
+            k = min(len(self.today) - 1, max(0, int(ms // LAG_BIN_MS)))
+            self.window[k] += 1
+            self.today[k] += 1
+
+    @staticmethod
+    def summary(hist: List[int]) -> dict:
+        n = sum(hist)
+        if not n:
+            return {"prices": 0}
+
+        def pct(p: float) -> float:
+            need, run = p * n, 0
+            for k, c in enumerate(hist):
+                run += c
+                if run >= need:
+                    return (k + 1) * LAG_BIN_MS / 1000.0  # the bin's upper edge, seconds
+            return LAG_MAX_MS / 1000.0
+
+        over5 = sum(hist[5000 // LAG_BIN_MS:])
+        return {"prices": n, "median_s": pct(0.5), "p90_s": pct(0.9), "p99_s": pct(0.99),
+                "over_5s_pct": round(over5 / n * 100, 3)}
+
+    def report(self, reset: bool = True) -> dict:
+        with self._lock:
+            out = self.summary(self.window)
+            out["early"] = self.early
+            if reset:
+                self.window = [0] * len(self.window)
+        return out
+
+    def day_report(self) -> dict:
+        with self._lock:
+            out = self.summary(self.today)
+            out["early"] = self.early
+        return out
+
+
+def lag_line(r: dict, what: str = "last 30 min") -> str:
+    if not r.get("prices"):
+        return f"price delay ({what}): no prices measured"
+    return (f"price delay ({what}): {r['prices']} prices; typical {r['median_s']:.2f} s, 9 in 10 within "
+            f"{r['p90_s']:.2f} s, 99 in 100 within {r['p99_s']:.2f} s, {r['over_5s_pct']}% over 5 s"
+            + (f"; {r['early']} stamped later than this PC's clock (check the clock)" if r.get("early") else ""))
+
+
 class BarBuilder:
     def __init__(self, minutes: int = BAR_MINUTES):
         self.minutes = minutes
-        self._bars: Dict[str, Dict[datetime, list]] = {}   # token -> bar start -> [o, h, l, c, v]
+        self._bars: Dict[str, Dict[datetime, list]] = {}   # token -> bar start -> [o, h, l, c, v, vwap, day volume]
         self._last_volume: Dict[str, float] = {}            # token -> the day's volume at its last tick
         self._last_ts: Dict[str, datetime] = {}
         self._day: Optional[date] = None
@@ -87,6 +165,7 @@ class BarBuilder:
         self._last_price: Dict[str, Tuple[float, datetime]] = {}  # token -> latest price and its time
         self.prev_close: Dict[str, float] = {}                    # token -> yesterday's close (from the feed)
         self.avg_price: Dict[str, float] = {}                     # token -> the day's average traded price
+        self.lag = LagMeter()                                     # how late prices arrive (30 Dec 2026)
 
     def last(self, token: str, day: date) -> Optional[Tuple[float, datetime]]:
         """The latest price of `token` today and its time, or None if it has not traded today."""
@@ -131,12 +210,35 @@ class BarBuilder:
             bars = self._bars.setdefault(token, {})
             b = bars.get(start)
             if b is None:
-                bars[start] = [price, price, price, price, delta]
+                b = bars[start] = [price, price, price, price, delta, None, None]
             else:
                 b[1] = max(b[1], price)
                 b[2] = min(b[2], price)
                 b[3] = price
                 b[4] += delta
+            if day_volume is not None:
+                b[6] = day_volume
+
+    def set_avg(self, token: str, ts: datetime, avg: float) -> None:
+        """The day's VWAP from the feed (quote mode): kept for the stock and for its current bar,
+        so bars from a late start still carry the whole day's VWAP (30 Dec 2026)."""
+        ts = ts.astimezone(IST)
+        with self._lock:
+            if self._day != ts.date():
+                return
+            self.avg_price[str(token)] = avg
+            b = self._bars.get(str(token), {}).get(bar_start(ts, self.minutes))
+            if b is not None:
+                b[5] = avg
+
+    def day_stats(self, day: date) -> Dict[str, Tuple[float, datetime, Optional[float], Optional[float], Optional[float]]]:
+        """token -> (latest price, its time, yesterday's close, the day's volume, the day's VWAP),
+        for every stock that has traded today: what each stock is doing today (30 Dec 2026)."""
+        with self._lock:
+            if self._day != day:
+                return {}
+            return {t: (p, ts, self.prev_close.get(t), self._last_volume.get(t), self.avg_price.get(t))
+                    for t, (p, ts) in self._last_price.items() if ts.date() == day}
 
     def tokens_seen(self, day: date) -> int:
         """How many stocks have sent a price today (pre-open included)."""
@@ -148,7 +250,7 @@ class BarBuilder:
             if self._day != day:
                 return []
             rows = sorted(self._bars.get(token, {}).items())
-        return [Candle(s, o, h, low, c, v) for s, (o, h, low, c, v) in rows]
+        return [Candle(s, b[0], b[1], b[2], b[3], b[4], vwap=b[5], day_volume=b[6]) for s, b in rows]
 
 
 def parse_tick(data: dict) -> Optional[Tuple[str, datetime, float, Optional[float]]]:
@@ -267,9 +369,10 @@ class PriceStream:
             if close:
                 self.builder.prev_close[tick[0]] = float(close) / 100.0
             self.builder.on_tick(*tick)
+            self.builder.lag.add(tick[1], self.clock())
             avg = data.get("average_traded_price")  # quote mode: the day's VWAP, in paise (set after the
             if avg:                                  # tick: a new day's first tick clears yesterday's)
-                self.builder.avg_price[tick[0]] = float(avg) / 100.0
+                self.builder.set_avg(tick[0], tick[1], float(avg) / 100.0)
             self.ticks += 1
             self._last_data = self.clock()
         except Exception as exc:  # noqa: BLE001 - one bad packet must not end the feed
@@ -435,7 +538,7 @@ class StreamingMarketData:
         self.base = base
         self._stream = stream
         self._history: Dict[Tuple[str, date], Tuple[datetime, List[Candle]]] = {}
-        self.served = {"feed": 0, "saved": 0, "history": 0, "feed_quotes": 0, "rest_quotes": 0}
+        self.served = {"feed": 0, "saved": 0, "history": 0, "feed_quotes": 0, "rest_quotes": 0, "late_start": 0}
         self._circuits: Dict[str, Tuple[Optional[float], Optional[float]]] = {}  # symbol -> (upper, lower)
         # the morning-bar backfill: stocks waiting, in the order the scan asked for them
         self._lock = threading.Lock()
@@ -516,6 +619,8 @@ class StreamingMarketData:
                 f"from Angel One {self.served['rest_quotes']}")
         if self._pending:
             feed += f"; morning bars loading for {len(self._pending)}"
+        if self.served["late_start"]:
+            feed += f"; checked on the feed's bars and VWAP while loading {self.served['late_start']}"
         return f"{base}; {feed}" if base else feed
 
     def intraday_candles(self, instrument: Instrument, now: datetime) -> List[Candle]:
@@ -549,6 +654,12 @@ class StreamingMarketData:
                 with self._lock:
                     self._pending.setdefault(str(instrument.token), (instrument, cov))
                     waiting = len(self._pending)
+                done = closed_candles(live, now)
+                if len(done) >= LATE_START_BARS and all(c.vwap for c in done):
+                    # meanwhile: the feed's own bars since it connected, each with the exchange's VWAP
+                    # for the whole day, which the strategy uses in place of one computed from bars
+                    self.served["late_start"] += 1
+                    return live
                 raise BarsPending(f"{instrument.symbol}: morning bars still loading ({waiting} stocks waiting)")
             cached = self._fetch_morning(instrument, now, cov)
         else:

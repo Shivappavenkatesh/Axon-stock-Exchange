@@ -13,7 +13,7 @@ from typing import Optional
 from axon.alerts import Alerter
 from axon.broker.base import RateLimiter
 from axon.broker.paper import PaperBroker
-from axon.clock import TradingCalendar
+from axon.clock import IST, TradingCalendar
 from axon.config import Settings, load_settings
 from axon.costs import CostModel
 from axon.engine import Engine
@@ -41,6 +41,7 @@ class Axon:
     stream_enabled: bool = False      # the live feed (settings.live_stream, and real Angel One data)
     _stream: Optional[object] = None
     _prices: Optional[object] = None  # the Market page snapshot writer (axon/live_prices.py)
+    feed_names: Optional[dict] = None  # token -> (symbol, name) of every stock on the live feed
     _market: Optional[object] = None
     orb_planner: Optional[object] = None  # the opening-range setups, when intraday runs that strategy
     agents: Optional[object] = None       # the eight agents and their message board (axon/agents.py)
@@ -86,12 +87,47 @@ class Axon:
             if watch is not None:
                 self._stream.builder.listeners.append(watch.on_tick)
             self._prices = PriceSnapshot(snapshot_path(self.settings.feed_bars_dir), self._stream.builder, names)
+            self.feed_names = names
+            self.engine.movers = self.make_movers()
+            self.engine.today = self.make_today()
         self._stream.start()
         self._prices.start()
         md = self.market_data()
         if hasattr(md, "start_backfill"):
             md.start_backfill()  # a late start's morning bars, fetched in the background
         return True
+
+    def make_movers(self):
+        """Stocks outside the lists moving today (axon/movers.py), from the live feed: for the lab."""
+        from axon.movers import find
+
+        def movers(now, exclude):
+            names = self.feed_names or {}
+            stats = self._stream.builder.day_stats(now.astimezone(IST).date()) if self._stream is not None else {}
+            normals = self.ledger.latest_adtvs([s for s, _ in names.values() if s])
+            return find(stats, names, normals, now, exclude=exclude)
+
+        return movers
+
+    def make_today(self):
+        """symbol -> its move today (%), traded value so far and pace against normal, from the feed."""
+        from axon.movers import pace, traded_value
+
+        def today(now):
+            names = self.feed_names or {}
+            stats = self._stream.builder.day_stats(now.astimezone(IST).date()) if self._stream is not None else {}
+            normals = self.ledger.latest_adtvs([s for s, _ in names.values() if s])
+            out = {}
+            for token, (price, _ts, prev, volume, vwap) in stats.items():
+                sym = names.get(str(token), ("", ""))[0]
+                if not sym:
+                    continue
+                value = traded_value(volume, vwap, price)
+                out[sym] = {"change": (price / prev - 1) * 100 if prev else None, "value": value,
+                            "pace": pace(value, normals.get(sym), now)}
+            return out
+
+        return today
 
     def market_list(self):
         """The market list's (symbol, token, name) in rank order; [] when it is off or not built yet."""
