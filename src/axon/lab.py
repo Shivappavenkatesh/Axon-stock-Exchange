@@ -1,6 +1,6 @@
 """The lab book: every signal the strategies give, taken, with no limits.
 
-The paper book is the rehearsal for live money: ₹1 crore, its allocations, its brakes, its
+The paper book is the rehearsal for live money: ₹10 crore (since 30 Dec 2026; was ₹1 crore), its allocations, its brakes, its
 cost test and its market filter. Its results are the ones the pass tests and the LIVE
 decision use. But those rules also hide what the strategies would have done: a trade the
 cost test refused, or one the VIX filter or the daily loss stop held back, is never seen.
@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 
 BOOK = "lab"
 LAB_CAPITAL = 1_000_000_000.0  # ₹100 crore: the lab's money never limits a trade
-SIZING_CAPITAL = 10_000_000.0  # trades are sized on the paper book's value; this when it has none
+SIZING_CAPITAL = 100_000_000.0  # trades are sized on the paper book's value; this when it has none
 
 
 def default_path(db_path: Path) -> Path:
