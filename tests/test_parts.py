@@ -76,6 +76,9 @@ def test_swing_buys_once_a_day_at_its_decision_time(swing):
 
 
 def test_swing_sells_half_at_target_then_trails_under_the_20_day_average(swing):
+    # the rules before 30 Dec 2026 (still settings); the owner's hold-winners rule: test_swing_hold_winners.py
+    strat = swing.engine.strategies[Part.SWING]
+    strat.r = dataclasses.replace(strat.r, hold_winners=False, trail_start_pct=0.0)
     swing.engine.run_cycle(at(15, 15))
     p = swing_positions(swing)[0]
     qty = p.quantity

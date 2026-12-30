@@ -71,7 +71,8 @@ def classify(outcome: str) -> Tuple[str, str]:
 
 def build_rows(*, now: datetime, book: str, part: str, strategy: str, universe: Sequence, eligible: Iterable[str],
                scan: Dict[str, Dict], evaluated: Iterable[str], signals: Sequence[Tuple[object, str]],
-               explain=None, sectors: Optional[Dict[str, str]] = None) -> List[dict]:
+               explain=None, sectors: Optional[Dict[str, str]] = None,
+               factors: Optional[Dict[str, Dict[str, float]]] = None) -> List[dict]:
     """One row per universe symbol.
 
     eligible   symbols that were candidates this cycle
@@ -100,6 +101,8 @@ def build_rows(*, now: datetime, book: str, part: str, strategy: str, universe: 
             score = sig.score
             price = sig.price
             detail = {"signal": sig.reason, "stop": sig.stop, "target": sig.target}
+            if factors and sym in factors:  # what else was true of the stock then (30 Dec 2026)
+                detail["factors"] = factors[sym]
         elif sym not in eligible:
             outcome, reason = "liquidity_or_surveillance", "not eligible for this part (tier, surveillance or restricted list)"
         elif sym in evaluated:

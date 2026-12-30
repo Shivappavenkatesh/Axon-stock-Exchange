@@ -19,7 +19,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import List, Optional, Sequence
 
-from axon.clock import IST, parse_hhmm
+from axon.sizing import capped_stop
+from axon.clock import IST, MARKET_OPEN, parse_hhmm
 from axon.config import IntradayRules
 from axon.indicators import atr, vwap_series
 from axon.models import Candle, ExitRequest, Instrument, Part, Position, Signal
@@ -28,6 +29,15 @@ from axon.strategies.base import MarketView, take_profit
 
 CANDLE_MINUTES = 5
 
+
+
+def day_vwaps(candles: Sequence[Candle]) -> List[float]:
+    """The day's VWAP at each bar. Bars from the open: computed from the bars, as researched. Bars
+    that start later (a late start, 30 Dec 2026) cannot give the day's VWAP, so the exchange's own,
+    carried on each live-feed bar, is used when every bar has it."""
+    if candles and candles[0].start.astimezone(IST).time() > MARKET_OPEN and all(c.vwap for c in candles):
+        return [c.vwap for c in candles]
+    return vwap_series(candles)
 
 class IntradayVwapStrategy:
     part = Part.INTRADAY
@@ -69,7 +79,7 @@ class IntradayVwapStrategy:
                 candles = view.intraday[pos.symbol] or []
                 after_entry = [c for c in candles if c.start >= pos.entry_ts]
                 if after_entry:
-                    vwap = vwap_series(candles)[-1]
+                    vwap = day_vwaps(candles)[-1]
                     if candles[-1].close < vwap:
                         out.append(ExitRequest(pos.id, f"closed below VWAP ({candles[-1].close:.2f} < {vwap:.2f})"))
             elif quote.vwap and view.now - pos.entry_ts >= timedelta(minutes=CANDLE_MINUTES) and price < quote.vwap:
@@ -114,7 +124,7 @@ class IntradayVwapStrategy:
 
         if len(candles) < max(4, self.r.atr_period // 2):
             return no(f"candles: {len(candles)} closed, needs {max(4, self.r.atr_period // 2)}")
-        vwaps = vwap_series(candles)
+        vwaps = day_vwaps(candles)
         if price <= vwaps[-1]:
             return no(f"VWAP: price {price:.2f} not above VWAP {vwaps[-1]:.2f}")
         last3 = list(zip(candles[-3:], vwaps[-3:]))
@@ -127,6 +137,7 @@ class IntradayVwapStrategy:
         if a is None or a <= 0:
             return no("ATR unavailable")
         stop = price - self.r.stop_atr * a
+        stop = capped_stop(price, stop, self.r.stop_max_pct)
         target = price + self.r.target_atr * a
         momentum = (cur.close - candles[-4].close) / candles[-4].close
         above = (price - vwaps[-1]) / vwaps[-1]

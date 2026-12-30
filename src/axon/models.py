@@ -72,6 +72,8 @@ class Candle:
     low: float
     close: float
     volume: float
+    vwap: Optional[float] = None        # the live feed only: the exchange's VWAP for the day at the bar's last tick
+    day_volume: Optional[float] = None  # the live feed only: the day's volume at the bar's last tick
 
 
 @dataclass(frozen=True)

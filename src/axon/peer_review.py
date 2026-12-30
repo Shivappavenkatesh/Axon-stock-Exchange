@@ -89,7 +89,8 @@ def review_intraday(rows: Sequence[dict], bars_for: Callable[[str], List[Candle]
     for sym, r in sorted(best.items()):
         g = _group(r["outcome"])
         item = {"symbol": sym, "sector": r.get("sector") or "", "outcome": r["outcome"], "reason": r["reason"],
-                "time": r["ts"][11:16], "price": r["price"], "rank": r["rank"]}
+                "time": r["ts"][11:16], "price": r["price"], "rank": r["rank"], "score": r.get("score"),
+                "factors": factors_of(r)}
         if g != "not evaluated" and r["price"]:
             o = intraday_outcome(bars_for(sym), datetime.fromisoformat(r["ts"]), r["price"])
             if o is not None:
@@ -125,10 +126,46 @@ def review_intraday(rows: Sequence[dict], bars_for: Callable[[str], List[Candle]
                       "peers": len(vals), "peer_net": statistics.fmean(vals) if vals else None})
     cycles = len({r["ts"] for r in rows})
     counts = Counter(r["outcome"] for r in best.values())
-    return {"cycles": cycles, "counts": dict(counts), "groups": groups,
+    signals = groups.get("filled", []) + groups.get("qualified, not bought", [])
+    splits = {k: summary(v) for k, v in signal_splits(signals).items()}
+    return {"cycles": cycles, "counts": dict(counts), "groups": groups, "splits": splits,
             "summary": {g: summary([i["net"] for i in items if "net" in i]) for g, items in groups.items()}
             | {"evaluated universe (from first cycle)": summary(universe)},
             "sector_peers": peers}
+
+
+TOP_N = 5
+FACTORS = ("score", "change", "pace", "sector")  # the strategy's score, then axon/engine.py signal_factors
+FACTOR_NAMES = {"score": "the strategy's score", "change": "its move so far today",
+                "pace": "today's trading against its normal pace", "sector": "its sector's move today"}
+
+
+def factors_of(row: dict) -> Dict[str, float]:
+    try:
+        return dict((json.loads(row.get("detail") or "{}") or {}).get("factors") or {})
+    except (TypeError, ValueError):
+        return {}
+
+
+def signal_splits(items: Sequence[dict]) -> Dict[str, List[float]]:
+    """Among the signals of one day (each with net, rank, score, factors): the top 5 by rank
+    against the others, and for each factor the higher half against the lower half."""
+    out: Dict[str, List[float]] = {}
+    ranked = [i for i in items if i.get("net") is not None and i.get("rank")]
+    if ranked:
+        out[f"top {TOP_N}"] = [i["net"] for i in ranked if i["rank"] <= TOP_N]
+        out["other signals"] = [i["net"] for i in ranked if i["rank"] > TOP_N]
+    for f in FACTORS:
+        vals = [(i["score"] if f == "score" else (i.get("factors") or {}).get(f), i["net"]) for i in items
+                if i.get("net") is not None]
+        vals = [(v, n) for v, n in vals if v is not None]
+        if len(vals) < 4:
+            continue
+        mid = statistics.median(v for v, _ in vals)
+        hi, lo = [n for v, n in vals if v > mid], [n for v, n in vals if v <= mid]
+        if hi and lo:
+            out[f"{f}: higher half"], out[f"{f}: lower half"] = hi, lo
+    return {k: v for k, v in out.items() if v}
 
 
 def review_swing(history: Sequence[dict], day: date, costs: CostModel, capital: float) -> dict:
@@ -154,6 +191,7 @@ def review_swing(history: Sequence[dict], day: date, costs: CostModel, capital: 
                 continue
             start = best_of_day(by_day[days[i - h]])
             groups: Dict[str, List[float]] = defaultdict(list)
+            signals: List[dict] = []
             for sym, r in start.items():
                 if r["outcome"] in NOT_EVALUATED or not r["price"] or sym not in now_price:
                     continue
@@ -161,6 +199,10 @@ def review_swing(history: Sequence[dict], day: date, costs: CostModel, capital: 
                 net = (now_price[sym] / r["price"] - 1) * 100 - c
                 groups[_group(r["outcome"])].append(net)
                 groups["evaluated universe"].append(net)
+                if r["outcome"] in QUALIFIED:
+                    signals.append({"net": net, "rank": r.get("rank"), "score": r.get("score"), "factors": factors_of(r)})
+            for name, xs in signal_splits(signals).items():
+                groups[name] = xs
             matured[h] = {"from": days[i - h], "summary": {g: summary(v) for g, v in groups.items()}}
     return {"decision": decision, "matured": matured}
 
@@ -206,6 +248,13 @@ def render(report: dict) -> str:
                 L.append(f"| {i['symbol']} | {i['sector']} | {i['time']} | {i['price'] or 0:.2f} | {i['outcome']} | "
                          f"{(i['reason'] or '')[:70]} | {net} | {_f(i.get('mfe'))} | {_f(i.get('mae'))} | "
                          f"{_f(i.get('actual_pct'))} |")
+        splits = intr.get("splits") or {}
+        if splits:
+            L += ["", "### Do the top candidates pick better? (signals only; one day proves nothing)", "",
+                  "| group | signals | avg net | win % |", "|---|---|---|---|"]
+            for g, s in splits.items():
+                if s.get("n"):
+                    L.append(f"| {g} | {s['n']} | {_f(s['mean'])} | {s['win_pct']:.0f} |")
         if intr["sector_peers"]:
             L += ["", "### Bought stocks against their sector peers (same window, net)", "",
                   "| stock | sector | net | peers | peers' avg net |", "|---|---|---|---|---|"]
@@ -242,6 +291,7 @@ def render(report: dict) -> str:
                     L.append(f"| {h} | {m['from']} | {g} | {s['n']} | {_f(s['mean'])} | "
                              f"{_f(s['ci95']) if s['ci95'] is not None else '-'} |")
         L.append("")
+    L += render_movers(report)
     return "\n".join(L)
 
 
@@ -263,6 +313,97 @@ def build(ledger, day: date, book: str, bars_for: Callable[[str], List[Candle]],
     if swing_rows:
         report["swing"] = review_swing(swing_rows, day, costs, capital)
     return report
+
+
+# ---------------------------------------------------------------- top movers we did not buy (30 Dec 2026)
+TOP_MOVERS = 20
+AFTER_1PM = 13 * 60  # minutes since midnight
+
+
+def mover_reason(sym: str, *, bought: set, lab_movers: set, on_list: set, surveillance: set, normal: Optional[float],
+                 tier_b_min: float, decision: Optional[dict], upper: bool) -> str:
+    """The first reason a top mover was not bought by the paper book, in a fixed order."""
+    if sym in bought:
+        return "bought"
+    if sym in surveillance:
+        return "on the surveillance list"
+    if sym not in on_list:
+        if normal is not None and normal < tier_b_min:
+            why = f"normally trades too little (₹{normal / 1e7:.2f} cr a day)"
+        else:
+            why = "not on the intraday list"
+        return why + ("; the lab took it as a mover" if sym in lab_movers else "")
+    if upper:
+        return "at its upper price limit"
+    if decision is None:
+        return "on the list, never checked today"
+    group = _group(decision["outcome"])
+    return f"{group}: {(decision.get('reason') or decision['outcome'])[:80]}"
+
+
+def top_movers(tape_day: Dict[str, dict], *, n: int = TOP_MOVERS, **why) -> List[dict]:
+    """The day's biggest gainers among shares, each with the reason the paper book did not buy it.
+    `why`: bought, lab_movers, on_list, surveillance, tier_b_min, decisions (symbol -> best row),
+    limits (symbol -> upper limit or None), price_at_1pm (symbol -> price or None)."""
+    rows = []
+    for sym, d in tape_day.items():
+        if not sym.endswith("-EQ") or not d.get("prev_close") or not d.get("close"):
+            continue
+        rows.append((d["close"] / d["prev_close"] - 1, sym, d))
+    out = []
+    limits, at_1pm, decisions = why.get("limits", {}), why.get("price_at_1pm", lambda s: None), why.get("decisions", {})
+    for change, sym, d in sorted(rows, reverse=True)[:n]:
+        upper = limits.get(sym)
+        at_upper = bool(upper) and d["close"] >= upper * 0.995
+        p13 = at_1pm(sym)
+        late = p13 is not None and change > 0 and (p13 / d["prev_close"] - 1) < change / 3
+        value = (d.get("day_volume") or 0) * (d.get("vwap") or d["close"])
+        reason = mover_reason(sym, bought=why.get("bought", set()), lab_movers=why.get("lab_movers", set()),
+                              on_list=why.get("on_list", set()), surveillance=why.get("surveillance", set()),
+                              normal=d.get("normal_value"), tier_b_min=why.get("tier_b_min", 5e7),
+                              decision=decisions.get(sym), upper=at_upper)
+        notes = [x for x, on in (("closed at its upper price limit", at_upper and reason != "at its upper price limit"),
+                                 ("most of the rise came after 13:00", late)) if on]
+        out.append({"symbol": sym, "change": change * 100, "close": d["close"], "value": value,
+                    "normal": d.get("normal_value"), "reason": reason, "notes": notes})
+    return out
+
+
+def movers_tally(folder: Path, book: str, today: List[dict]) -> Dict[str, int]:
+    """How often each reason comes up across the daily reports (the first part of the reason)."""
+    days: Dict[str, List[dict]] = {}
+    for f in sorted(Path(folder).glob(f"peer_review_*_{book}.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("top_movers"):
+            days[data["day"]] = data["top_movers"]
+    tally: Counter = Counter()
+    for rows in list(days.values()) + [today]:
+        for r in rows:
+            tally[r["reason"].split(":")[0].split(" (")[0].split(";")[0]] += 1
+    return {"days": len(days) + 1, "reasons": dict(tally.most_common())}
+
+
+def render_movers(report: dict) -> List[str]:
+    rows = report.get("top_movers")
+    if not rows:
+        return []
+    L = ["## Top movers of the day", "",
+         "The day's 20 biggest gainers among the shares on the live feed, and why the paper book did not buy "
+         "each one. Reasons in a fixed order: bought, surveillance list, outside the intraday list (normally "
+         "too little trading, or not on it), at the upper price limit, then the furthest rule reached today.", "",
+         "| stock | change | traded today | normally a day | reason | notes |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        normal = f"₹{r['normal'] / 1e7:.2f} cr" if r.get("normal") else "-"
+        L.append(f"| {r['symbol']} | {r['change']:+.2f}% | ₹{r['value'] / 1e7:.2f} cr | {normal} | {r['reason']} | "
+                 f"{'; '.join(r['notes'])} |")
+    t = report.get("top_movers_tally")
+    if t:
+        L += ["", f"Across {t['days']} day(s), the reasons top movers were not bought: "
+              + ", ".join(f"{k} {v}" for k, v in t["reasons"].items()) + "."]
+    return L + [""]
 
 
 def write(report: dict, folder: Path) -> Path:
@@ -349,11 +490,69 @@ def run_for_day(axon, now: datetime) -> List[Path]:
     def bars_for(sym: str) -> List[Candle]:
         return store.days(sym, day, day).get(day, [])
 
+    tape_day: Dict[str, dict] = {}
+    try:
+        tape_note, tape_day = _save_tape(axon, now)
+        note = f"{note}; {tape_note}" if note else tape_note
+    except Exception as exc:  # noqa: BLE001 - the review still runs without the tape
+        note = f"{note}; market tape not saved: {exc}"
+
     out = []
     books = sorted({m.book for m in axon.ledger.modes().values() if m is not Mode.OFF})
     for book in books:
         if not axon.ledger.decisions(book, day):
             continue
         report = build(axon.ledger, day, book, bars_for, CostModel(axon.settings.costs), bars_note=note)
+        if tape_day:
+            try:
+                report["top_movers"] = _top_movers_for(axon, book, day, tape_day)
+                report["top_movers_tally"] = movers_tally(axon.settings.reports_dir, book, report["top_movers"])
+            except Exception as exc:  # noqa: BLE001
+                report["top_movers_note"] = f"top movers not reviewed: {exc}"
         out.append(write(report, axon.settings.reports_dir))
     return out
+
+
+def _save_tape(axon, now: datetime):
+    """Every feed stock's bars and day into data/market_tape.sqlite3; returns (note, the day's rows)."""
+    from axon.movers import MarketTape, default_tape_path, save_tape
+
+    names = getattr(axon, "feed_names", None) or {}
+    stream = getattr(axon, "_stream", None)
+    if stream is None or not names:
+        return "market tape: live feed off", {}
+    tape = MarketTape(default_tape_path(axon.settings.db_path))
+    normals = axon.ledger.latest_adtvs([s for s, _ in names.values() if s])
+    note = save_tape(stream, names, normals, tape, now)
+    return note, tape.day(now.astimezone(IST).date())
+
+
+def _top_movers_for(axon, book: str, day: date, tape_day: Dict[str, dict]) -> List[dict]:
+    from axon.models import Instrument
+    from axon.movers import MarketTape, default_tape_path
+
+    tape = MarketTape(default_tape_path(axon.settings.db_path))
+    engine = axon.engine
+    bought = set()
+    for part in (Part.INTRADAY, Part.SWING):
+        bought |= set(axon.ledger.symbols_entered_today(book, part, day))
+    on_list = {i.symbol for i in engine.intraday_universe}
+    lab_movers = set()
+    if engine.lab is not None:
+        lab_movers = set(engine.lab.ledger.symbols_entered_today("lab", Part.INTRADAY, day)) - on_list
+    decisions = best_of_day(axon.ledger.decisions(book, day, Part.INTRADAY))
+    gainers = sorted((d["close"] / d["prev_close"] - 1, s) for s, d in tape_day.items()
+                     if s.endswith("-EQ") and d.get("prev_close") and d.get("close"))[-TOP_MOVERS:]
+    tokens = {sym: tok for tok, (sym, _) in (axon.feed_names or {}).items()}
+    insts = [Instrument(s, tokens[s], "NSE") for _, s in gainers if s in tokens]
+    limits: Dict[str, Optional[float]] = {}
+    try:  # the upper price limits (the feed does not send them)
+        md = axon.market_data()
+        got = getattr(md, "base", md).quotes(insts, datetime.now(IST))
+        limits = {s: q.upper_circuit for s, q in got.items()}
+    except Exception:  # noqa: BLE001 - reviewed without the limits
+        pass
+    return top_movers(tape_day, bought=bought, lab_movers=lab_movers, on_list=on_list,
+                      surveillance=set(engine.surveillance), tier_b_min=axon.settings.tiers.tier_b_min,
+                      decisions=decisions, limits=limits,
+                      price_at_1pm=lambda s: tape.price_at(s, day, AFTER_1PM))

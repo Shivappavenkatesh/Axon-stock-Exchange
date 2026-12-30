@@ -165,6 +165,8 @@ def tmp_settings(tmp_path, monkeypatch):
     events = tmp_path / "events.csv"
     events.write_text("date,kind,symbol,name\n")  # no known events unless a test adds them
     s = load_settings()
+    # the fake prices are built for the ATR stop; the 1% cap (owner, 30 Dec 2026) is tested in test_stop_max_pct.py
+    s = dataclasses.replace(s, intraday=dataclasses.replace(s.intraday, stop_max_pct=0.0))
     return dataclasses.replace(s, db_path=tmp_path / "axon.sqlite3", reports_dir=tmp_path / "reports",
                                events_file=events,
                                universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",
