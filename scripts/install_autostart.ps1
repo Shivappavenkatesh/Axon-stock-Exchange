@@ -28,8 +28,11 @@ $action = New-ScheduledTaskAction -Execute "powershell.exe" `
     -WorkingDirectory $repo
 $weekday = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday -At "08:30"
 $logon = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+# 18 hours: the day runs from the start (07:30 at logon on 31 Dec) through the learner, the nightly daily
+# store (about 2.5 hours) and the swing challenger, to about 19:00. The old 10-hour limit ended the
+# script at 17:30 on 31 Dec mid-download; the store finished on its own but the challenger never ran.
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 10)
+    -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 18)
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 
 Register-ScheduledTask -TaskName $name -Action $action -Trigger @($weekday, $logon) -Settings $settings `
