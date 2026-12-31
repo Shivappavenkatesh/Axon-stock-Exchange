@@ -240,6 +240,13 @@ class BarBuilder:
             return {t: (p, ts, self.prev_close.get(t), self._last_volume.get(t), self.avg_price.get(t))
                     for t, (p, ts) in self._last_price.items() if ts.date() == day}
 
+    def newest(self, day: date) -> Optional[datetime]:
+        """The time of the newest price from any stock today (the Data agent's stale-price alarm)."""
+        with self._lock:
+            if self._day != day or not self._last_ts:
+                return None
+            return max(self._last_ts.values())
+
     def tokens_seen(self, day: date) -> int:
         """How many stocks have sent a price today (pre-open included)."""
         with self._lock:

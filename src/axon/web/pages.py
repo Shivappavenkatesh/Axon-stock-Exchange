@@ -250,7 +250,7 @@ def home_screen() -> None:
     mood, mood_s = _mood(ledger, settings, cal, book, now)
     nxt = views.next_up(ledger, settings, cal, book, now, n=1)
     market = ui.kcard("Market today", ui.rows3(
-        [("Mood", mood_s, mood, "")]
+        [("Mood (for information)", mood_s, mood, "")]  # charter: the mood never changes a trade
         + ([("Next up", nxt[0][1], nxt[0][0], "")] if nxt else [])
         + [("After close", "Daily report and checks", "15:35", "")]))
     safety = ui.kcard("Safety", ui.rows3([
@@ -321,7 +321,7 @@ def home_screen() -> None:
                 _html(safety)
 
     # ---- phone (C01 / C07 / C08)
-    cols3 = (f'<hr class="ax-hr"><div class="ax-cols3"><div><div class="v">{ui.esc(mood)}</div><div class="l">Market'
+    cols3 = (f'<hr class="ax-hr"><div class="ax-cols3"><div><div class="v">{ui.esc(mood)}</div><div class="l">Market mood (info)'
              f'</div></div><div><div class="v">{len([h for h in held if h["part"] != "core"])} open</div>'
              f'<div class="l">Open</div></div><div><div class="v">{"None" if sf["level"] == 0 else "On"}</div>'
              f'<div class="l">Brakes</div></div></div>')

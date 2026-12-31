@@ -634,8 +634,18 @@ def agents(ledger: Ledger, now: datetime, agent: str = "All", limit: int = 120) 
                  f"code {gate[0]['fingerprint']}: tests {'passed' if gate[0]['passed'] else 'FAILED'} "
                  f"{gate[0]['ts'][:16].replace('T', ' ')} ({gate[0]['detail'][:90]})")
     register = ledger.strategies() if hasattr(ledger, "strategies") else []
+    try:  # the charter's proposals and the owner's decisions (axon/proposals.py), read-only here
+        from axon.proposals import decided, open_proposals
+
+        proposals = [{"id": m["id"], "what": m["subject"], "why": m["body"].get("why", ""), "ts": m["ts"][:10]}
+                     for m in open_proposals(ledger)]
+        decisions = [{"what": d["proposal"], "decision": d["body"].get("decision", ""), "ts": d["ts"][:10]}
+                     for d in decided(ledger, limit=20)]
+    except Exception:  # noqa: BLE001 - the page must still show
+        proposals, decisions = [], []
     return {"cards": cards, "trail": trail, "board": board, "running": running,
-            "messages_today": len(today), "gate": gate_line, "register": register}
+            "messages_today": len(today), "gate": gate_line, "register": register,
+            "proposals": proposals, "decisions": decisions}
 
 
 # ---------------------------------------------------------------------- v2: buys and sells first

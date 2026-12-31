@@ -596,6 +596,8 @@ class Engine:
         boost = self.top_pick_multiplier(mode, part, now)
         for rank, signal in enumerate(strategy.entries(ok_candidates, view)):
             sym = signal.instrument.symbol
+            if self._no_target(part, mode):
+                signal.target = None   # the lab follows the paper book's exits
             if gate:
                 outcome = f"skip {sym}: {gate}"
             elif sym in entered:
@@ -651,6 +653,8 @@ class Engine:
                            daily={}, decision=False, candidates=[i.symbol for i in ok])
         out = [f"lab: {len(found)} stocks outside the list moving today, {len(ok)} not at their upper limit"]
         for signal in strategy.entries([i for i in ok if i.symbol in m_candles], mview):
+            if self._no_target(Part.INTRADAY, Mode.PAPER):
+                signal.target = None
             sym = signal.instrument.symbol
             m = by_sym[sym]
             out.append(lab.enter(signal, f"skip {sym}: outside the list, moving today ({m.pace:.0f}x normal)",
@@ -1015,7 +1019,7 @@ class Engine:
 
     def candidates(self, part: Part) -> List[Instrument]:
         # paper intraday may also trade tier B (settings.intraday_min_tier); LIVE always needs tier A
-        tier_b = (part is Part.INTRADAY and self.s.intraday_min_tier == "B"
+        tier_b = (part is Part.INTRADAY and self.s.intraday_min_tier == "B" and not self.s.paper_equals_live
                   and self.ledger.modes().get(Part.INTRADAY) is Mode.PAPER)
         adtv = self.ledger.latest_adtvs([i.symbol for i in self.universe_for(part)])
         out = []
@@ -1377,10 +1381,43 @@ class Engine:
         r = self.s.intraday
         return PartRules(r.risk_pct, r.capital_cap_pct, r.adtv_cap_pct)
 
+    def research_edge(self, part: Part) -> Optional[float]:
+        """Research's tested net edge for the part, % a trade (reports/expectations.json, weekly), or None."""
+        import json
+
+        path = self.s.reports_dir / "expectations.json"
+        try:
+            got = json.loads(path.read_text(encoding="utf-8")).get(part.value) or {}
+            v = got.get("avg_net_pct")
+            return float(v) if v is not None and int(got.get("trades") or 0) > 0 else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def a_grade(self, part: Part, value: float, rt_cost: float) -> Optional[str]:
+        """Charter: only A-grade trades - expected net (Research's tested edge x the trade's value) at least
+        a_grade_multiple x the round-trip cost. A quarter-Kelly size is zero for an edge at or below 0, so an
+        unproven or losing strategy takes no trade. Returns why not, or None."""
+        edge = self.research_edge(part)
+        k = self.s.playbook.a_grade_multiple
+        if edge is None:
+            return f"not A-grade: no tested edge for {part.value} from Research"
+        expected = edge / 100.0 * value
+        if edge <= 0 or expected < k * rt_cost:
+            return (f"not A-grade: tested edge {edge:+.2f}% a trade, expected {expected:+,.0f} vs {k:g}x cost "
+                    f"{k * rt_cost:,.0f}")
+        return None
+
+    def _no_target(self, part: Part, mode: Mode) -> bool:
+        """Owner, 31 Dec 2026: intraday has no target; it sells on a 5-minute close below VWAP, the
+        stop or the 14:45 exit. Every book (paper equals LIVE); `intraday.use_target` brings it back."""
+        return part is Part.INTRADAY and not self.s.intraday.use_target
+
     def top_pick_multiplier(self, mode: Mode, part: Part, now: datetime) -> float:
         """Size for the cycle's top picks: paper only, and off once the peer review's across-days
         check has 20+ days showing the top 5 not beating the other signals (or confirmed worse)."""
         mult = self.s.top_pick_size
+        if self.s.paper_equals_live:  # charter: a paper-only size-up is a difference from LIVE
+            return 1.0
         if mode is not Mode.PAPER or part not in (Part.INTRADAY, Part.SWING) or mult <= 1.0:
             return 1.0
         day = now.date()
@@ -1405,7 +1442,9 @@ class Engine:
         rules = self.rules_for(signal.part)
         if mode is not Mode.PAPER:
             size_mult = 1.0   # top-pick size-up is a paper test only
-        size = size_position(capital=capital, price=signal.price, stop=signal.stop, risk_pct=rules.risk_pct,
+        pb = self.s.playbook
+        risk_pct = min(rules.risk_pct, pb.max_risk_pct) if pb.on and signal.part is not Part.CORE else rules.risk_pct
+        size = size_position(capital=capital, price=signal.price, stop=signal.stop, risk_pct=risk_pct,
                              capital_cap_pct=rules.capital_cap_pct * size_mult, adtv=self.ledger.latest_adtv(sym),
                              adtv_cap_pct=rules.adtv_cap_pct * size_mult,
                              risk_multiplier=approval.risk_multiplier * size_mult)
@@ -1424,15 +1463,22 @@ class Engine:
         product = OrderIntent(signal.part, mode, signal.instrument, Side.BUY, qty, signal.price).product
         passes, rt_cost = costs.passes_cost_test(product, signal.price, qty, planned_risk, signal.instrument.exchange)
         waived = (not passes and signal.part is Part.INTRADAY and mode is Mode.PAPER
-                  and not self.s.intraday.cost_test)
+                  and not self.s.intraday.cost_test and not self.s.paper_equals_live)
         if not passes:
             self.ledger.log_event(now, "cost_test", f"{sym}: round trip {rt_cost:.2f} > "
                                   f"{self.s.costs.max_cost_to_risk:.0%} of risk {planned_risk:.2f}"
                                   + (" (paper: cost test off, trade taken)" if waived else ""))
             if not waived:
                 return f"skip {sym}: cost test failed ({rt_cost:.0f} vs risk {planned_risk:.0f})"
+        if pb.on and signal.part is not Part.CORE:
+            why = self.a_grade(signal.part, qty * signal.price, rt_cost)
+            if why:
+                self.ledger.log_event(now, "a_grade", f"{sym}: {why}")
+                return f"skip {sym}: {why}"
         strategy = self.strategies.get(signal.part)
-        if signal.target is None and hasattr(strategy, "target_for"):
+        if self._no_target(signal.part, mode):
+            signal.target = None   # owner 31 Dec 2026: paper intraday holds winners (VWAP exit, stop, 14:45)
+        elif signal.target is None and hasattr(strategy, "target_for"):
             signal.target = strategy.target_for(signal, rt_cost / planned_risk)
         quote = quotes.get(sym) or Quote(sym, signal.price, now)
         reason = signal.reason + (f" (top pick, {size_mult:g}x size)" if size_mult > 1.0 else "")

@@ -106,7 +106,7 @@ def test_any_warning_alarm_halts_new_entries_in_every_active_book(system):
     system.agents.alarm("data", "data bad: no liquidity figures", "warn")
     for part in (Part.SWING, Part.INTRADAY):
         assert system.ledger.is_halted("paper", part, MONDAY.date())
-    assert any("New entries halted" in m and "/clear" in m for m in system.sent)
+    assert any("Level 2" in m and "/clear" in m for m in system.sent)
     assert "skip" in _buy(system) or "halt" in _buy(system).lower()
 
 

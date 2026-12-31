@@ -73,8 +73,9 @@ class RiskEngine:
         return 0.0
 
     def money_stops_apply(self, book: str) -> bool:
-        """The money limits stop trading in LIVE (and tests/backtests); in paper they only alert."""
-        return book != "paper" or self.s.paper_money_stops
+        """The money limits stop trading in LIVE (and tests/backtests). In paper too while paper
+        equals LIVE (charter, 31 Dec 2026); otherwise in paper they only alert."""
+        return book != "paper" or self.s.paper_money_stops or self.s.paper_equals_live
 
     @staticmethod
     def unbraked(state: BrakeState) -> BrakeState:
@@ -160,6 +161,8 @@ class RiskEngine:
         return pnl
 
     def profit_lock_pct(self, part: Part) -> float:
+        if self.s.playbook.on:
+            return 0.0  # charter: the 20% ceiling (no new trades) replaces the 5% profit lock
         if part is Part.INTRADAY:
             return self.s.intraday.daily_profit_lock_pct
         if part is Part.SWING:
@@ -254,7 +257,71 @@ class RiskEngine:
         if exposure >= sleeve:
             return Approval(False, f"{part.value} already uses its {self.s.capital_split[part]:.0f}% allocation")
         multiplier = brakes.risk_multiplier if part in SATELLITES else 1.0
+        if part in SATELLITES and self.s.playbook.on and book in ("paper", "live"):
+            ok, why, mult = self.playbook_check(part, book, now, capital)
+            if not ok:
+                return Approval(False, why)
+            multiplier *= mult
         return Approval(True, "approved", multiplier)
+
+    # ---------------------------------------------------------------- the daily playbook (charter)
+    DAILY_STOP = "playbook daily stop"
+    PROTECT = "playbook protect"
+
+    def satellite_day_pnl(self, book: str, now: datetime) -> float:
+        return self.day_pnl(book, Part.SWING, now) + self.day_pnl(book, Part.INTRADAY, now)
+
+    def losing_streak(self, book: str, day: date) -> int:
+        """Losing days in a row before `day`, by the swing and intraday trades closed each day."""
+        rows = self.ledger._q("SELECT substr(exit_ts,1,10) AS d, SUM(realized_pnl) AS pnl FROM positions "
+                              "WHERE book=? AND status='closed' AND part IN ('swing','intraday') "
+                              "AND substr(exit_ts,1,10) < ? GROUP BY d ORDER BY d DESC LIMIT 10",
+                              (book, day.isoformat()))
+        n = 0
+        for r in rows:
+            if (r["pnl"] or 0) >= 0:
+                break
+            n += 1
+        return n
+
+    def playbook_check(self, part: Part, book: str, now: datetime, capital: float) -> tuple:
+        """(ok, reason, size multiplier) for a new swing or intraday trade under the daily playbook."""
+        from axon.clock import parse_hhmm
+
+        pb = self.s.playbook
+        day = now.astimezone(IST).date()
+        t = now.astimezone(IST).time()
+        if part is Part.INTRADAY:
+            if not (parse_hhmm(pb.intraday_start) <= t < parse_hhmm(pb.intraday_end)):
+                return False, f"playbook: new intraday trades only {pb.intraday_start}-{pb.intraday_end}", 0.0
+            if pb.max_intraday_trades > 0 and self.ledger.entries_today(book, part, day) >= pb.max_intraday_trades:
+                return False, f"playbook: {pb.max_intraday_trades} intraday trades today already", 0.0
+        if capital <= 0:
+            return True, "", 1.0
+        pnl = self.satellite_day_pnl(book, now)
+        pct = pnl / capital * 100
+        if pct <= -pb.daily_stop_pct:
+            reason = f"{self.DAILY_STOP}: swing + intraday {pct:+.2f}% today (limit -{pb.daily_stop_pct:g}%)"
+            for p in SATELLITES:
+                self.ledger.halt_part_for_day(book, p, day, now, reason)
+            return False, reason, 0.0
+        if pct >= pb.ceiling_pct:
+            return False, f"playbook ceiling: {pct:+.2f}% today (ceiling {pb.ceiling_pct:g}%)", 0.0
+        mult = 1.0
+        key = f"protect:{book}"
+        seen = self.ledger.last_beat(key)
+        reached = seen is not None and seen.astimezone(IST).date() == day
+        if pct >= pb.protect_at_pct and not reached:
+            self.ledger.beat(key, now, f"{pct:+.2f}%")
+            reached = True
+        if reached:
+            if pct <= pb.protect_floor_pct:
+                return False, (f"{self.PROTECT}: the day reached +{pb.protect_at_pct:g}% and fell back to "
+                               f"{pct:+.2f}%; no more new trades today"), 0.0
+            mult *= 0.5
+        if pb.half_after_losing_days > 0 and self.losing_streak(book, day) >= pb.half_after_losing_days:
+            mult *= 0.5
+        return True, "", mult
 
     def approve_core_buy(self, symbol: str, book: str) -> Approval:
         """The core is never stopped by the brakes, but the kill switch, the restricted and

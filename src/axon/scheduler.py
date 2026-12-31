@@ -36,11 +36,13 @@ AUDIT_SAMPLE = 10  # stocks per group in the after-close bar audit
 log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
+GATE_AT = time(8, 30)  # charter: release gate and paper-LIVE parity before anything trades
 STOP_AT = time(15, 50)
 FEED_DOWN_ALERT_MIN = 10  # minutes of feed down in market hours before the owner is told
 PAUSE_ALERT_SECONDS = 180  # ticks are 20 s apart; a longer gap means the process was frozen  # the day's work is done after the 15:35 post-close step
 BRIEF_AT = time(9, 0)
 STREAM_AT = time(9, 5)
+DATA_READY_AT = time(9, 10)  # charter: no "data ready" by now is a level 3 alarm
 POST_CLOSE_AT = time(15, 35)
 
 
@@ -126,6 +128,7 @@ class Scheduler:
         state = stream.state(now)
         a.ledger.beat("feed", now, json.dumps(state))  # for the monitor
         self._feed_alert(now, state)
+        self._feed_alarms(now, stream, state)
         slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
         if slot.minute % 30 == 0:
             market = a.market_data()
@@ -136,6 +139,9 @@ class Scheduler:
 
                 got = lag.report()
                 log.info(lag_line(got))
+                from axon.data_alarms import lag_alarm, raise_alarm
+
+                raise_alarm(a.agents, lag_alarm(got), key=f"lag:{now.date()}")
                 if got.get("prices"):
                     a.ledger.log_event(now, "price_delay", json.dumps(got))
         return stream.status(now)
@@ -162,6 +168,47 @@ class Scheduler:
                 a.alerter.send(f"Live price feed back at {now:%H:%M} after {down:.0f} min down.", now,
                                key=f"feed-back:{self._feed_down_since:%Y-%m-%d %H:%M}")
             self._feed_down_since = None
+
+    def _feed_alarms(self, now: datetime, stream, state: dict) -> None:
+        """Data alarms on the live feed (axon/data_alarms.py): stale prices, bars not complete."""
+        from axon.data_alarms import bars_alarm, raise_alarm, stale_price_alarm
+
+        a = self.axon
+        if not a.calendar.in_session(now) or now.time() < time(9, 20):
+            return
+        builder = getattr(stream, "builder", None)
+        newest = builder.newest(now.date()) if builder is not None and hasattr(builder, "newest") else None
+        wall = max(now, self.clock())  # the cycle may have run for minutes since `now`
+        raise_alarm(a.agents, stale_price_alarm(newest, wall), key=f"stale-price:{now.date()}")
+        raise_alarm(a.agents, bars_alarm(state, now), key=f"bars:{now.date()}")
+
+    def _store_check(self, now: datetime) -> Optional[str]:
+        """08:45: is the nightly daily store fresh? Level 2 swing alarm if not."""
+        from axon.data_alarms import raise_alarm, store_alarm
+
+        a = self.axon
+        eng = a.engine
+        if eng.daily_store is None:
+            return None
+        fresh = eng._store_fresh(now.date())
+        try:
+            last = eng.daily_store.last_day("NIFTY 50") if not fresh else None
+        except Exception:  # noqa: BLE001
+            last = None
+        alarm = store_alarm(fresh, last, getattr(a.settings, "daily_store_path", None))
+        raise_alarm(a.agents, alarm, key=f"store:{now.date()}")
+        return alarm[2] if alarm else None
+
+    def _ready_check(self, now: datetime) -> Optional[str]:
+        """09:10: the Data agent must have posted "data ready" today; level 3 alarm if not."""
+        from axon.data_alarms import data_ready_alarm, raise_alarm
+
+        a = self.axon
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        seen = bool(a.ledger.messages(since=start, kinds=["data.ready"], limit=1))
+        alarm = data_ready_alarm(seen, now)
+        raise_alarm(a.agents, alarm, key=f"ready:{now.date()}")
+        return alarm[2] if alarm else None
 
     def _data_check(self, now: datetime) -> str:
         from axon.agents import data_check
@@ -195,7 +242,9 @@ class Scheduler:
         if mode is Mode.OFF:
             mode = next((m for m in a.ledger.modes().values() if m is not Mode.OFF), Mode.PAPER)
         label = a.engine.nifty_status(mode, now)
-        a.agents.post("analytics", "regime", label, {"label": label}, recipient="trading")
+        # charter: the mood label is for information; only the swing strategy's own tested filter decides
+        a.agents.post("analytics", "regime", f"{label} (for information)", {"label": label, "information_only": True},
+                      recipient="trading")
         return label
 
     def _daily_report(self, now: datetime) -> str:
@@ -247,7 +296,8 @@ class Scheduler:
         """Paper only: lift today's alarm halts once Risk's all-clear holds (every agent running,
         none stuck, no alarm for ALL_CLEAR_QUIET minutes). LIVE alarm halts wait for /clear."""
         a = self.axon
-        if not a.settings.paper_alarm_auto_clear or not a.ledger.alarm_halts(now.date(), "paper"):
+        if (not a.settings.paper_alarm_auto_clear or a.settings.paper_equals_live
+                or not a.ledger.alarm_halts(now.date(), "paper")):
             return
         try:
             verdict = hub.ask("supervisor", "risk", "all_clear", {}, timeout=30, quiet=True)
@@ -304,6 +354,12 @@ class Scheduler:
             return
         t = now.time()
         active = {m for m in a.ledger.modes().values() if m is not Mode.OFF}
+        if t >= GATE_AT and t < MARKET_CLOSE and active and self._once(f"gate-start:{day}"):
+            try:
+                log.info(self._morning_gate(now))
+                self._parity_check(now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("start-of-day release gate failed to run: %s", exc)
         if t >= LIQUIDITY_AT and self._once(f"adtv:{day}"):
             for mode in active:
                 try:
@@ -311,6 +367,11 @@ class Scheduler:
                     log.info("liquidity refreshed for %d stocks (%s)", n, mode.value)
                 except Exception as exc:  # noqa: BLE001
                     a.alerter.send(f"Liquidity refresh failed ({mode.value}): {exc}", now, key=f"adtv:{day}:{mode}")
+        if t >= LIQUIDITY_AT and a.ledger.get_mode(Part.SWING) is not Mode.OFF and self._once(f"storecheck:{day}"):
+            try:
+                self._store_check(now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("daily store check failed: %s", exc)
         if (t >= LIQUIDITY_AT and a.orb_planner is not None and a.ledger.get_mode(Part.INTRADAY) in (Mode.PAPER, Mode.LIVE)
                 and self._once(f"orb:{day}")):
             try:
@@ -335,6 +396,12 @@ class Scheduler:
                 self._ask("data", "check", now, timeout=120)  # posts "data ready" or "data bad"
             except Exception as exc:  # noqa: BLE001
                 log.warning("morning data check failed: %s", exc)
+        if (DATA_READY_AT <= t < MARKET_CLOSE and active & {Mode.PAPER, Mode.LIVE}
+                and self._once(f"readycheck:{day}")):
+            try:
+                self._ready_check(now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("data-ready check failed: %s", exc)
         if MARKET_OPEN <= t < MARKET_CLOSE:
             slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
             if slot != self._last_cycle_slot:
@@ -585,9 +652,43 @@ class Scheduler:
         if res["passed"]:
             a.agents.post("supervisor", "info", f"release gate: {line}")
         else:
-            a.agents.alarm("supervisor", f"release gate: {line}; LIVE orders stay blocked on this code", "note",
-                           key=f"gate:{fp}")
+            # charter: a failed gate is level 3 (no trading on code that fails its tests)
+            a.agents.alarm("supervisor", f"release gate: {line}; fix it before the next start", 3, key=f"gate:{fp}")
         return line
+
+    def _morning_gate(self, now: datetime) -> str:
+        """Charter, 31 Dec 2026: before any trading, the code that is running must have a passing
+        release gate. Runs the tests now if it has none (about 3 minutes). A failure, or code on disk
+        that differs from the code loaded, is a level 3 alarm: nothing trades today until fixed."""
+        from axon import release_gate as rg
+
+        a = self.axon
+        if not a.settings.release_gate:
+            return "release gate switched off (AXON_RELEASE_GATE=false)"
+        if a.ledger.gate_passed(rg.LOADED):
+            return f"code {rg.LOADED}: passed"
+        if rg.fingerprint() != rg.LOADED:
+            text = (f"release gate: the running code {rg.LOADED} has no passing run and the files changed since "
+                    "Axon started; restart Axon so the gate tests the code that runs")
+            a.agents.alarm("supervisor", text, 3, key=f"gate-start:{now.date()}")
+            return text
+        res = rg.run_gate(a.ledger, now, rg.LOADED, runner=self.gate_runner or rg.run_tests)
+        line = f"code {rg.LOADED}: tests {'passed' if res['passed'] else 'FAILED'} - {res['detail'][:200]}"
+        if res["passed"]:
+            a.agents.post("supervisor", "info", f"release gate at the start: {line}")
+        else:
+            a.agents.alarm("supervisor", f"release gate at the start: {line}", 3, key=f"gate-start:{now.date()}")
+        return line
+
+    def _parity_check(self, now: datetime) -> list:
+        """Charter: paper equals LIVE. Any difference (axon/parity.py) is a level 2 alarm."""
+        from axon.parity import differences
+
+        diffs = differences(self.axon.settings)
+        if diffs:
+            self.axon.agents.alarm("supervisor", "paper differs from LIVE: " + "; ".join(diffs), 2,
+                                   key=f"parity:{now.date()}")
+        return diffs
 
     def _outside_data(self, now: datetime) -> dict:
         """Data: NSE's FII/DII figures and the day's filings for the stocks Axon trades, as facts

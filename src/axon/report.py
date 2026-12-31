@@ -39,7 +39,14 @@ def build_daily_report(ledger: Ledger, day: date, monthly_income: float = 0.0) -
         "brakes": ledger.brake_events(day=day),
         "data_problems": ledger.data_checks(day),
         "events": halts,
+        "analytics": _analytics(ledger, day),
     }
+
+
+def _analytics(ledger: Ledger, day: date) -> List[str]:
+    from axon.analytics_why import sections
+
+    return sections(ledger, day, "paper")
 
 
 def render_markdown(report: Dict) -> str:
@@ -73,6 +80,7 @@ def render_markdown(report: Dict) -> str:
               for d in report["data_problems"][:50]] or ["None."]
     lines += ["", "## Events"]
     lines += [f"- {e['ts'][11:16]} {e['kind']}: {e['detail']}" for e in report["events"][:50]] or ["None."]
+    lines += report.get("analytics") or []
     return "\n".join(lines) + "\n"
 
 

@@ -148,7 +148,7 @@ def test_intraday_scans_its_own_list_and_paper_may_take_tier_b(system):
     system.ledger.save_adtv("WIDE2-EQ", MONDAY.date(), 8e7)    # tier B
     assert [i.symbol for i in eng.candidates(Part.INTRADAY)] == ["AAA-EQ", "WIDE1-EQ"]
     assert "WIDE1-EQ" not in {i.symbol for i in eng.candidates(Part.SWING)}, "swing keeps its own list"
-    eng.s = dataclasses.replace(eng.s, intraday_min_tier="B")
+    eng.s = dataclasses.replace(eng.s, intraday_min_tier="B", paper_equals_live=False)
     assert [i.symbol for i in eng.candidates(Part.INTRADAY)] == ["AAA-EQ", "WIDE1-EQ", "WIDE2-EQ"]
     eng.ledger.modes = lambda: {Part.INTRADAY: Mode.LIVE, Part.SWING: Mode.PAPER, Part.CORE: Mode.PAPER}
     assert "WIDE2-EQ" not in {i.symbol for i in eng.candidates(Part.INTRADAY)}, "LIVE needs tier A"

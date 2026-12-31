@@ -412,9 +412,18 @@ def _agents_live() -> None:
                  f'<th>Since</th><th>Note</th></tr>{rows}</table></div>')
         _html(ui.card("Strategy register (Learning)", table,
                       note="A stage changes only on your decision: python -m axon strategy NAME STAGE --note ..."))
+    if v.get("proposals") or v.get("decisions"):
+        rows = "".join(f'<tr><td class="ax-mono">#{p["id"]}</td><td>{ui.esc(p["what"])}</td>'
+                       f'<td class="ax-note">{ui.esc(p["why"][:200])}</td></tr>' for p in v.get("proposals", []))
+        rows += "".join(f'<tr><td class="ax-mono">{ui.esc(d["ts"])}</td><td>{ui.esc(d["what"])}</td>'
+                        f'<td>{ui.esc(d["decision"])}</td></tr>' for d in v.get("decisions", []))
+        table = ('<div style="overflow-x:auto"><table class="ax-table"><tr><th>#/Date</th><th>Proposal</th>'
+                 f'<th>Why / decision</th></tr>{rows}</table></div>')
+        _html(ui.card("Proposals and your decisions", table,
+                      note="Open proposals first. Decide on Telegram: /approve <id> <PIN> or /reject <id>."))
     _html(ui.card("Release gate (Supervisor)", f'<div class="ax-body">{ui.esc(v["gate"])}</div>',
-                  note="The tests run after the close whenever the code changes. LIVE orders need a passing "
-                       "run of the running code; paper is not affected."))
+                  note="The tests run before trading each morning and after the close when the code changes. "
+                       "A failure is a level 3 alarm: nothing trades on code that fails its tests."))
 
 
 def agents_screen() -> None:
