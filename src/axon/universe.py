@@ -32,7 +32,8 @@ def load_symbol_set(path: Path) -> Set[str]:
     if not path.exists():
         return set()
     with open(path, encoding="utf-8") as fh:
-        return {line.strip().upper() for line in fh if line.strip() and not line.lstrip().startswith("#")}
+        names = (line.split("#", 1)[0].strip().upper() for line in fh)  # "XYZ-EQ  # why" allowed
+        return {n for n in names if n}
 
 
 def adtv_from_daily(candles: Iterable[Candle], days: int = 20) -> Optional[float]:

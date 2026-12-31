@@ -169,7 +169,7 @@ class Engine:
         # the nightly daily candles of every swing stock (axon/daily_store.py), or None
         self.daily_store = daily_store
         self._store_day: Optional[Tuple[date, bool]] = None
-        self.surveillance = surveillance or set()
+        self.surveillance = surveillance if surveillance is not None else set()  # refreshed in place (08:40)
         self.events = events  # known-event calendar (axon/events.py), or None
         self.risk = RiskEngine(settings, ledger, self.surveillance, events, calendar)
         self.guard = DataGuard(settings.stale_after_seconds)
