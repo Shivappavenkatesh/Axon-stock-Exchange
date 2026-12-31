@@ -86,3 +86,24 @@ def raise_alarm(hub, alarm: Alarm, key: str, sender: str = "data") -> bool:
     level, part, text = alarm
     hub.alarm(sender, text, level, key=key, part=part)
     return True
+
+
+# ------------------------------------------------------------------ data the owner keeps by hand (backlog 10)
+FUNDAMENTALS_MAX_DAYS = 100   # a quarter and a little: refresh after each results season
+EVENTS_MIN_AHEAD_DAYS = 45    # the event calendar must reach this far ahead
+
+
+def manual_data_alarm(today, fundamentals_file: Optional[Path], last_event_day) -> Alarm:
+    """Level 1, once a day: the fundamentals file older than a quarter, or the event calendar running out."""
+    import datetime as _dt
+
+    why = []
+    if fundamentals_file is not None and Path(fundamentals_file).exists():
+        age = (today - _dt.date.fromtimestamp(Path(fundamentals_file).stat().st_mtime)).days
+        if age > FUNDAMENTALS_MAX_DAYS:
+            why.append(f"fundamentals.csv last updated {age} days ago (refresh it from Screener after results)")
+    if last_event_day is None:
+        why.append("the event calendar (events.csv) has no market events")
+    elif (last_event_day - today).days < EVENTS_MIN_AHEAD_DAYS:
+        why.append(f"the event calendar ends {last_event_day:%d %b %Y} (add RBI, Budget and election dates)")
+    return (1, None, "; ".join(why)) if why else None

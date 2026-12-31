@@ -119,19 +119,52 @@ def _nav_on(ledger, book: str, day: date, before: bool) -> Optional[dict]:
     return dict(rows[0]) if rows else None
 
 
+def daily_returns(ledger, book: str, day: date) -> List[tuple]:
+    """(day, % return) for each day up to `day`, from the value per unit at each day's last record:
+    deposits and withdrawals buy or redeem units, so they do not count as gains."""
+    rows = ledger._q("SELECT substr(ts,1,10) AS d, nav_per_unit AS npu, drawdown_pct AS dd FROM nav_history "
+                     "WHERE book=? AND substr(ts,1,10)<=? ORDER BY ts", (book, day.isoformat()))
+    last: Dict[str, float] = {}
+    for r in rows:
+        last[r["d"]] = r["npu"]
+    days = sorted(last)
+    return [(d, (last[d] / last[p] - 1) * 100) for p, d in zip(days, days[1:]) if last[p]]
+
+
 def goal_section(ledger, day: date, book: str = "paper") -> List[str]:
+    """Charter scorecard: rolling 20-day average (goal 0.5% a day), days at 0.5% or more (6 in 10),
+    net edge per intraday trade (+0.25%), trades a day (1-3), costs as a share of gross profit (under
+    30%), worst drop from peak (under 10% at 1x)."""
     out = [f"## Goal scorecard ({GOAL_PCT}% a day; a scorecard, never a reason to trade more)"]
-    start, end = _nav_on(ledger, book, day, True), _nav_on(ledger, book, day, False)
-    if not start or not end or not start["nav"] or end["ts"] == start["ts"]:
-        return out + ["No book value recorded before today."]
-    # money moved in or out between the two values is not a gain (30 Dec 2026: Rs 9 crore deposit)
-    flows = ledger._q("SELECT COALESCE(SUM(CASE WHEN kind IN ('withdrawal','payout') THEN -amount ELSE amount END),0)"
-                      " AS f FROM cash_flows WHERE book=? AND ts>? AND ts<=?", (book, start["ts"], end["ts"]))
-    flow = flows[0]["f"] if flows else 0.0
-    base = start["nav"] + flow
-    pct = (end["nav"] - base) / base * 100
-    out.append(f"- {book} book: {pct:+.2f}% today against the {GOAL_PCT}% goal "
-               f"({'met' if pct >= GOAL_PCT else 'not met'}); value {end['nav']:,.0f}.")
+    rets = daily_returns(ledger, book, day)
+    if not rets or rets[-1][0] != day.isoformat():
+        return out + ["No book value recorded for today and the day before."]
+    last20 = [r for _, r in rets[-MIN_DAYS:]]
+    avg = sum(last20) / len(last20)
+    hit = sum(1 for r in last20 if r >= GOAL_PCT)
+    out.append(f"| Measure | Now | Goal |")
+    out.append("|---|---|---|")
+    out.append(f"| Today | {rets[-1][1]:+.2f}% | {GOAL_PCT}% |")
+    out.append(f"| Rolling average, last {len(last20)} days | {avg:+.2f}% | {GOAL_PCT}% or more |")
+    out.append(f"| Days at {GOAL_PCT}% or more | {hit} of {len(last20)} | 6 in 10 |")
+    since = rets[-MIN_DAYS][0] if len(rets) >= MIN_DAYS else rets[0][0]
+    trades = [p for p in ledger.closed_positions(book=book, part=None)
+              if p["part"] == "intraday" and (p["exit_ts"] or "")[:10] >= since]
+    if trades:
+        net = sum(_net_pct(p) for p in trades) / len(trades)
+        tdays = len({p["exit_ts"][:10] for p in trades})
+        out.append(f"| Net a trade, intraday ({len(trades)} trades) | {net:+.2f}% | +0.25% or more |")
+        out.append(f"| Intraday trades a day | {len(trades) / max(tdays, 1):.1f} | 1-3 |")
+        gross = sum((p["realized_pnl"] or 0) + (p["entry_costs"] or 0) + (p["exit_costs"] or 0) for p in trades)
+        costs = sum((p["entry_costs"] or 0) + (p["exit_costs"] or 0) for p in trades)
+        share = f"{costs / gross:.0%}" if gross > 0 else f"all of it (gross {gross:+,.0f}, costs {costs:,.0f})"
+        out.append(f"| Costs as a share of gross profit | {share} | under 30% |")
+    dd = ledger._q("SELECT MAX(drawdown_pct) AS m FROM nav_history WHERE book=? AND substr(ts,1,10)<=?",
+                   (book, day.isoformat()))
+    if dd and dd[0]["m"] is not None:
+        out.append(f"| Worst drop from peak | {dd[0]['m']:.1f}% | under 10% |")
+    if len(rets) < MIN_DAYS:
+        out.append(f"({len(rets)} of {MIN_DAYS} days so far: too early to judge.)")
     return out
 
 

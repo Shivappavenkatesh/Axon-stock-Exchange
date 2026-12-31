@@ -199,6 +199,17 @@ class Scheduler:
         raise_alarm(a.agents, alarm, key=f"store:{now.date()}")
         return alarm[2] if alarm else None
 
+    def _manual_data_check(self, now: datetime) -> Optional[str]:
+        """Backlog 10: the files the owner keeps by hand (fundamentals, events) getting old: level 1."""
+        from axon.data_alarms import manual_data_alarm, raise_alarm
+
+        a = self.axon
+        events = getattr(a.engine, "events", None)
+        last = events.horizon()[0] if events is not None else None
+        alarm = manual_data_alarm(now.date(), getattr(a.settings, "fundamentals_file", None), last)
+        raise_alarm(a.agents, alarm, key=f"manual-data:{now.date()}")
+        return alarm[2] if alarm else None
+
     def _ready_check(self, now: datetime) -> Optional[str]:
         """09:10: the Data agent must have posted "data ready" today; level 3 alarm if not."""
         from axon.data_alarms import data_ready_alarm, raise_alarm
@@ -367,6 +378,11 @@ class Scheduler:
                     log.info("liquidity refreshed for %d stocks (%s)", n, mode.value)
                 except Exception as exc:  # noqa: BLE001
                     a.alerter.send(f"Liquidity refresh failed ({mode.value}): {exc}", now, key=f"adtv:{day}:{mode}")
+        if t >= LIQUIDITY_AT and active and self._once(f"manualdata:{day}"):
+            try:
+                self._manual_data_check(now)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("manual data check failed: %s", exc)
         if t >= LIQUIDITY_AT and a.ledger.get_mode(Part.SWING) is not Mode.OFF and self._once(f"storecheck:{day}"):
             try:
                 self._store_check(now)

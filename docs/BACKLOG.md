@@ -25,10 +25,10 @@ Status: `todo`, `doing`, `done (commit)`, `parked` (needs the owner's decision o
 
 | # | Item | Why | Status |
 |---|---|---|---|
-| 9 | Shadow record of the LIVE rules on paper trades | Paper runs 0/100/100, cost test off, no money limits; the LIVE gate is judged on trades made under other rules | todo |
-| 10 | Reminders for manual data (fundamentals each quarter, events.csv) | Nothing checks their age | todo |
+| 9 | Shadow record of the LIVE rules on paper trades | Paper runs 0/100/100, cost test off, no money limits; the LIVE gate is judged on trades made under other rules | done: paper equals LIVE (charter, 31 Dec 2026) |
+| 10 | Reminders for manual data (fundamentals each quarter, events.csv) | Nothing checks their age | done 31 Dec 2026: level 1 alarm each morning (`data_alarms.manual_data_alarm`) |
 | 11 | 5-minute history: missing 15:15 and 15:20 bars since Aug 2026 | Weakens last-hour research | todo |
-| 12 | Update `AXON_SPEC_STATUS.md`; PR for commits not yet in `main` | Status note last updated 25 Nov | todo |
+| 12 | Update `AXON_SPEC_STATUS.md`; PR for commits not yet in `main` | Status note last updated 25 Nov | done 31 Dec 2026: current-status section; PRs #13-#15 merged |
 
 ## Before LIVE (parked until the owner confirms LIVE)
 

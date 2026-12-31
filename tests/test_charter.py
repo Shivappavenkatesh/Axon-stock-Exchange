@@ -2,6 +2,8 @@
 and kills, paper equals LIVE, and the Data agent's alarms."""
 
 import dataclasses
+
+import pytest
 from datetime import timedelta
 
 from axon import data_alarms as da
@@ -300,3 +302,33 @@ def test_nightly_audit_checks_the_logout(system):
     assert c.logout_check(MONDAY.date()) is not None
     led.post_message(at(15, 50) - timedelta(days=3), "trading", "done", "logout", {}, "supervisor")
     assert c.logout_check(MONDAY.date()) is None
+
+
+# ------------------------------------------------------------------ goal scorecard and manual-data reminders
+def test_goal_scorecard_uses_value_per_unit_so_deposits_are_not_gains(system):
+    from axon.analytics_why import daily_returns, goal_section
+
+    led = system.ledger
+    for d, npu in (("2026-11-20", 100.0), ("2026-11-23", 101.0)):
+        led._q  # the table is written directly here
+        with led.tx() as conn:
+            conn.execute("INSERT INTO nav_history(ts, book, nav, units, nav_per_unit, drawdown_pct) VALUES (?,?,?,?,?,?)",
+                         (f"{d}T15:30:00+05:30", "paper", npu * 1000 * (10 if d.endswith("23") else 1), 1000, npu, 0.0))
+    rets = daily_returns(led, "paper", MONDAY.date())
+    assert rets == [("2026-11-23", pytest.approx(1.0))]
+    text = "\n".join(goal_section(led, MONDAY.date()))
+    assert "+1.00%" in text and "too early" in text
+
+
+def test_manual_data_reminders(tmp_path):
+    import os
+    import time as _t
+
+    f = tmp_path / "fundamentals.csv"
+    f.write_text("x")
+    today = MONDAY.date()
+    assert da.manual_data_alarm(today, f, today + timedelta(days=90)) is None
+    old = _t.time() - 200 * 86400
+    os.utime(f, (old, old))
+    level, _, text = da.manual_data_alarm(today, f, today + timedelta(days=10))
+    assert level == 1 and "fundamentals.csv" in text and "event calendar ends" in text
