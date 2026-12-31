@@ -1,5 +1,51 @@
 # Axon spec status
 
+## Status at 31 Dec 2026
+
+This section is current. The sections below it describe the build as of 25 Nov 2026. Where they differ, this
+section and `docs/AXON_AGENT_CHARTER.md` win.
+
+**Running:** a paper test on the local PC, with a book of about ₹10 crore (₹9 crore deposited on 30 Dec).
+LIVE is parked until the owner confirms. The lab book takes every signal, with no limits.
+
+**Owner's priority (31 Dec):** intraday first, then swing, then long term. Paper split: core 20 / swing 30 /
+intraday 50 (`AXON_CAPITAL_SPLIT`).
+
+**Agents and rules:**
+- Nine agents run as threads under the agent charter. Only Risk halts.
+- Alarms have levels 1-3. Level 3 stops every part, the core included.
+- The release gate runs before trading and after code changes. A failure is level 3.
+- Paper equals LIVE (`paper_equals_live`); a parity check runs each morning.
+- Proposals and decisions go on the board, and the owner decides on Telegram with a PIN.
+- The daily playbook is built but off (owner, 31 Dec). `AXON_PLAYBOOK=true` turns it on.
+
+**Intraday** (`strategies/intraday_vwap.py`):
+- Candidates: the top 1,000 NSE+BSE stocks by trading (tier A), plus stocks moving today (₹5 crore or more
+  traded so far at 5x their normal pace, not at the upper limit).
+- Entry: VWAP momentum, 09:30-13:00.
+- Stop: the tighter of 1.5 ATR and 1% of the trade.
+- Exit: no target. It sells on a 5-minute close below VWAP, or at 14:45.
+- Risk 0.25% of capital, at most 2.5% of capital and 0.25% of daily traded value per stock.
+- Limits: the 1% daily loss stop and the 5% profit lock.
+
+**Swing** (`strategies/swing_trend.py`):
+- Candidates: every stock, ETF and REIT/InvIT in the nightly daily store.
+- Stop: 3 ATR.
+- It holds winners: no half sale and no time stop on a winner, and a 5% trail once it is up 10%.
+- Risk 1%, capped by the 3% capital limit.
+
+**Core:** NIFTYBEES, GOLDBEES, LIQUIDBEES and stocks that pass the screen (`fundamentals.csv`, refreshed every
+quarter).
+
+**Evidence so far** (`docs/research/`):
+- No intraday engine has a net edge after costs, 2020-26. VWAP is about -0.37% a trade, and so are ORB,
+  reversal, morning move, sector leader, last hour, shorts and the learner.
+- Exits don't fix the entry: hold-winners tested 31 Dec, every exit rule about -0.37%.
+- Swing's recent backtest is negative (-2.37% a trade, 2026).
+- Paper (20 days to 31 Dec): intraday -0.33% a trade over 446 trades, rolling -0.25% a day.
+
+**Open:** see `docs/BACKLOG.md`. Before LIVE: broker-side stops, a second price feed, contract-note matching.
+
 Tracks the Axon Strategy Spec, Core & Satellite, scalable design (claude.ai doc, revision 33, 21 Nov 2026), against the code. All three parts are built: Part 1 core, Part 2 swing and Part 3 intraday. The parts run locally in PAPER or TEST mode; LIVE stays blocked until the go-live checklist is done.
 
 ## Parts
