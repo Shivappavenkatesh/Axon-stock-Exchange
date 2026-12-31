@@ -45,7 +45,8 @@ STOCK_COLUMNS = [("Date", "day", "minmax(64px,.7fr)", "L"), ("Side", "side", "64
                  ("Reason", "reason", "minmax(120px,1.6fr)", "Lo"), ("Result", "result", "minmax(112px,1.1fr)", "R")]
 SHORT_JOB = {"supervisor": "Day plan, restarts", "data": "Prices, NSE feeds", "research": "Pass tests",
              "trading": "Paper orders", "risk": "Money check", "compliance": "Rule check",
-             "analytics": "P&L, reports", "learning": "Register, learner", "peer_review": "Day + patterns"}
+             "analytics": "P&L, reports", "learning": "Register, learner", "peer_review": "Day + patterns",
+             "events": "Filings, surveillance"}
 
 
 # ---------------------------------------------------------------------- shared bits

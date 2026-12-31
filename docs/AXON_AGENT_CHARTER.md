@@ -6,7 +6,7 @@
 
 ## Summary
 
-Each of Axon's 9 agents gets exactly one kind of authority: it runs things, supplies facts, proposes, approves, judges or advises. No agent both proposes and approves, and no advisory agent can change how Axon trades. Every decision about real money, limits, strategies or LIVE stays with the owner.
+Each of Axon's 10 agents gets exactly one kind of authority: it runs things, supplies facts, proposes, approves, judges or advises. No agent both proposes and approves, and no advisory agent can change how Axon trades. Every decision about real money, limits, strategies or LIVE stays with the owner.
 
 Eight places where the 31 Dec setup broke or blurred these rules:
 
@@ -24,7 +24,7 @@ Eight places where the 31 Dec setup broke or blurred these rules:
 | # | Rule | What it means in practice |
 |---|---|---|
 | 1 | One owner per decision | Every decision has one agent (or the owner) that makes it. Others may supply input or be told, never decide too. |
-| 2 | Six kinds of authority | Each agent has one: run (Supervisor), supply (Data), propose (Trading), approve (Risk, Compliance), judge (Research), report and advise (Analytics, Learning, Peer review). |
+| 2 | Six kinds of authority | Each agent has one: run (Supervisor), supply (Data, Events), propose (Trading), approve (Risk, Compliance), judge (Research), report and advise (Analytics, Learning, Peer review). |
 | 3 | Propose, approve and act are split | Trading proposes. Risk and Compliance approve. Trading's order gateway sends only orders carrying both approvals. |
 | 4 | Fail closed | Missing approval, a timeout, stale data or a stuck agent means no new buy. Exits and broker-side stops keep working. |
 | 5 | Only Risk halts trading | Any agent can raise an alarm. Risk alone turns an alarm into a halt, by written rules, within seconds. |
@@ -38,38 +38,41 @@ Eight places where the 31 Dec setup broke or blurred these rules:
 
 D decides · V can block it · S supplies input · X carries it out · I is told. Each row has exactly one D.
 
-| Decision | Supervisor | Data | Trading | Risk | Compliance | Research | Analytics | Learning | Peer review | Owner |
-|---|---|---|---|---|---|---|---|---|---|---|
-| When each job runs; market calendar | D | S | | | | | | | | I |
-| Restart a stuck agent | D | | | I | | | | | | I |
-| Code may run (release gate) | D | | | I | | S | | | | I |
-| Paper runs the same rules as LIVE | D | | | S | S | S | | | | I |
-| Data is fresh and complete | I | D | | I | | | | | | |
-| Daily stock list and liquidity groups | | D | | S | | S | | | | |
-| A signal becomes a proposed order | | S | D | | | | S | | | |
-| Order size (approve, reduce or block) | | | S | D | V | | | | | |
-| Rule check on each order | | | S | I | D | | | | | |
-| Send an approved order to Angel One | | | D | V | V | | | | | |
-| Exit an open trade (stop, target, 14:45) | | S | D | V | | | | | | I |
-| Halt new trades (alarm or brake) | S | S | S | D | S | | | | | I |
-| Resume after a halt | | | | S | | | | | | D |
-| Pass-test verdict for a part | | S | | | | D | S | I | I | I |
-| Move a strategy to the next stage or retire it | | | | | | S | | S | S | D |
-| Turn LIVE on for a part | S | | | S | S | S | | | | D |
-| Change a risk limit | | | | X | | S | | S | | D |
-| Change sizing or a rule (e.g. 1.5× top picks) | | | X | X | | S | | S | S | D |
-| Market-mood label (display only) | | S | | | | | D | | | I |
-| Use the mood label in any rule | | | | | | S | | | | D |
-| Official books, P&L and tax figures | | | S | | | | D | | | I |
-| Monthly payout amount | | | | | | | D | | | I |
-| Withdraw a payout; add or withdraw money | | | | S | | | S | | | D |
-| Books match Angel One's contract notes | | | | | I | | D | | | I |
-| Daily broker login and logout | D | | X | | V | | | | | I |
-| Audit of the message log; record keeping | | | | | D | | | | | I |
-| Urgent alerts reach the owner | D | | | | | | | | | I |
-| Morning brief, daily, weekly, monthly reports | | | | | | | D | | | I |
-| A strategy has stopped working (drift) | | | | | | S | S | D | | I |
-| What Axon bought vs passed over | | S | | | | | S | I | D | I |
+| Decision | Supervisor | Data | Events | Trading | Risk | Compliance | Research | Analytics | Learning | Peer review | Owner |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| When each job runs; market calendar | D | S | S | | | | | | | | I |
+| Restart a stuck agent | D | | | | I | | | | | | I |
+| Code may run (release gate) | D | | | | I | | S | | | | I |
+| Paper runs the same rules as LIVE | D | | | | S | S | S | | | | I |
+| Data is fresh and complete | I | D | | | I | | | | | | |
+| Event facts are correct and on time | I | | D | | I | | I | | | | |
+| Daily stock list and liquidity groups | | D | S | | S | | S | | | | |
+| Which event types count as trading signals | | | S | | | | D | | S | | I |
+| A signal becomes a proposed order | | S | S | D | | | | S | | | |
+| Order size (approve, reduce or block) | | | | S | D | V | | | | | |
+| Rule check on each order | | | S | S | I | D | | | | | |
+| Send an approved order to Angel One | | | | D | V | V | | | | | |
+| Exit an open trade (stop, target, 14:45, event) | | S | S | D | V | | | | | | I |
+| Halt new trades (alarm or brake) | S | S | S | S | D | S | | | | | I |
+| Resume after a halt | | | | | S | | | | | | D |
+| Pass-test verdict for a part | | S | S | | | | D | S | I | I | I |
+| Move a strategy to the next stage or retire it | | | | | | | S | | S | S | D |
+| Turn LIVE on for a part | S | | | | S | S | S | | | | D |
+| Change a risk limit | | | | | X | | S | | S | | D |
+| Change sizing or a rule (e.g. 1.5× top picks) | | | | X | X | | S | | S | S | D |
+| Which news sources and AI model Events may use | | | S | | | V | S | | | | D |
+| Market-mood label (display only) | | S | | | | | | D | | | I |
+| Use the mood label in any rule | | | | | | | S | | | | D |
+| Official books, P&L and tax figures | | | | S | | | | D | | | I |
+| Monthly payout amount | | | | | | | | D | | | I |
+| Withdraw a payout; add or withdraw money | | | | | S | | | S | | | D |
+| Books match Angel One's contract notes | | | | | | I | | D | | | I |
+| Daily broker login and logout | D | | | X | | V | | | | | I |
+| Audit of the message log; record keeping | | | | | | D | | | | | I |
+| Urgent alerts reach the owner | D | | | | | | | | | | I |
+| Morning brief, daily, weekly, monthly reports | | | S | | | | | D | | | I |
+| A strategy has stopped working (drift) | | | | | | | S | S | D | | I |
+| What Axon bought vs passed over | | S | S | | | | | S | I | D | I |
 
 Two owner commands override the agents: stop everything (/kill or the Stop button) and sell this position now. Risk carries out the stop; Trading sends the sale after the usual Risk and Compliance checks.
 
@@ -86,14 +89,35 @@ Two owner commands override the agents: stop everything (/kill or the Stop butto
 - **Health check:** watchdog sees its heartbeat file update every 30 s.
 
 ### Data · supplies facts
-- **Owns:** whether data is fresh and complete; the daily stock list and liquidity groups (built by Research's written rules); raw prices, bars, pre-open, filings, holidays, F&O ban list, FII/DII.
+- **Owns:** whether data is fresh and complete; the daily stock list and liquidity groups (built by Research's written rules); raw prices, bars, pre-open, holidays, F&O ban list, FII/DII.
 - **Does:** streams live prices; checks every 5-minute bar for gaps, jumps and staleness; posts DATA_READY by 09:05; flags stocks with stale quotes; adjusts for splits and bonuses; loads exchange holiday and session circulars.
-- **Inputs:** Angel One feed, NSE and BSE files, filings.
+- **Inputs:** Angel One feed, NSE and BSE price and holiday files.
 - **Outputs:** prices and bars, DATA_READY, DATA_ALARM with severity and the stocks affected, STOCK_LIST, LIQUIDITY (daily traded value, group, order cap).
 - **Can stop:** nothing directly. A DATA_ALARM at severity 2 or 3 makes Risk halt new buys automatically.
 - **Cannot do:** decide what data means for trading, propose orders, halt trading.
 - **If it fails:** no fresh prices: Risk halts new buys after 60 s; exits run on broker-held stops.
 - **Health check:** newest price under 10 s old during market hours; every stock in the list updated in the last cycle.
+
+### Events · supplies facts from news and filings
+- **Owns:** whether each event fact is correct and on time: company filings, results, exchange circulars and surveillance actions, block and bulk deals, credit rating changes, index changes, and news from approved sources.
+- **Does:** watches the NSE and BSE announcement feeds and approved news sources all day; turns each item into a structured EVENT within 60 s of release (stock, type, numbers, direction, source link, confidence); checks every AI-read figure against the filing itself; groups repeat stories into one event; sends an overnight digest to Analytics at 08:30; flags events on stocks Axon holds at once.
+- **Inputs:** exchange announcement feeds, approved news sources, the stock list and open positions (Data, Trading).
+- **Outputs:** EVENT, EVENT_DIGEST, EVENT_ALARM (feed late or unreadable).
+- **Can stop:** nothing directly. An EVENT on a held stock, such as a surveillance action or a results surprise, reaches Trading's exit rules and Risk's checks; whether it changes anything is decided by those agents' written rules.
+- **Cannot do:** decide whether an event is a buy or sell signal (Research does), propose or size orders, trade on an event it couldn't check against the filing, use a source or AI model the owner hasn't approved.
+- **If it fails:** Trading carries on without event signals; strategies that need events pause for that cycle; Risk tightens nothing on its own; EVENT_ALARM level 2 if the feed is over 5 minutes behind during market hours.
+- **Health check:** newest exchange announcement under 2 minutes old in market hours; each AI-read figure matches the filing; a test announcement every 30 minutes is turned into the right EVENT.
+
+What an EVENT must carry, so other agents can trust it:
+
+| Field | Meaning | Rule |
+|---|---|---|
+| Stock and type | Which company; one of a fixed list (results, order win, rating change, block deal, surveillance, index change, management change, other) | "Other" is never a trading signal |
+| Figures | The numbers in the item, such as revenue, profit, order size, deal price | Each figure is checked against the filing text; unchecked figures are marked "unverified" |
+| Direction | Better, worse or neutral against the last period or estimate | Comes from the figures, not the headline's wording |
+| Source and time | The exchange filing or the approved source, its link, and the release time | Time is the exchange's own timestamp |
+| Confidence | High, medium or low | Only high-confidence events from exchange filings can be signals; news-only events are for information |
+| Delay | Seconds from release to EVENT | Over 60 s: still sent, but marked late; strategies decide whether a late event counts |
 
 ### Trading · proposes and sends
 - **Owns:** turning approved rules into proposed orders; sending orders that carry both approvals; managing exits; the working view of positions during the day.
@@ -174,7 +198,7 @@ Two owner commands override the agents: stop everything (/kill or the Stop butto
 
 An order passes six gates. Any gate that says no, or doesn't answer in time, ends that order with no buy; the reason is logged and shows under "Why Axon didn't trade".
 
-1. **Data marks the prices good.** Every price in the cycle is under 10 s old and the bar passed its checks. Otherwise the stock is left out of this cycle.
+1. **Data marks the prices good.** Every price in the cycle is under 10 s old and the bar passed its checks. Otherwise the stock is left out of this cycle. Strategies that trade on news also need a checked, high-confidence EVENT from Events.
 2. **Trading proposes.** A rule fires on an approved strategy; Trading writes an ORDER_PROPOSAL with stock, part, side, size, stop, target, reason and estimated costs. If costs are over 20% of the planned risk, Trading skips it here.
 3. **Risk checks the money (2 s).** Cash, daily loss, brakes, exposure, sector limit, volume cap and correlation. Risk approves, cuts the size, or blocks. No answer in 2 s = blocked.
 4. **Compliance checks the rules (2 s).** Static IP, Algo ID, order rate, account, restricted and surveillance lists, market hours. No answer in 2 s = blocked.
@@ -188,11 +212,13 @@ Exits run the same path in reverse with one exception: Risk can't block a sale t
 | Time | Job | Owner | Must be done by | If late |
 |---|---|---|---|---|
 | 08:30 | Start agents; run the release gate | Supervisor | 08:45 | No trading today; red status; alert to the owner |
+| 08:30 | Overnight digest of filings and news, including results released after yesterday's close | Events | 08:40 | Brief goes out without it; event strategies wait for the first live EVENT |
 | 08:45 | Morning brief to Telegram | Analytics | 08:55 | Brief skipped; trading unaffected |
 | 08:50 | Broker login | Trading (scheduled by Supervisor, checked by Compliance) | 09:00 | No orders until login works |
 | 09:00 | Read pre-open prices; build the stock list | Data | 09:05 | Risk holds all buys |
 | 09:05 | DATA_READY | Data | 09:10 | Risk holds all buys |
 | 09:15 | Market opens; 5-minute cycles start | Trading | every 5 min | Missed cycle logged; two in a row = alarm |
+| 09:00–15:30 | Watch exchange filings and approved news; send each EVENT within 60 s | Events | Continuous | Feed over 5 min behind: level 2 alarm, event strategies pause |
 | 10:00 | Long-term decision: invest, hold or rebalance | Trading (rules), Risk (money), Compliance | 10:30 | Skipped to the next trading day |
 | 14:45 | Sell everything intraday | Trading | 14:50 | Risk sends the sells itself and raises an alarm |
 | 15:15 | Last swing entries | Trading | 15:15 | No swing entries after 15:15 |
@@ -214,7 +240,7 @@ Any agent can raise an alarm; Risk turns alarms into halts by this table, with n
 | Level | Meaning | Examples | What Risk does | Who can lift it |
 |---|---|---|---|---|
 | 1 · Note | Worth knowing, no danger | One stock's quote failed once; report late | Nothing; logged and shown in Alerts | Clears itself |
-| 2 · Hold | Some data or a job can't be trusted | Prices over 60 s old for any stock in the list; two missed cycles; agent stuck 2 min; contract-note mismatch | Stops new buys in the affected part; exits continue | Risk's all-clear (10 min with no new alarm, data fresh, all agents running), then the owner confirms |
+| 2 · Hold | Some data or a job can't be trusted | Prices over 60 s old for any stock in the list; two missed cycles; agent stuck 2 min; contract-note mismatch; event feed over 5 minutes behind | Stops new buys in the affected part; exits continue | Risk's all-clear (10 min with no new alarm, data fresh, all agents running), then the owner confirms |
 | 3 · Halt | The system itself can't be trusted | Release gate failed; Risk or Compliance not answering; broker stop not placed; DATA_READY missing at 09:10 | Stops all new buys in every part; alert to the owner at any hour | Same as level 2, plus the cause fixed and the release gate re-run |
 | Brake | Losses reached a set level | Book −8%, −12%, −15% from peak; intraday daily stop | Applies that brake's rule | Lifts itself by its written rule (for example, back within 5% of the peak) |
 | Owner's stop | The owner pressed Stop or sent /kill | | Stops all new buys at once | Only the owner, with /resume or Resume with PIN |
@@ -227,6 +253,7 @@ Every halt keeps: open trades keep their broker-side stops and exits; intraday s
 |---|---|---|---|---|
 | Supervisor | Scheduling, restarts, alerts | Agents finish current jobs | Outside watchdog restarts it in 60 s; Risk halts new buys if health checks stop | 3 |
 | Data | Fresh prices | Broker-side stops | Risk stops new buys after 60 s of stale prices | 2, then 3 at 09:10 if no DATA_READY |
+| Events | Event facts and event-driven signals | All price-based trading; broker-side stops | Event strategies pause; Supervisor restarts it | 2 if over 5 minutes behind in market hours |
 | Trading | New proposals, exits by rule | Broker-side stops; Risk's 14:45 sells | Supervisor restarts it; Risk sends 14:45 sells itself | 2 |
 | Risk | All approvals | Broker-side stops | No buys at all (fail closed) | 3 |
 | Compliance | All approvals | Broker-side stops | No orders at all (fail closed) | 3 |
@@ -259,6 +286,8 @@ Agents talk only through the message log. Every message carries: id, time, sende
 | PROPOSAL | Learning | Owner (Approvals) | What changes, why, expected effect, who would apply it | n/a |
 | DECISION | Owner | Owner named in the proposal, Learning | Approve or reject, PIN-confirmed | n/a |
 | BOOKS / RECON / REPORT / PAYOUT_FIGURE | Analytics | Risk, owner | Figures and their period | See the day's schedule |
+| EVENT | Events | Trading, Risk, Research, Peer review | Stock, type, figures (checked or unverified), direction, source link, exchange time, confidence, delay | Within 60 s of release |
+| EVENT_DIGEST | Events | Analytics | Overnight events by stock, with the held stocks first | By 08:40 |
 
 ## Conflicts in the 31 Dec setup and the fixes
 
@@ -284,6 +313,7 @@ Agents talk only through the message log. Every message carries: id, time, sende
 3. Bad data halts automatically, by the alarm table: yes.
 4. The market-mood label stays display only until Research shows a rule earns more with it.
 5. Telegram: /kill at once; /resume only after Risk's all-clear and a confirmation; /clear never lifts a loss stop or a brake.
+6. Events' sources and AI model: exchange filings (NSE, BSE) are the only sources that can become signals; one or two licensed news sources for information only; one AI model, with every figure it reads checked against the filing text.
 
 ## Daily goal: 0.5% to 20%
 
@@ -296,7 +326,8 @@ The goal is an average of at least 0.5% of capital a day after all costs, with a
 | Agent | Term | Goal job | Reports daily | Never does for the goal |
 |---|---|---|---|---|
 | Research | Net edge | Finds and proves strategies with a net edge of at least +0.25% a trade without leverage; tests the stronger ideas first (company filings read with AI, forced flows such as index changes and the F&O ban list, the overnight gap, fading hype, mid-cap capacity); retires anything below 0 | Best tested edge per part, after costs | Passes a strategy on fewer than 60 trades |
-| Data | Net edge | Supplies the inputs those edges need: filings within 60 s, index-change calendars, ban lists, pre-open prices, liquidity | Data freshness and gaps | Fills missing data with guesses |
+| Data | Net edge | Supplies the inputs those edges need: pre-open prices, ban lists, liquidity | Data freshness and gaps | Fills missing data with guesses |
+| Events | Net edge | Delivers checked event facts within 60 s: results surprises, order wins, block deals, index changes, surveillance actions; the raw material for Research's strongest ideas | Events sent, median delay, share checked against the filing | Sends an unchecked figure or a news-only story as a signal |
 | Trading | Trades a day | Only A-grade signals (expected net at least 3× the round-trip cost); concentrates on 09:20–11:00; aims for 1–3 trades a day | Trades taken, A-grade share, skipped with reasons | Adds trades late in the day to reach the goal |
 | Risk | Share of capital, leverage | Sizes each trade by its proven edge (a quarter of the Kelly size); applies the leverage ladder; holds the daily stop and the day's ceiling | Capital used, leverage, distance to daily stop | Raises size after a loss or to catch up |
 | Compliance | All | Checks leverage stays within the broker's intraday margin and SEBI's algo rules | Orders blocked and why | Waives a rule on a good day |
@@ -335,6 +366,27 @@ The goal is an average of at least 0.5% of capital a day after all costs, with a
 ## Build status
 
 Kept up to date as the charter is built (newest first).
+
+- 31 Dec 2026 (night), owner's revised charter: a 10th agent, **Events** (`events_agent.py`), built.
+  - Polls NSE's corporate announcements every 2 minutes in market hours on its own thread; each new filing
+    for a followed stock (the intraday, swing and core lists, and every stock held) becomes an EVENT on the
+    board with the charter's fields. Types are the charter's fixed list ("orders passed" by a court or
+    regulator is "other", not an order win).
+  - 08:30 EVENT_DIGEST: filings since the last close, held stocks first, in the 08:45 brief.
+  - Owns surveillance actions: the 08:40 NSE ASM/GSM/ESM download moved from Data to Events, and stocks
+    that join the lists become EVENTs.
+  - A typed filing (results, order win, rating, management change, surveillance) on a stock Axon holds
+    reaches the owner at once, for information; routine "other" filings stay on the board. Nothing changes trading:
+    which event types are signals is Research's decision and none is tested.
+  - Owner decision 6, first option: exchange filings only. Figures come from the announcement text and are
+    marked unverified (the attached PDF is not read); direction is "not read". No news source or AI model
+    until the owner approves one.
+  - Feed over 5 minutes behind in market hours: level 1, not 2, while no strategy uses events (a level 2
+    would stop price-based trading, which the charter says an Events failure must not do). It becomes
+    level 2 for event-driven strategies when the first one is approved.
+  - Not built yet: BSE announcements; block and bulk deals and index-change feeds; reading the filing PDF
+    and checking figures with an AI model (needs the owner's model choice); grouping repeat stories; the
+    30-minute test announcement (NSE has no test feed).
 
 - 31 Dec 2026, owner's decision: the daily playbook is OFF ("turn off the playbook so paper intraday
   trades"), in both books, so paper still equals LIVE. Intraday runs its own rules again: 09:30-13:00, no

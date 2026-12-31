@@ -110,6 +110,19 @@ def downloaded_on(path: Path) -> Optional[date]:
     return None
 
 
+def reasons(path: Path) -> Dict[str, str]:
+    """symbol -> the lists it is on, from the downloaded file."""
+    out: Dict[str, str] = {}
+    p = Path(path)
+    if p.exists():
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            if ln.startswith("#") or "#" not in ln:
+                continue
+            sym, why = ln.split("#", 1)
+            out[sym.strip().upper()] = why.strip()
+    return out
+
+
 def load(manual: Optional[Path], downloaded: Optional[Path]) -> Set[str]:
     from axon.universe import load_symbol_set
 

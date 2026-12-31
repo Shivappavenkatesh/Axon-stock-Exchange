@@ -25,7 +25,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
-from axon.clock import MARKET_CLOSE, MARKET_OPEN, now_ist
+from axon.clock import IST, MARKET_CLOSE, MARKET_OPEN, now_ist
 from axon.context import Axon
 from axon.income import month_end_income, savings_book, savings_line
 from axon.models import Mode, Part
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
 SURVEILLANCE_AT = time(8, 40)  # NSE's ASM/GSM/ESM lists are out by about 08:10
+DIGEST_AT = time(8, 30)        # Events: the filings since the last close, for the 08:45 brief
 GATE_AT = time(8, 30)  # charter: release gate and paper-LIVE parity before anything trades
 STOP_AT = time(15, 50)
 FEED_DOWN_ALERT_MIN = 10  # minutes of feed down in market hours before the owner is told
@@ -76,7 +77,6 @@ class Scheduler:
         when = lambda p: p.get("now") or self.clock()  # noqa: E731
         hub.register("data",
                      refresh_liquidity=lambda p: a.engine.refresh_liquidity(mode_of(p), when(p)),
-                     surveillance=lambda p: self._surveillance(when(p)),
                      orb_setups=lambda p: a.orb_planner.refresh(a.angel(), when(p)),
                      start_feed=lambda p: a.start_stream(),
                      feed_status=lambda p: self._feed_status(when(p)),
@@ -100,12 +100,20 @@ class Scheduler:
                      ai_review=lambda p: self._ai_review(when(p)))
         hub.register("supervisor", release_gate=lambda p: self._release_gate(when(p)))
         hub.register("data", outside_data=lambda p: self._outside_data(when(p)))
+        hub.register("events", surveillance=lambda p: self._surveillance(when(p)),
+                     poll=lambda p: self._events_poll(when(p)), digest=lambda p: self._events_digest(when(p)))
         hub.register("research", expectations=lambda p: self._expectations(when(p)))
         hub.register("analytics", reconcile=lambda p: self._reconcile(when(p)),
                      weekly_report=lambda p: self._weekly_report(when(p)))
         hub.register("learning", weekly_review=lambda p: self._weekly_review(when(p)))
         self.gate_runner = None  # tests replace the release gate's test run
         self.nse_client = None   # tests replace the NSE client (None: the real one)
+        from axon.events_agent import EventWatcher
+        from axon.nse_feeds import NseClient, fetch_filings
+
+        self.events = EventWatcher(lambda d: fetch_filings((self.nse_client or NseClient)(), d), self.clock)
+        self._events_polled: Optional[datetime] = None
+        self._digest_lines: list = []
         self._feed_down_since: Optional[datetime] = None  # in market hours, for the feed-down alert
 
     def _ask(self, agent: str, task: str, now: datetime, timeout: float = 600.0, **payload):
@@ -207,12 +215,77 @@ class Scheduler:
         from axon import surveillance as sv
         from axon.data_alarms import raise_alarm
 
+        from axon.events_agent import surveillance_events
+
         a = self.axon
         path = a.settings.surveillance_nse_file
+        before = set(a.engine.surveillance)
         ok, note = sv.refresh(a.engine.surveillance, a.settings.surveillance_file, path, now)
         raise_alarm(a.agents, sv.stale_alarm(ok, sv.downloaded_on(path), now.date(), note),
-                    key=f"surveillance:{now.date()}")
+                    key=f"surveillance:{now.date()}", sender="events")
+        if ok and before:  # the first download after a start has nothing to compare with
+            self._publish(surveillance_events(before, set(a.engine.surveillance), self._follow(),
+                                              self._held(), sv.reasons(path), now), now)
         return f"{note}; {len(a.engine.surveillance)} stocks excluded from new entries"
+
+    # ------------------------------------------------------------------ Events agent
+    def _follow(self) -> set:
+        e = self.axon.engine
+        lists = e.intraday_universe + e.universe + list(getattr(e, "swing_universe", None) or [])
+        return {i.symbol for i in lists} | self._held()
+
+    def _held(self) -> set:
+        return {p.symbol for book in ("paper", "live") for p in self.axon.ledger.open_positions(book)}
+
+    def _publish(self, events: list, now: datetime) -> int:
+        """Each EVENT on the board for every agent; a typed event on a held stock to you at once (information)."""
+        from axon.events_agent import line
+
+        a = self.axon
+        for e in events:
+            a.agents.post("events", "event", line(e)[:200], e)
+            if e["held"] and e["type"] != "other":  # routine filings (trading window, adverts) stay on the board
+                a.alerter.send(f"Event on a stock Axon holds (information; nothing changes by itself): {line(e)}",
+                               now, key=f"event:{e['id']}")
+        return len(events)
+
+    def _events_poll(self, now: datetime) -> str:
+        n = self._publish(self.events.poll(now, self._follow(), self._held()), now)
+        return f"{n} new events" if not self.events.last_error else f"event feed failed: {self.events.last_error}"
+
+    def _events_tick(self, now: datetime) -> None:
+        """Market hours: Events polls NSE's filings every 2 minutes on its own thread (the cycle never
+        waits for it), and a feed 5 minutes behind is a level 1 alarm."""
+        from axon.data_alarms import raise_alarm
+        from axon.events_agent import POLL_EVERY
+
+        hub = self.axon.agents
+        if self._events_polled is None or now - self._events_polled >= POLL_EVERY:
+            if not (hub.threaded and hub.busy("events")):
+                self._events_polled = now
+                hub.tell("supervisor", "events", "poll", {"now": now}, quiet=True)
+        if now.time() >= time(9, 20):
+            started = datetime.combine(now.date(), MARKET_OPEN, IST)
+            raise_alarm(hub, self.events.health_alarm(now, started), key=f"events-feed:{now.date()}",
+                        sender="events")
+
+    def _last_close(self, now: datetime) -> datetime:
+        day = now.date() - timedelta(days=1)
+        while not self.axon.calendar.is_trading_day(day):
+            day -= timedelta(days=1)
+        return datetime.combine(day, MARKET_CLOSE, IST)
+
+    def _events_digest(self, now: datetime) -> str:
+        """08:30: EVENT_DIGEST of the filings since the last close, held stocks first, for the brief."""
+        from axon.events_agent import line
+
+        evs = self.events.digest(now, self._last_close(now), self._follow(), self._held())
+        held = [e for e in evs if e["held"]]
+        self._digest_lines = ([f"- overnight filings for our stocks: {len(evs)} ({len(held)} on stocks held)"]
+                              + [f"  held: {line(e)[:160]}" for e in held[:8]])
+        self.axon.agents.post("events", "event.digest", self._digest_lines[0][2:],
+                              {"events": evs[:200], "held": len(held)}, recipient="analytics")
+        return self._digest_lines[0][2:]
 
     def _manual_data_check(self, now: datetime) -> Optional[str]:
         """Backlog 10: the files the owner keeps by hand (fundamentals, events) getting old: level 1."""
@@ -386,9 +459,14 @@ class Scheduler:
                 self._parity_check(now)
             except Exception as exc:  # noqa: BLE001
                 log.warning("start-of-day release gate failed to run: %s", exc)
+        if t >= DIGEST_AT and t < MARKET_CLOSE and active and a.settings.nse_feeds and self._once(f"digest:{day}"):
+            try:
+                log.info(self._ask("events", "digest", now, timeout=120.0))
+            except Exception as exc:  # noqa: BLE001 - the brief goes out without it
+                log.warning("overnight event digest failed: %s", exc)
         if t >= SURVEILLANCE_AT and active and self._once(f"surveillance:{day}"):
             try:
-                log.info(self._ask("data", "surveillance", now))
+                log.info(self._ask("events", "surveillance", now))
             except Exception as exc:  # noqa: BLE001
                 log.warning("surveillance lists not refreshed: %s", exc)
         if t >= LIQUIDITY_AT and self._once(f"adtv:{day}"):
@@ -438,6 +516,8 @@ class Scheduler:
                 self._ready_check(now)
             except Exception as exc:  # noqa: BLE001
                 log.warning("data-ready check failed: %s", exc)
+        if MARKET_OPEN <= t < MARKET_CLOSE and active and a.settings.nse_feeds:
+            self._events_tick(now)
         if MARKET_OPEN <= t < MARKET_CLOSE:
             slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
             if slot != self._last_cycle_slot:
@@ -482,6 +562,7 @@ class Scheduler:
                 lines.append(f"  swing {p.symbol}: {p.quantity} @ {p.entry_price:.2f}, last {p.last_price:.2f}, "
                              f"stop {p.stop or 0:.2f}, target {p.target or 0:.2f}")
         lines += self._event_lines(now)
+        lines += self._digest_lines  # Events: filings since the last close (08:30)
         if a.ledger.kill_switch().get("active"):
             lines.append("- KILL SWITCH IS ON")
         return "\n".join(lines)
