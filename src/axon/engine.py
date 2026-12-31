@@ -312,6 +312,23 @@ class Engine:
         self.refresh_watch()
         return out
 
+    def backup_intraday_sells(self, now: datetime) -> List[str]:
+        """Risk's fallback after the 14:45 forced exit (charter day plan): any intraday trade still
+        open in the paper or LIVE book is sold now, on its latest live price (else its last mark).
+        The sells go through Compliance like any exit; the lab is left to its own cycle."""
+        out: List[str] = []
+        for part, mode in self.ledger.modes().items():
+            if part is not Part.INTRADAY or mode not in (Mode.PAPER, Mode.LIVE):
+                continue
+            for p in self.ledger.open_positions(mode.book, part):
+                px = self.price_watch.latest(p.symbol, now) if self.price_watch is not None else None
+                px = px or p.last_price or p.entry_price
+                out.append(self._exit(p, "forced exit (Risk's 14:50 backup sell)", Quote(p.symbol, px, now),
+                                      mode, now))
+        if out:
+            self.ledger.log_event(now, "backup_sells", json.dumps(out)[:2000])
+        return out
+
     def _mark_all_holdings(self, now: datetime) -> None:
         """Fresh prices for every open position, every cycle. Each part also prices what it
         needs, but the core decides only once a day, so without this its holdings (60% of
@@ -1610,7 +1627,8 @@ class Engine:
         return {"ts": now.isoformat(), "book": intent.mode.book, "mode": intent.mode.value,
                 "part": intent.part.value, "symbol": intent.instrument.symbol, "side": intent.side.value,
                 "quantity": intent.quantity, "price": intent.reference_price, "stop": intent.stop,
-                "order_type": intent.order_type, "reason": intent.reason, "add": add}
+                "order_type": intent.order_type, "reason": intent.reason, "add": add,
+                "sector": intent.instrument.sector or ""}
 
     def _record_tax(self, p: Position, pnl: float, now: datetime, book: str) -> None:
         if p.part is Part.INTRADAY:

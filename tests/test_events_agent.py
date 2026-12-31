@@ -102,3 +102,22 @@ def test_routine_filings_on_held_stocks_stay_on_the_board(system):
     system.alerter.send = lambda text, now, key=None, **k: sent.append(text)
     sch._events_poll(at(10, 0))
     assert sent == [] and system.ledger.messages(kinds=["event"], limit=5)
+
+
+def test_bulk_and_block_deals_become_events():
+    from axon.events_agent import deal_events
+
+    data = {"BLOCK_DEALS_DATA": [{"buySell": "BUY", "clientName": "SOCIETE  GENERALE", "date": "31-Dec-2026",
+                                  "qty": "65000", "symbol": "DIVISLAB", "watp": "12575.47"}],
+            "BULK_DEALS_DATA": [{"buySell": "SELL", "clientName": "X FUND", "date": "31-Dec-2026",
+                                 "qty": "1,600,000", "symbol": "AEROPLANE", "watp": "192.18"},
+                                {"buySell": "BUY", "clientName": "Y", "date": "31-Dec-2026", "qty": "10",
+                                 "symbol": "NOTOURS", "watp": "5"}]}
+    seen: set = set()
+    evs = deal_events(data, {"DIVISLAB-EQ", "AEROPLANE-EQ"}, {"AEROPLANE-EQ"}, seen, at(10, 0))
+    assert [e["stock"] for e in evs] == ["AEROPLANE-EQ", "DIVISLAB-EQ"]  # held first
+    a, d = evs
+    assert a["type"] == "block deal" and a["direction"] == "sell" and a["figures_checked"]
+    assert "bulk deal: X FUND sell 1,600,000 shares" in a["subject"] and a["figures"][1] == "Rs 30.75 cr"
+    assert "SOCIETE GENERALE" in d["subject"] and d["source"] == "NSE block deals"
+    assert deal_events(data, {"DIVISLAB-EQ", "AEROPLANE-EQ"}, set(), seen, at(10, 15)) == []  # seen once

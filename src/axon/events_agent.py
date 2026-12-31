@@ -12,6 +12,9 @@ surveillance lists). No news source and no AI model until the owner approves one
   EventWatcher.digest  08:30: the filings since the last close, the stocks held first (EVENT_DIGEST), for
                        the 08:45 brief
   surveillance_events  after the 08:40 list download: stocks that joined NSE's surveillance lists today
+  deal_events          NSE's bulk and block deals (every 15 minutes in market hours, and at the 08:30
+                       digest for the evening's bulk deals); the buyer or seller and the size are the
+                       exchange's own data, so they count as checked
 
 An EVENT carries: stock, type (a fixed list; "other" is never a signal), figures (from the announcement
 text; marked unverified because the attached filing is not read yet), direction (not read without checked
@@ -42,6 +45,8 @@ EVENT_TYPES = [t for t, _ in TYPES] + ["other"]
 LATE_SECONDS = 60
 POLL_EVERY = timedelta(minutes=2)
 FEED_BEHIND = timedelta(minutes=5)   # charter: the feed over 5 minutes behind in market hours
+DEALS_EVERY = timedelta(minutes=15)  # NSE posts block deals in two windows a day, bulk deals after the close
+DEALS_LINK = "https://www.nseindia.com/report-detail/display-bulk-and-block-deals"
 
 
 def event_type(category: str, text: str) -> str:
@@ -184,3 +189,41 @@ def surveillance_events(before: Set[str], after: Set[str], follow: Iterable[str]
                     "held": sym in held, "subject": f"joined NSE surveillance: {reasons.get(sym, '')}",
                     "id": f"surv|{sym}|{now.date()}"})
     return out
+
+
+def _num(v) -> float:
+    try:
+        return float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def deal_events(data: dict, follow: Iterable[str], held: Set[str], seen: Set[str], now: datetime) -> List[dict]:
+    """Bulk and block deals on the stocks Axon follows, not seen before (adds their ids to `seen`).
+    Type "block deal" for both (the charter's list); the subject says which."""
+    keep = {s.upper() for s in follow}
+    out = []
+    for kind, key in (("block", "BLOCK_DEALS_DATA"), ("bulk", "BULK_DEALS_DATA")):
+        for r in (data or {}).get(key) or []:
+            sym = f"{(r.get('symbol') or '').upper()}-EQ"
+            qty, px = _num(r.get("qty")), _num(r.get("watp"))
+            side = (r.get("buySell") or "").upper()
+            client = " ".join(str(r.get("clientName") or "").split())
+            eid = f"deal|{kind}|{r.get('date')}|{sym}|{client}|{side}|{qty:g}|{px:g}"
+            if sym not in keep or eid in seen:
+                continue
+            seen.add(eid)
+            try:
+                day = datetime.strptime(str(r.get("date") or ""), "%d-%b-%Y").replace(tzinfo=IST)
+            except ValueError:
+                day = None
+            out.append({"stock": sym, "type": "block deal",
+                        "figures": [f"{qty:,.0f} shares at Rs {px:g}", f"Rs {qty * px / 1e7:.2f} cr"],
+                        "figures_checked": True, "direction": side.lower() or "not read",
+                        "source": f"NSE {kind} deals", "link": DEALS_LINK,
+                        "exchange_time": day.isoformat() if day else "", "confidence": "high",
+                        "delay_s": None, "late": False, "held": sym in held,
+                        "subject": f"{kind} deal: {client} {side.lower()} {qty:,.0f} shares at Rs {px:g} "
+                                   f"(Rs {qty * px / 1e7:.2f} cr)",
+                        "id": eid})
+    return sorted(out, key=lambda e: (not e["held"], e["stock"]))
