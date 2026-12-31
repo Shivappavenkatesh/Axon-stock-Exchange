@@ -533,7 +533,7 @@ def income(ledger: Ledger, settings: Settings, book: str, now: datetime) -> dict
 # ---------------------------------------------------------------------- 12 the agents
 AGENT_COLOUR = {"supervisor": ui.SWING, "data": ui.CORE, "research": ui.SWING, "trading": ui.PROFIT,
                 "risk": ui.BRAKE, "compliance": ui.BRAKE, "analytics": ui.CORE, "learning": ui.SWING,
-                "peer_review": ui.PROFIT}
+                "peer_review": ui.PROFIT, "events": ui.CORE}
 DECISION_COLOUR = {"approve": ui.PROFIT, "reduce": ui.BRAKE, "block": ui.LOSS, "no answer": ui.LOSS}
 
 

@@ -283,7 +283,7 @@ def test_monitor_v2_buys_and_sells(system):
     assert rk["at_stops"] == pytest.approx(-70) and rk["largest"] == "BBB" and rk["positions"] == 1
     names = [r[0] for r in views.rules_today(system.ledger, s, system.calendar, "paper", now)]
     assert "Kill switch" in names and "LIVE trading" in names
-    assert views.agents_summary(system.ledger, now)["total"] == 9
+    assert views.agents_summary(system.ledger, now)["total"] == 10
     assert views.next_up(system.ledger, s, system.calendar, "paper", now)
     assert views.trade_detail(system.ledger, 99999, now) is None
     assert open_id

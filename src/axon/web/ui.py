@@ -854,7 +854,7 @@ def banner(text_html: str, alarm: bool = False, warn: bool = False) -> str:
 # icon list. Sizes follow the frames: page title 26, card title 16, body 14, labels 12.
 AGENT_DOT = {"supervisor": "#8B5CF6", "data": "#06B6D4", "research": "#F59E0B", "trading": "#10B981",
              "risk": "#EF4444", "compliance": "#EC4899", "analytics": "#22C55E", "learning": "#A855F7",
-             "peer_review": "#3B82F6"}
+             "peer_review": "#3B82F6", "events": "#F97316"}
 
 KIT_CSS = f"""
 <style>

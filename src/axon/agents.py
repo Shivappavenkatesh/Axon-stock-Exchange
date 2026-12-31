@@ -53,6 +53,8 @@ AGENTS = [  # each agent's job under the agent charter (docs/AXON_AGENT_CHARTER.
                                  "level 3); health checks and restarts; passes /kill, /clear to Risk"),
     ("data", "Data", "Live feed, liquidity, stock lists, bar checks; 'data ready' by 09:10; data alarms (stale store, "
                      "stale prices, late prices, bar audit)"),
+    ("events", "Events", "Exchange filings and surveillance actions as checked facts (EVENT), every 2 minutes in "
+                         "market hours; overnight digest at 08:30; supplies facts, never signals"),
     ("research", "Research", "Tested edge per strategy (the A-grade input); pass-test verdicts after the close"),
     ("trading", "Trading", "Daily playbook: A-grade signals only, intraday 09:20-11:00, at most 3 a day; proposes "
                            "every order; exits by rule; daily logout"),
