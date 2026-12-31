@@ -156,3 +156,45 @@ def save_tape(stream, names: Dict[str, Tuple[str, str]], normals: Dict[str, floa
         days.append((sym, prev, price, volume, vwap, normals.get(sym)))
     saved = tape.save(day, rows, days)
     return f"market tape: {saved} bars of {len(rows)} stocks, {len(days)} stocks' day saved"
+
+
+def prev_closes(folder: Path, day: date) -> Dict[str, float]:
+    """symbol -> the close before `day`, from the NSE daily files in data/market_files/nse: the
+    day's own file (its previous-close column) when it is there, else the last file before it."""
+    from axon.universe_builder import SERIES_SUFFIX, _num, _rows_nse
+
+    nse = Path(folder) / "nse"
+    files = sorted(nse.glob("nse_*.csv.zip")) if nse.exists() else []
+    own = nse / f"nse_{day:%Y%m%d}.csv.zip"
+    if own.exists():
+        path, col = own, "PrvsClsgPric"
+    else:
+        earlier = [f for f in files if f.name < own.name]
+        if not earlier:
+            return {}
+        path, col = earlier[-1], "ClsPric"
+    out = {}
+    for r in _rows_nse(path):
+        series = (r.get("SctySrs") or "").strip()
+        if series in SERIES_SUFFIX and _num(r.get(col)) > 0:
+            out[f"{(r.get('TckrSymb') or '').strip()}-{SERIES_SUFFIX[series]}"] = _num(r.get(col))
+    return out
+
+
+def tape_from_journal(journal, names: Dict[str, str], prevs: Dict[str, float], normals: Dict[str, float],
+                      tape: MarketTape, day: date) -> str:
+    """The tape from the feed's saved file (axon/feed_journal.py) when the live feed is not up at
+    the close (Axon restarted after the market) or for a missed day (`python -m axon tape-backfill`).
+    `names` token -> symbol. The day's volume is the bars' sum and its VWAP is built from the bars
+    (typical price), so both cover only what the feed saw."""
+    rows, days = [], []
+    for token, sym in names.items():
+        bars = [b for b in journal.bars(token, day) if b.start.astimezone(IST).time() < time(15, 30)]
+        if not sym or not bars:
+            continue
+        volume = sum(b.volume for b in bars)
+        vwap = sum((b.high + b.low + b.close) / 3 * b.volume for b in bars) / volume if volume else None
+        rows.append((sym, bars))
+        days.append((sym, prevs.get(sym), bars[-1].close, volume, vwap, normals.get(sym)))
+    saved = tape.save(day, rows, days)
+    return f"market tape from the feed's saved file: {saved} bars of {len(rows)} stocks saved"

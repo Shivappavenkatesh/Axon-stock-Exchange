@@ -582,7 +582,7 @@ class Scheduler:
                     log.warning("%s %s failed: %s", agent, task, exc)
         if self.threaded_agents:  # the real run only: the release gate runs the test suite itself
             try:
-                self._ask("supervisor", "release_gate", now, timeout=2400.0)
+                log.info("release gate after the close: %s", self._ask("supervisor", "release_gate", now, timeout=2400.0))
             except Exception as exc:  # noqa: BLE001
                 log.warning("release gate failed to run: %s", exc)
 
@@ -662,7 +662,9 @@ class Scheduler:
             return "release gate switched off (AXON_RELEASE_GATE=false)"
         fp = rg.fingerprint()
         if a.ledger.gate_passed(fp):
-            return f"code {fp} unchanged since its passing run"
+            line = f"code {fp} unchanged since its passing run"
+            a.agents.post("supervisor", "info", f"release gate: {line}")  # the board shows it ran
+            return line
         res = rg.run_gate(a.ledger, now, fp, runner=self.gate_runner or rg.run_tests)
         line = f"code {fp}: tests {'passed' if res['passed'] else 'FAILED'} - {res['detail'][:200]}"
         if res["passed"]:

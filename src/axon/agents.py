@@ -224,7 +224,8 @@ class AgentHub:
         if not quiet:
             self.post(sender, "task", task, {k: _short(v) for k, v in (payload or {}).items()}, recipient=name)
         if not self.threaded or not agent.alive() or threading.current_thread() is agent.thread:
-            if self.threaded and not agent.alive():
+            # the supervisor has no thread of its own: it is the scheduler's thread (start())
+            if self.threaded and not agent.alive() and name != "supervisor":
                 log.warning("agent %s is not running; %s runs on %s's thread", name, task, sender)
             agent.execute(job)
         else:
