@@ -188,3 +188,28 @@ def test_a_paper_trade_taken_despite_the_cost_test_is_not_shown_as_skipped(syste
     system.ledger.log_event(at(9, 55), "cost_test", "BBB-EQ: round trip 900.00 > 20% of risk 3000.00")
     got = views.skipped_signals(system.ledger, at(10, 0))
     assert [r["symbol"] for r in got] == ["BBB"]
+
+
+def test_a_locked_old_store_gets_the_new_prices_copied_in(tmp_path, monkeypatch):
+    """30 Dec 2026: Windows refused the rename because the old file was open; the new prices sat unused."""
+    import axon.daily_store as ds
+
+    path = tmp_path / "daily_all.sqlite3"
+    old = _store(tmp_path, ["AAA-EQ", NIFTY.symbol], MONDAY.date() - timedelta(days=1))
+    old_path = old.path
+    old.close()
+    if old_path != path:
+        old_path.replace(path)
+    reader = HistoryStore(path)          # another program holding the old file open
+    insts = instruments_for([[Instrument("AAA-EQ", "1", "NSE"), Instrument("BBB-EQ", "2", "NSE")]])
+
+    def refuse(a, b):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(ds.os, "replace", refuse)
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+    out = refresh(path, Client(), insts, MONDAY.date())
+    assert out["replaced"] and "copied" in out["note"]
+    assert reader.last_day("BBB-EQ") is not None          # the open reader sees the new prices
+    assert not (tmp_path / "daily_all.new.sqlite3").exists()
+    reader.close()
