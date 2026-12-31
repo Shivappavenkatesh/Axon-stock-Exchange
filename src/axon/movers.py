@@ -11,8 +11,8 @@ cycle can see which stocks are trading far more than they normally do.
                   day's volume at each bar, saved at the close (data/market_tape.sqlite3): the
                   history needed to test how such stocks behave during the day
 
-Moving-today stocks go to the lab book only (axon/engine.py `_lab_movers`): the paper and live
-books keep their lists. The research behind the caution: thinly traded stocks that surge do
+Moving-today stocks go to the lab book, and since 31 Dec 2026 (owner) to paper intraday too
+(axon/engine.py `_movers_cycle`, setting `intraday.movers`), with the same checks as listed stocks. The research behind the caution: thinly traded stocks that surge do
 worse than average afterwards (Nov 2025-Dec 2026, docs/research/2026-12-30-moving-today.md).
 """
 
