@@ -12,6 +12,7 @@ the 15:15 decision read the store (axon/engine.py `_stored_daily`), with no requ
 - From 1 Oct 2025 (or 450 days back, whichever is earlier): the swing filters need about a year;
   the swing challenger (research/swing_challenger.py) replays from 30 Dec 2026 on this store.
 - The new file replaces the old only when the Nifty and at least 95% of the stocks came through.
+  If the old file is open elsewhere (Windows refuses the rename), the new prices are copied into it.
 - When the store is missing or stale (the PC was off at night), swing scans only its base list
   (the 72 of universe_file), as before, and the 72 are fetched in the morning as before.
 """
@@ -20,6 +21,8 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterable, List, Sequence
@@ -71,9 +74,48 @@ def refresh(path: Path, client, instruments: Sequence[Instrument], today: date, 
     if NIFTY.symbol in failed or len(failed) > MAX_FAILED * len(instruments):
         out["note"] = "kept the previous store: too many downloads failed"
         return out
-    try:
-        os.replace(tmp, path)
-        out["replaced"] = True
-    except OSError as exc:  # Windows: the old file is open in another process
-        out["note"] = f"new store left at {tmp.name}: {exc}"
+    how = swap_in(tmp, path)
+    out["replaced"] = how != ""
+    if how == "copied":
+        out["note"] = "the old file was open elsewhere: the new prices were copied into it"
+    elif not how:
+        out["note"] = f"new store left at {tmp.name}: the old file could not be replaced or written"
     return out
+
+
+def swap_in(tmp: Path, path: Path, tries: int = 5, wait: float = 2.0, sleep=time.sleep) -> str:
+    """Put the new store in place of the old: 'renamed', 'copied' or '' (failed).
+
+    30 Dec 2026: Windows refused the rename ("Access is denied") because another program had the
+    old file open, and the new prices sat unused in the .new file. A rename is tried a few times;
+    if the file stays locked, the new rows are copied into the old file in one transaction (SQLite
+    allows that while others hold it open), so readers see the old or the new prices, never a mix."""
+    for i in range(tries):
+        try:
+            os.replace(tmp, path)
+            return "renamed"
+        except OSError as exc:
+            last = exc
+            if i < tries - 1:
+                sleep(wait)
+    log.warning("daily store: rename refused (%s); copying the new prices into the old file", last)
+    try:
+        conn = sqlite3.connect(str(path), timeout=60)
+        try:
+            conn.execute("ATTACH DATABASE ? AS new", (str(tmp),))
+            with conn:
+                conn.execute("DELETE FROM prices")
+                conn.execute("INSERT INTO prices SELECT * FROM new.prices")
+                conn.execute("DELETE FROM downloads")
+                conn.execute("INSERT INTO downloads SELECT * FROM new.downloads")
+            conn.execute("DETACH DATABASE new")
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        log.warning("daily store: copy into the old file failed: %s", exc)
+        return ""
+    try:
+        tmp.unlink()
+    except OSError:
+        pass   # left behind; the next run deletes it before starting
+    return "copied"

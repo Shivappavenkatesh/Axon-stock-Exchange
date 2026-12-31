@@ -99,7 +99,7 @@ def test_the_audit_skips_orders_placed_before_the_agents_started(system):
 
 def test_a_halt_alarm_makes_risk_stop_new_entries_for_the_day(system):
     system.agents.clock = lambda: at(10, 0)
-    system.agents.alarm("data", "prices look wrong", "halt", part=Part.INTRADAY, book="paper")
+    system.agents.alarm("data", "prices look wrong", "warn", part=Part.INTRADAY, book="paper")  # level 2: that part only
     assert system.ledger.is_halted("paper", Part.INTRADAY, MONDAY.date())
     assert not system.ledger.is_halted("paper", Part.SWING, MONDAY.date())
     assert any(m["kind"] == "alarm" for m in system.ledger.messages())

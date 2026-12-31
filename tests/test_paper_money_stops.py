@@ -13,7 +13,8 @@ from tests.conftest import MONDAY, SYMBOLS, FakeData, RecordingBroker, at
 
 @pytest.fixture
 def paper(tmp_settings):
-    s = dataclasses.replace(tmp_settings, paper_money_stops=False)  # the real default
+    s = dataclasses.replace(tmp_settings, paper_money_stops=False,  # the old paper behaviour, before the charter
+                            paper_equals_live=False)
     data, sent = FakeData(), []
     ax = build(s, alert_sender=sent.append, real_data=data, live_broker=RecordingBroker())
     ax.engine._filter_override = lambda part, now: FilterState(True, "test: filter open")

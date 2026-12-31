@@ -62,7 +62,8 @@ def test_paper_intraday_takes_cost_test_failures_when_switched_off(system, monke
     system.data.set_climb("AAA-EQ")
     system.data.set_climb("BBB-EQ", start=1500)
     eng = system.engine
-    eng.s = dataclasses.replace(eng.s, intraday=dataclasses.replace(eng.s.intraday, cost_test=False))
+    eng.s = dataclasses.replace(eng.s, intraday=dataclasses.replace(eng.s.intraday, cost_test=False),
+                                paper_equals_live=False)  # the waiver only exists when paper may differ
     eng.run_cycle(at(10, 20))
     paper = {p.symbol for p in system.ledger.open_positions("paper", Part.INTRADAY)}
     assert paper == {"AAA-EQ", "BBB-EQ"}

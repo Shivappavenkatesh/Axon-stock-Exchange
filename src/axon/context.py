@@ -263,16 +263,42 @@ def install_agents(axon: Axon):
     compliance = Compliance(axon.engine)
 
     def halt(p: dict) -> str:
+        from axon.agents import LEVEL3_TAG
         from axon.models import Mode
 
         books = [p["book"]] if p.get("book") else sorted(
             {m.book for m in axon.ledger.modes().values() if m is not Mode.OFF}) or ["paper"]
-        parts = [Part(p["part"])] if p.get("part") else [Part.SWING, Part.INTRADAY]
+        level3 = int(p.get("level") or 2) >= 3
+        if level3:  # charter: level 3 stops every part, the core included
+            parts = [Part.CORE, Part.SWING, Part.INTRADAY]
+        else:
+            parts = [Part(p["part"])] if p.get("part") else [Part.SWING, Part.INTRADAY]
+        tag = LEVEL3_TAG if level3 else "alarm: "
         now = hub.clock()
         for book in books:
             for part in parts:
-                axon.ledger.halt_part_for_day(book, part, now.date(), now, f"alarm: {p.get('text', '')}"[:200])
-        return f"new {', '.join(x.value for x in parts)} entries halted for today ({', '.join(books)})"
+                axon.ledger.halt_part_for_day(book, part, now.date(), now, f"{tag}{p.get('text', '')}"[:200])
+        return (f"level {3 if level3 else 2}: new {', '.join(x.value for x in parts)} entries halted for today "
+                f"({', '.join(books)})")
+
+    def gate_ok() -> bool:
+        from axon import release_gate
+
+        runs = axon.ledger.gate_runs(release_gate.LOADED, limit=1)
+        return bool(runs and runs[0]["passed"])
+
+    def level3_today() -> bool:
+        from axon.agents import LEVEL3_TAG
+
+        day = hub.clock().date()
+        return any(str(h.get("reason", "")).startswith(LEVEL3_TAG)
+                   for b in ("paper", "live", "lab") for h in axon.ledger.alarm_halts(day, b))
+
+    def kill(p: dict) -> str:
+        """The kill switch is Risk's to act on (charter): /kill comes here first."""
+        now = hub.clock()
+        axon.ledger.set_kill_switch(True, now, p.get("by", "telegram"), p.get("why", "/kill"))
+        return "kill switch ON"
 
     def all_clear(p: dict) -> dict:
         """Risk's all-clear before an alarm halt is lifted: every agent running and none stuck, no
@@ -297,22 +323,29 @@ def install_agents(axon: Axon):
         recent = axon.ledger.messages(since=now - timedelta(minutes=ALL_CLEAR_QUIET), kinds=["alarm"], limit=5)
         if recent:
             problems.append(f"an alarm {ALL_CLEAR_QUIET} min ago or less: {recent[0]['subject'][:100]}")
+        if level3_today() and not gate_ok():
+            problems.append("a level 3 halt is on and the running code has no passing release gate "
+                            "(python -m axon release-gate)")
         return {"ok": not problems, "problems": problems}
 
     def lift(p: dict) -> str:
-        n = axon.ledger.lift_alarm_halts(hub.clock().date())
+        if level3_today() and not gate_ok():
+            return "0 alarm halt(s) lifted: level 3 needs a passing release gate first"
+        n = axon.ledger.lift_alarm_halts(hub.clock().date(), book=p.get("book") or None)
         return f"{n} alarm halt(s) lifted for today"
 
     hub.register("risk", check_order=lambda p: risk_check_order(axon.engine, p), halt=halt,
-                 all_clear=all_clear, lift=lift)
+                 all_clear=all_clear, lift=lift, kill=kill)
     log_file = Path(os.getenv("AXON_LOG_DIR", "logs")) / "axon-run.log"
     hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()),
                  keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file),
                  backup=lambda p: compliance.backup(p.get("now") or hub.clock()))
     try:  # Learning's strategy register, seeded once from the decisions made before it existed
         from axon.learning_review import seed
+        from axon.proposals import seed as seed_proposals
 
         seed(axon.ledger, hub.clock())
+        seed_proposals(axon.ledger, hub.clock())
     except Exception as exc:  # noqa: BLE001 - never stops a start
         log.warning("strategy register not seeded: %s", exc)
     axon.engine.gate = OrderGate(hub)

@@ -34,6 +34,7 @@
   python -m axon income BOOK YYYY-MM [--record]
   python -m axon review BOOK YYYY-MM     monthly review: savings, costs, order-to-trade ratio, pass tests
   python -m axon hash-password           make AXON_WEB_PASSWORD_HASH
+  python -m axon hash-pin                make AXON_APPROVAL_PIN_HASH (the /approve PIN)
 """
 
 from __future__ import annotations
@@ -138,6 +139,7 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("cycle")
     sub.add_parser("hash-password")
+    sub.add_parser("hash-pin")
     for name in ("deposit", "withdraw"):
         sp = sub.add_parser(name)
         sp.add_argument("book", choices=["test", "paper", "live"])
@@ -168,6 +170,11 @@ def main(argv=None) -> int:
 
         return {"setup-dashboard": setup_dashboard, "setup-telegram": setup_telegram,
                 "setup-angel": setup_angel}[args.cmd]()
+    if args.cmd == "hash-pin":
+        from werkzeug.security import generate_password_hash
+
+        print("AXON_APPROVAL_PIN_HASH=" + generate_password_hash(getpass.getpass("New approval PIN: ")))
+        return 0
     if args.cmd == "hash-password":
         from werkzeug.security import generate_password_hash
 

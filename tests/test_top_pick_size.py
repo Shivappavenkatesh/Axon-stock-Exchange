@@ -43,6 +43,8 @@ def test_evidence_keeps_it_on_until_the_top_5_fail(tmp_path):
 def test_multiplier_is_paper_only_and_follows_the_evidence(system, tmp_path):
     engine = system.engine
     engine.s = dataclasses.replace(engine.s, top_pick_size=1.5)
+    assert engine.top_pick_multiplier(Mode.PAPER, Part.INTRADAY, at(10, 20)) == 1.0, "charter: paper equals LIVE"
+    engine.s = dataclasses.replace(engine.s, paper_equals_live=False)
     assert engine.top_pick_multiplier(Mode.PAPER, Part.INTRADAY, at(10, 20)) == 1.5
     assert engine.top_pick_multiplier(Mode.LIVE, Part.INTRADAY, at(10, 20)) == 1.0
     assert engine.top_pick_multiplier(Mode.PAPER, Part.CORE, at(10, 20)) == 1.0

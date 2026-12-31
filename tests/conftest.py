@@ -168,6 +168,8 @@ def tmp_settings(tmp_path, monkeypatch):
     # the fake prices are built for the ATR stop; the 1% cap (owner, 30 Dec 2026) is tested in test_stop_max_pct.py
     s = dataclasses.replace(s, intraday=dataclasses.replace(s.intraday, stop_max_pct=0.0))
     s = dataclasses.replace(s, top_pick_size=1.0)  # top-pick size-up tested in test_top_pick_size.py
+    s = dataclasses.replace(s, intraday=dataclasses.replace(s.intraday, use_target=True))  # no-target tested in test_paper_no_target.py
+    s = dataclasses.replace(s, playbook=dataclasses.replace(s.playbook, on=False))  # the charter playbook: test_playbook.py
     return dataclasses.replace(s, db_path=tmp_path / "axon.sqlite3", reports_dir=tmp_path / "reports",
                                events_file=events,
                                universe_file=universe, surveillance_file=surveillance, static_ip="203.0.113.10",

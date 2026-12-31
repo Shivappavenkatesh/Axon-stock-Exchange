@@ -48,15 +48,20 @@ from axon.models import Mode, Part
 
 log = logging.getLogger(__name__)
 
-AGENTS = [
-    ("supervisor", "Supervisor", "Schedule and calendar, hands out jobs, health checks and restarts, urgent alerts"),
-    ("data", "Data", "Live feed, liquidity, the intraday stock list, bar checks, data ready each morning"),
-    ("research", "Research", "Pass-test verdict for each part after the close"),
-    ("trading", "Trading", "Trading cycles: signals, order proposals, orders and exits"),
-    ("risk", "Risk", "Money check on every order: kill switch, brakes, day halts, size and cash"),
-    ("compliance", "Compliance", "Rule check on every order; daily audit of the message log"),
-    ("analytics", "Analytics", "Morning brief, regime label, daily report, benchmark, month-end income"),
-    ("learning", "Learning", "Nightly learner results; receives Research verdicts and Peer review findings"),
+AGENTS = [  # each agent's job under the agent charter (docs/AXON_AGENT_CHARTER.md, owner 31 Dec 2026)
+    ("supervisor", "Supervisor", "Schedule and calendar; release gate and paper-LIVE parity before trading (fail = "
+                                 "level 3); health checks and restarts; passes /kill, /clear to Risk"),
+    ("data", "Data", "Live feed, liquidity, stock lists, bar checks; 'data ready' by 09:10; data alarms (stale store, "
+                     "stale prices, late prices, bar audit)"),
+    ("research", "Research", "Tested edge per strategy (the A-grade input); pass-test verdicts after the close"),
+    ("trading", "Trading", "Daily playbook: A-grade signals only, intraday 09:20-11:00, at most 3 a day; proposes "
+                           "every order; exits by rule; daily logout"),
+    ("risk", "Risk", "Only agent that halts: money check in 2 s, brakes, daily stop, protect mode, 20% ceiling, "
+                     "alarm levels, /kill and /clear"),
+    ("compliance", "Compliance", "Rule check in 2 s; nightly audit of both approvals and the daily logout"),
+    ("analytics", "Analytics", "Brief, mood label (for information), daily report with the why section, "
+                               "before/after record and goal scorecard"),
+    ("learning", "Learning", "Strategy register, proposals for your decision; advisory, never acts"),
     ("peer_review", "Peer review", "After the close: what Axon bought vs what it passed over, and a pattern "
                                    "check across days (advisory only)"),
 ]
@@ -66,8 +71,26 @@ JOBS = {a[0]: a[2] for a in AGENTS}
 
 IDLE_BEAT = 30.0        # seconds between heartbeats of an idle agent
 DOWN_AFTER = 120.0      # an agent not heard from for this long counts as down
-CHECK_TIMEOUT = 15.0    # seconds Trading waits for each of Risk and Compliance
+CHECK_TIMEOUT = 2.0     # seconds Trading waits for each of Risk and Compliance (charter: 2 s)
+APPROVAL_TTL = 5.0      # seconds an approval stays good; older, Risk checks again (charter)
+NO_ANSWER_LEVEL2 = 3    # missed answers in a day before the alarm is level 2 (one miss blocks only that buy)
 HALTING = ("warn", "halt")  # alarm levels that make Risk halt new entries; "note" does not
+# Alarm levels (agent charter, owner 31 Dec 2026): 1 note = information only; 2 warn = hold new
+# entries in the affected part (swing and intraday when no part is named); 3 halt = stop new
+# entries in every part, the core included. Lifting a level 3 needs a passing release gate, Risk's
+# all-clear and your CLEAR. Exits and stops always keep running.
+LEVELS = {"note": 1, "warn": 2, "halt": 3}
+LEVEL3_TAG = "alarm:L3 "  # reason prefix of a level 3 halt (still an alarm halt for /clear)
+
+
+def level_of(level) -> int:
+    if isinstance(level, int):
+        return max(1, min(3, level))
+    return LEVELS.get(str(level).lower(), 2)
+
+
+def level_name(level) -> str:
+    return {1: "note", 2: "warn", 3: "halt"}[level_of(level)]
 ALL_CLEAR_QUIET = 10        # minutes without an alarm before Risk gives its all-clear
 SATELLITES = {Part.SWING, Part.INTRADAY}
 
@@ -231,7 +254,7 @@ class AgentHub:
         a = self.agents[name]
         return a.state == "working" or not a.queue.empty()
 
-    def alarm(self, sender: str, text: str, level: str = "warn", key: Optional[str] = None,
+    def alarm(self, sender: str, text: str, level="warn", key: Optional[str] = None,
               part: Optional[Part] = None, book: Optional[str] = None) -> None:
         """Any agent may raise an alarm: it goes on the board and to you, and Risk halts new swing
         and intraday entries for the rest of the day, first, questions later (base scope, section
@@ -241,15 +264,26 @@ class AgentHub:
         if k in self._alarmed:
             return
         self._alarmed.add(k)
-        ref = self.post(sender, "alarm", text, {"level": level, "part": part.value if part else "", "book": book or ""})
-        halts = level in HALTING and "halt" in self.agents["risk"].handlers
+        n = level_of(level)
+        level = level_name(n)
+        if n == 3:
+            part = None  # level 3 stops every part
+        ref = self.post(sender, "alarm", text, {"level": level, "level_no": n, "part": part.value if part else "",
+                                                "book": book or ""})
+        halts = n >= 2 and "halt" in self.agents["risk"].handlers
         if self.alerter is not None:
-            self.alerter.send(f"Axon {TITLES.get(sender, sender)} alarm: {text}"
-                              + (". New entries halted for today; /clear asks Risk to lift it." if halts else ""),
-                              self.clock(), key=f"alarm:{k}")
+            tail = ""
+            if halts and n == 3:
+                tail = (". LEVEL 3: new entries in every part (core too) stopped for today; lifting needs a passing "
+                        "release gate, Risk's all-clear and your /clear.")
+            elif halts:
+                tail = (f". Level 2: new {part.value if part else 'swing and intraday'} entries held for today; "
+                        "/clear asks Risk to lift it.")
+            self.alerter.send(f"Axon {TITLES.get(sender, sender)} alarm: {text}" + tail, self.clock(),
+                              key=f"alarm:{k}")
         if halts:
             try:
-                self.ask(sender, "risk", "halt", {"text": text, "part": part.value if part else "",
+                self.ask(sender, "risk", "halt", {"text": text, "part": part.value if part else "", "level": n,
                                                   "book": book or "", "ref": ref}, timeout=CHECK_TIMEOUT)
             except Exception as exc:  # noqa: BLE001
                 log.warning("risk could not act on the alarm: %s", exc)
@@ -321,6 +355,8 @@ class OrderGate:
 
     def __init__(self, hub: AgentHub):
         self.hub = hub
+        self._missed: Dict[str, int] = {}
+        self._missed_day: Optional[date] = None
 
     def check(self, proposal: dict) -> OrderVerdict:
         hub = self.hub
@@ -329,7 +365,13 @@ class OrderGate:
                        proposal, recipient="risk")
         proposal = {**proposal, "proposal_id": pid}
         qty = int(proposal["quantity"])
-        for checker in ("risk", "compliance"):
+        risk_at = None
+        for checker in ("risk", "compliance", "risk-again"):
+            if checker == "risk-again":
+                # charter: an approval older than APPROVAL_TTL expires; Risk checks once more
+                if side != "BUY" or risk_at is None or time.monotonic() - risk_at <= APPROVAL_TTL:
+                    break
+                checker = "risk"
             try:
                 v = hub.ask("trading", checker, "check_order", {**proposal, "quantity": qty},
                             timeout=CHECK_TIMEOUT, quiet=True)
@@ -337,19 +379,27 @@ class OrderGate:
                 reason = f"{TITLES[checker]} did not answer ({exc})"
                 hub.post(checker, f"{checker}.verdict", "no answer", {"decision": "no answer", "reason": reason},
                          recipient="trading", ref=pid)
+                today = hub.clock().date()
+                if self._missed_day != today:
+                    self._missed, self._missed_day = {}, today
+                self._missed[checker] = self._missed.get(checker, 0) + 1
+                level = 2 if self._missed[checker] >= NO_ANSWER_LEVEL2 else 1
                 if side == "BUY":
-                    hub.alarm("trading", f"{reason}; buy of {proposal['symbol']} blocked", "warn",
-                              key=f"noanswer:{checker}:{proposal['symbol']}")
+                    hub.alarm("trading", f"{reason}; buy of {proposal['symbol']} blocked "
+                              f"({self._missed[checker]} missed today)", level,
+                              key=f"noanswer:{checker}:{proposal['symbol']}:{level}")
                     return OrderVerdict(False, 0, reason, pid)
-                hub.alarm("trading", f"{reason}; sell of {proposal['symbol']} sent anyway (it reduces risk)", "warn",
-                          key=f"noanswer:{checker}:{proposal['symbol']}")
+                hub.alarm("trading", f"{reason}; sell of {proposal['symbol']} sent anyway (it reduces risk)", level,
+                          key=f"noanswer:{checker}:{proposal['symbol']}:{level}")
                 continue
             decision, new_qty, why = v
             hub.post(checker, f"{checker}.verdict", f"{decision}: {why}"[:300],
                      {"decision": decision, "quantity": new_qty, "reason": why}, recipient="trading", ref=pid)
             if decision == "block":
                 return OrderVerdict(False, 0, f"{TITLES[checker]} blocked: {why}", pid)
-            qty = new_qty
+            qty = min(qty, new_qty)
+            if checker == "risk":
+                risk_at = time.monotonic()
         return OrderVerdict(True, qty, "approved", pid)
 
     def sent(self, proposal_id: Optional[int], status: str, detail: dict) -> None:
@@ -366,14 +416,14 @@ def risk_check_order(engine, p: dict):
     day = datetime.fromisoformat(p["ts"]).astimezone(IST).date()
     if ledger.kill_switch().get("active"):
         return "block", 0, "kill switch is on"
+    if ledger.is_halted(book, part, day):  # the core is halted only by a level 3 alarm
+        return "block", 0, f"{part.value} halted for the day ({ledger.halt_reason(book, part, day)})"
     if part in SATELLITES:
         brakes = engine.risk.current_brakes(book)
         if not engine.risk.money_stops_apply(book):
             brakes = engine.risk.unbraked(brakes)  # paper: the brakes are LIVE values (owner, 24 Dec 2026)
         if not brakes.entries_allowed:
             return "block", 0, brakes.describe()
-        if ledger.is_halted(book, part, day):
-            return "block", 0, f"{part.value} halted for the day ({ledger.halt_reason(book, part, day)})"
         if not p.get("add"):
             cap = ledger.nav(book) * engine.rules_for(part).capital_cap_pct / 100.0
             if price > 0 and qty * price > cap * 1.001:
@@ -467,7 +517,27 @@ class Compliance:
                 findings.append(f"{what}: Risk did not approve ({v.get('risk') or 'no verdict'})")
             elif v.get("compliance") != "approve" and o["side"] == "BUY":
                 findings.append(f"{what}: Compliance did not approve ({v.get('compliance') or 'no verdict'})")
+        logout = self.logout_check(day)
+        if logout:
+            findings.append(logout)
         return {"day": day.isoformat(), "orders": checked, "findings": findings, "before_agents": before}
+
+    def logout_check(self, day: date) -> Optional[str]:
+        """Charter: the broker session is logged out every day (SEBI's retail algo rules). The last
+        day before `day` that Axon ran must show Trading's logout done."""
+        ledger = self.engine.ledger
+        rows = ledger._q("SELECT MAX(substr(ts,1,10)) AS d FROM messages WHERE substr(ts,1,10) < ? AND kind='task'",
+                         (day.isoformat(),))
+        prev = rows[0]["d"] if rows and rows[0]["d"] else None
+        if prev is None:
+            return None
+        done = ledger._q("SELECT kind FROM messages WHERE substr(ts,1,10)=? AND sender='trading' AND subject='logout' "
+                         "AND kind IN ('done','error') ORDER BY id DESC LIMIT 1", (prev,))
+        if not done:
+            return f"no broker logout recorded on {prev}"
+        if done[0]["kind"] == "error":
+            return f"the broker logout on {prev} failed"
+        return None
 
     def _archive(self, day: date, log_file: Optional[Path] = None) -> tuple:
         import gzip

@@ -29,6 +29,7 @@ RESUME_WINDOW = timedelta(minutes=5)
 HELP = ("Axon commands:\n/kill - stop all new entries now\n/resume - turn the kill switch off (asks to confirm)\n"
         "/clear - lift today's alarm halts after Risk's all-clear (asks to confirm)\n"
         "/status - modes, money, brakes, positions\n/pnl - profit and loss, best and worst holdings, vs Nifty\n"
+        "/proposals - changes waiting for your decision\n/approve <id> <PIN> - approve one\n/reject <id> - reject one\n"
         "/help - this list")
 
 
@@ -100,7 +101,14 @@ class TelegramCommands:
         word = text.split()[0].split("@")[0].lower()
         if word == "/kill":
             already = bool(a.ledger.kill_switch().get("active"))
-            a.ledger.set_kill_switch(True, now, "telegram", f"/kill sent {sent_at:%H:%M}")
+            hub = getattr(a, "agents", None)
+            try:  # the kill switch is Risk's to act on (charter); it must never fail, so fall back
+                if hub is None:
+                    raise RuntimeError("no agents")
+                hub.ask("supervisor", "risk", "kill", {"by": "telegram", "why": f"/kill sent {sent_at:%H:%M}"},
+                        timeout=5)
+            except Exception:  # noqa: BLE001
+                a.ledger.set_kill_switch(True, now, "telegram", f"/kill sent {sent_at:%H:%M}")
             a.ledger.beat("telegram_resume_pending", datetime.min.replace(tzinfo=now.tzinfo))
             self.reply("Kill switch was already ON." if already else
                        "KILL SWITCH ON. No new entries in any part; the core skips its decision. "
@@ -144,6 +152,31 @@ class TelegramCommands:
             a.agents.post("risk", "info", f"{done} (all-clear, confirmed by you)")
             self.reply(f"{done}. New entries allowed again from the next cycle.", now)
             return "clear"
+        if word == "/proposals":
+            from axon.proposals import lines
+
+            self.reply(lines(a.ledger), now)
+            return "proposals"
+        if word in {"/approve", "/reject"}:
+            from axon.proposals import decide, pin_ok
+
+            bits = text.split()
+            if len(bits) < 2 or not bits[1].lstrip("#").isdigit():
+                self.reply(f"Use {word} <id>" + (" <PIN>" if word == "/approve" else "") + ". /proposals lists them.", now)
+                return "decide-usage"
+            pid = int(bits[1].lstrip("#"))
+            if word == "/approve":
+                ok = pin_ok(a.settings.approval_pin_hash, bits[2] if len(bits) > 2 else "")
+                if ok is None:
+                    self.reply("Approvals are off: no PIN set. Run python -m axon hash-pin and put the line in .env "
+                               "as AXON_APPROVAL_PIN_HASH.", now)
+                    return "approve-nopin"
+                if not ok:
+                    a.ledger.log_event(now, "approve_refused", f"wrong PIN for proposal {pid}")
+                    self.reply("Wrong PIN; nothing approved.", now)
+                    return "approve-badpin"
+            self.reply(decide(a.ledger, now, pid, word == "/approve", note=f"Telegram {sent_at:%d %b %H:%M}"), now)
+            return word.lstrip("/")
         if word == "/status":
             self.reply(self.status_text(), now)
             return "status"

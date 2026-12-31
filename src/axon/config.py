@@ -63,6 +63,9 @@ class IntradayRules:
     stop_max_pct: float = 1.0       # stop at most this % below the buy price (owner 30 Dec 2026: no trade loses
                                     # more than 1% of the money in it; research/stop_pct.py; 0 = the ATR stop alone)
     target_atr: float = 2.0
+    use_target: bool = False        # sell at the 2 ATR target? Owner 31 Dec 2026: no. Intraday holds winners and
+                                    # sells on a 5-minute close below VWAP, the stop or 14:45, in every book
+                                    # (paper equals LIVE; research/intraday_hold_winners.py: -0.37% vs -0.38% a trade)
     take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off; see the research note)
     daily_profit_lock_pct: float = 5.0  # the day's intraday P&L reaches 5% of the intraday allocation: close
                                         # everything and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
@@ -78,6 +81,25 @@ class IntradayRules:
                                     # test (owner, 17 Dec 2026); each one is still logged. LIVE always tests
     pass_test_trades: int = 60
     lucky_days_excluded: int = 3    # result must survive removing the best 3 days
+
+
+@dataclass(frozen=True)
+class Playbook:
+    """The daily playbook (agent charter, owner 31 Dec 2026), for swing and intraday in the paper
+    and LIVE books. The lab book and backtests do not use it."""
+
+    on: bool = True
+    intraday_start: str = "09:20"   # the main window for new intraday trades
+    intraday_end: str = "11:00"
+    max_intraday_trades: int = 3    # new intraday trades a day
+    a_grade_multiple: float = 3.0   # A-grade: expected net (Research's tested edge x size) >= 3x round-trip cost
+    max_risk_pct: float = 0.5       # each trade risks at most 0.5% of capital
+    daily_stop_pct: float = 1.0     # swing + intraday down 1% of capital today: no new trades today
+    protect_at_pct: float = 0.5     # up 0.5% today (the goal): new trades at half size ...
+    protect_floor_pct: float = 0.25  # ... and once back to +0.25%, no more new trades today
+    ceiling_pct: float = 20.0       # up 20% today: no new trades (replaces the 5% profit lock)
+    half_after_losing_days: int = 2  # this many losing days in a row: the next day at half size
+    leverage: float = 1.0           # 1x until the owner approves a step up the ladder
 
 
 @dataclass(frozen=True)
@@ -272,6 +294,12 @@ class Settings:
     # Backlog 6 (24 Dec 2026): in paper, Risk lifts an alarm halt itself once its all-clear holds
     # (LIVE still needs the owner's /clear). 24 Dec: one slow cycle stopped paper from 09:45.
     paper_alarm_auto_clear: bool = True
+    # Agent charter (owner 31 Dec 2026): paper equals LIVE. While True, every paper-only setting
+    # above (paper_money_stops off, the intraday cost-test waiver, tier B, the alarm auto-clear,
+    # top picks at 1.5x) is ignored and paper runs LIVE's rules. Broad testing is the lab book's job.
+    paper_equals_live: bool = True
+    playbook: Playbook = field(default_factory=Playbook)
+    approval_pin_hash: str = ""       # the owner's /approve PIN, hashed (python -m axon hash-pin); "" = approvals refused
     results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
     # intraday's own, wider stock list (owner, 17 Dec 2026): top N of NSE + BSE by traded value,
     # rebuilt nightly by axon/universe_builder.py. None = intraday uses universe_file like swing
@@ -357,6 +385,7 @@ def load_settings() -> Settings:
         risk_pct=_f("AXON_INTRADAY_RISK_PCT", 0.25),
         capital_cap_pct=_f("AXON_INTRADAY_POSITION_CAP_PCT", 2.5),
         stop_max_pct=_f("AXON_INTRADAY_STOP_MAX_PCT", 1.0),
+        use_target=_b("AXON_INTRADAY_TARGET", False),
         max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
         take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
         daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
@@ -442,6 +471,9 @@ def load_settings() -> Settings:
         top_pick_size=min(max(_f("AXON_TOP_PICK_SIZE", 1.5), 1.0), 2.0),
         top_pick_n=_i("AXON_TOP_PICK_N", 5),
         paper_alarm_auto_clear=_b("AXON_PAPER_ALARM_AUTO_CLEAR", True),
+        paper_equals_live=_b("AXON_PAPER_EQUALS_LIVE", True),
+        approval_pin_hash=_s("AXON_APPROVAL_PIN_HASH", ""),
+        playbook=Playbook(on=_b("AXON_PLAYBOOK", True)),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
         family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
                                     if s.strip()),
