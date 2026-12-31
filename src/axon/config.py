@@ -88,9 +88,10 @@ class IntradayRules:
 @dataclass(frozen=True)
 class Playbook:
     """The daily playbook (agent charter, owner 31 Dec 2026), for swing and intraday in the paper
-    and LIVE books. The lab book and backtests do not use it."""
+    and LIVE books. The lab book and backtests do not use it. Owner, 31 Dec 2026: off ("turn off the
+    playbook so paper intraday trades"); AXON_PLAYBOOK=true turns it on."""
 
-    on: bool = True
+    on: bool = False
     intraday_start: str = "09:20"   # the main window for new intraday trades
     intraday_end: str = "11:00"
     max_intraday_trades: int = 3    # new intraday trades a day
@@ -476,7 +477,7 @@ def load_settings() -> Settings:
         paper_alarm_auto_clear=_b("AXON_PAPER_ALARM_AUTO_CLEAR", True),
         paper_equals_live=_b("AXON_PAPER_EQUALS_LIVE", True),
         approval_pin_hash=_s("AXON_APPROVAL_PIN_HASH", ""),
-        playbook=Playbook(on=_b("AXON_PLAYBOOK", True)),
+        playbook=Playbook(on=_b("AXON_PLAYBOOK", False)),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),
         family_client_ids=frozenset(s.strip().upper() for s in os.getenv("AXON_FAMILY_CLIENT_IDS", "").split(",")
                                     if s.strip()),

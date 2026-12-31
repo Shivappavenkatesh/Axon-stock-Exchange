@@ -336,6 +336,10 @@ The goal is an average of at least 0.5% of capital a day after all costs, with a
 
 Kept up to date as the charter is built (newest first).
 
+- 31 Dec 2026, owner's decision: the daily playbook is OFF ("turn off the playbook so paper intraday
+  trades"), in both books, so paper still equals LIVE. Intraday runs its own rules again: 09:30-13:00, no
+  daily trade limit, 0.25% risk, the 1% intraday loss stop, and the 5% profit lock. AXON_PLAYBOOK=true
+  turns the playbook back on.
 - 31 Dec 2026, owner's decision: intraday first, then swing, then long term. The paper split stays 20/30/50
   (core/swing/intraday), and Research works on an intraday edge first. Until Research proves an intraday
   edge, the A-grade rule keeps paper intraday from new trades; the lab book keeps testing every signal.

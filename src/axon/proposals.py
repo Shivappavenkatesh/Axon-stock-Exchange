@@ -29,6 +29,9 @@ PAST = [
     ("approved", "Intraday first, then swing, then long term: keep the paper split 20/30/50 (core/swing/intraday); "
      "Research works on an intraday edge first", "owner 31 Dec 2026: 'my focus is more on Intraday. swing and longterm "
      "are my secondary'; rejects moving intraday's 50% to long term"),
+    ("approved", "Daily playbook off (A-grade, 09:20-11:00, 3 a day, 0.5% risk, daily stop, protect mode, ceiling) "
+     "so paper intraday trades; paper still equals LIVE", "owner 31 Dec 2026: 'turn off the playbook so paper "
+     "intraday trades'"),
 ]
 OPEN = [
     ("Top picks at 1.5x size", "Owner 30 Dec 2026 'take calculated risk'. Under the charter paper equals LIVE, so "
