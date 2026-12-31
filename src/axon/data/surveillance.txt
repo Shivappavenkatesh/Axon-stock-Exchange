@@ -1,3 +1,4 @@
-# Stocks under NSE/BSE surveillance (ASM / GSM). One symbol per line, e.g. XYZ-EQ.
-# These are excluded from every part. NSE publishes the lists daily on its website;
-# update this file (or automate the download on the server) before market open.
+# Stocks to keep out of every part, added by hand. One symbol per line, e.g. XYZ-EQ (a note after
+# "#" on the same line is fine). NSE's own lists (ASM, GSM, ESM) are downloaded every morning at
+# 08:40 into data/surveillance_nse.txt (axon/surveillance.py); Axon uses both files. Add a stock
+# here only for a reason NSE's lists do not cover (e.g. BSE-only surveillance, or your own choice).

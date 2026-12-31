@@ -35,6 +35,7 @@
   python -m axon review BOOK YYYY-MM     monthly review: savings, costs, order-to-trade ratio, pass tests
   python -m axon hash-password           make AXON_WEB_PASSWORD_HASH
   python -m axon hash-pin                make AXON_APPROVAL_PIN_HASH (the /approve PIN)
+  python -m axon surveillance           download NSE's ASM/GSM/ESM lists now (Axon does it at 08:40)
   python -m axon tape-backfill YYYY-MM-DD  a missed day's market tape from the feed's saved file (kept 7 days)
 """
 
@@ -141,6 +142,7 @@ def main(argv=None) -> int:
     sub.add_parser("cycle")
     sub.add_parser("hash-password")
     sub.add_parser("hash-pin")
+    sub.add_parser("surveillance")
     sp = sub.add_parser("tape-backfill")
     sp.add_argument("day")
     for name in ("deposit", "withdraw"):
@@ -195,6 +197,13 @@ def main(argv=None) -> int:
 
     axon = build()
     now = now_ist()
+    if args.cmd == "surveillance":
+        from axon import surveillance as sv
+
+        ok, note = sv.refresh(axon.engine.surveillance, axon.settings.surveillance_file,
+                              axon.settings.surveillance_nse_file, now)
+        print(f"{note}; {len(axon.engine.surveillance)} stocks excluded from new entries")
+        return 0 if ok else 1
     if args.cmd == "tape-backfill":
         from axon.peer_review import save_tape_from_journal
 

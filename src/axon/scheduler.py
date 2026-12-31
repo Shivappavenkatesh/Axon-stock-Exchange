@@ -36,6 +36,7 @@ AUDIT_SAMPLE = 10  # stocks per group in the after-close bar audit
 log = logging.getLogger(__name__)
 
 LIQUIDITY_AT = time(8, 45)
+SURVEILLANCE_AT = time(8, 40)  # NSE's ASM/GSM/ESM lists are out by about 08:10
 GATE_AT = time(8, 30)  # charter: release gate and paper-LIVE parity before anything trades
 STOP_AT = time(15, 50)
 FEED_DOWN_ALERT_MIN = 10  # minutes of feed down in market hours before the owner is told
@@ -75,6 +76,7 @@ class Scheduler:
         when = lambda p: p.get("now") or self.clock()  # noqa: E731
         hub.register("data",
                      refresh_liquidity=lambda p: a.engine.refresh_liquidity(mode_of(p), when(p)),
+                     surveillance=lambda p: self._surveillance(when(p)),
                      orb_setups=lambda p: a.orb_planner.refresh(a.angel(), when(p)),
                      start_feed=lambda p: a.start_stream(),
                      feed_status=lambda p: self._feed_status(when(p)),
@@ -198,6 +200,19 @@ class Scheduler:
         alarm = store_alarm(fresh, last, getattr(a.settings, "daily_store_path", None))
         raise_alarm(a.agents, alarm, key=f"store:{now.date()}")
         return alarm[2] if alarm else None
+
+    def _surveillance(self, now: datetime) -> str:
+        """08:40: NSE's surveillance lists (axon/surveillance.py) into the engine's set, used by every
+        part and book; a failed download keeps the last good file, with a level 1 or 2 alarm."""
+        from axon import surveillance as sv
+        from axon.data_alarms import raise_alarm
+
+        a = self.axon
+        path = a.settings.surveillance_nse_file
+        ok, note = sv.refresh(a.engine.surveillance, a.settings.surveillance_file, path, now)
+        raise_alarm(a.agents, sv.stale_alarm(ok, sv.downloaded_on(path), now.date(), note),
+                    key=f"surveillance:{now.date()}")
+        return f"{note}; {len(a.engine.surveillance)} stocks excluded from new entries"
 
     def _manual_data_check(self, now: datetime) -> Optional[str]:
         """Backlog 10: the files the owner keeps by hand (fundamentals, events) getting old: level 1."""
@@ -371,6 +386,11 @@ class Scheduler:
                 self._parity_check(now)
             except Exception as exc:  # noqa: BLE001
                 log.warning("start-of-day release gate failed to run: %s", exc)
+        if t >= SURVEILLANCE_AT and active and self._once(f"surveillance:{day}"):
+            try:
+                log.info(self._ask("data", "surveillance", now))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("surveillance lists not refreshed: %s", exc)
         if t >= LIQUIDITY_AT and self._once(f"adtv:{day}"):
             for mode in active:
                 try:

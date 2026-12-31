@@ -25,7 +25,8 @@ from axon.models import Mode, Part
 from axon.strategies.core import load_core_assets
 from axon.strategies.intraday_vwap import IntradayVwapStrategy
 from axon.strategies.swing_trend import SwingTrendStrategy
-from axon.universe import load_symbol_set, load_universe
+from axon.universe import load_universe
+from axon.surveillance import load as load_surveillance
 
 log = logging.getLogger(__name__)
 
@@ -242,7 +243,7 @@ def build(settings: Optional[Settings] = None, ledger: Optional[Ledger] = None, 
         data_for_mode=data_for_mode, broker_for_mode=broker_for_mode, alerter=alerter,
         universe=universe, intraday_universe=intraday_universe,
         swing_universe=swing_universe, daily_store=daily_store,
-        surveillance=load_symbol_set(settings.surveillance_file),
+        surveillance=load_surveillance(settings.surveillance_file, settings.surveillance_nse_file),
         core_assets=load_core_assets(settings.core_assets_file),
         events=EventCalendar.from_files(settings.events_file, Path(settings.db_path).parent / RESULTS_CALENDAR),
     )

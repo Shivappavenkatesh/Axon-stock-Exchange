@@ -57,7 +57,7 @@ class RiskEngine:
                  events: Optional["EventCalendar"] = None, calendar: Optional["TradingCalendar"] = None):
         self.s = settings
         self.ledger = ledger
-        self.surveillance = surveillance or set()
+        self.surveillance = surveillance if surveillance is not None else set()  # shared with the engine
         self.events = events        # known-event calendar (axon/events.py); None = no event rule
         self.calendar = calendar
 

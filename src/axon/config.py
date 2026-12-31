@@ -322,6 +322,8 @@ class Settings:
                                      # LIVE intraday always needs tier A
     market_files_dir: Path = Path("data/market_files")  # downloaded NSE/BSE daily files, Angel One list
     feed_bars_dir: Path = Path("data/feed_bars")  # the live feed's bars, saved every minute for a restart
+    # NSE's ASM/GSM/ESM lists, downloaded at 08:40 (axon/surveillance.py); used with surveillance_file
+    surveillance_nse_file: Path = Path("data/surveillance_nse.txt")
     # Compliance (base scope section 10): LIVE orders only from a family member's own Angel One
     # account. The client ids allowed, e.g. AXON_FAMILY_CLIENT_IDS=A123,B456; empty = no LIVE orders.
     family_client_ids: frozenset = frozenset()
