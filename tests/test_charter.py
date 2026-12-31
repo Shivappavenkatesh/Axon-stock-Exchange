@@ -215,7 +215,7 @@ def test_past_decisions_and_open_proposals_are_seeded_once(system):
     from axon.proposals import decided, open_proposals, seed
 
     assert len(open_proposals(system.ledger)) == 1   # seeded when the agents were installed
-    assert len(decided(system.ledger)) == 6
+    assert len(decided(system.ledger)) == 7
     assert seed(system.ledger, at(9, 0)) == 0
 
 

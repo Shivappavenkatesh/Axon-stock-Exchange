@@ -32,11 +32,11 @@ def _sig(system, part=Part.INTRADAY):
     return Signal(part, inst, 1000.0, 950.0, None, 1.0, "test")
 
 
-def test_playbook_is_on_by_default_and_off_in_backtests():
-    from axon.config import Settings, load_settings
+def test_playbook_is_off_by_default():
+    """Owner, 31 Dec 2026: "turn off the playbook so paper intraday trades"."""
+    from axon.config import Playbook, load_settings
 
-    assert load_settings().playbook.on is True
-    assert {f.name: f.default_factory() for f in dataclasses.fields(Settings) if f.name == "playbook"}["playbook"].on
+    assert load_settings().playbook.on is False and Playbook().on is False
 
 
 def test_a_losing_or_untested_strategy_is_not_a_grade(pb):
