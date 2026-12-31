@@ -35,6 +35,7 @@
   python -m axon review BOOK YYYY-MM     monthly review: savings, costs, order-to-trade ratio, pass tests
   python -m axon hash-password           make AXON_WEB_PASSWORD_HASH
   python -m axon hash-pin                make AXON_APPROVAL_PIN_HASH (the /approve PIN)
+  python -m axon tape-backfill YYYY-MM-DD  a missed day's market tape from the feed's saved file (kept 7 days)
 """
 
 from __future__ import annotations
@@ -140,6 +141,8 @@ def main(argv=None) -> int:
     sub.add_parser("cycle")
     sub.add_parser("hash-password")
     sub.add_parser("hash-pin")
+    sp = sub.add_parser("tape-backfill")
+    sp.add_argument("day")
     for name in ("deposit", "withdraw"):
         sp = sub.add_parser(name)
         sp.add_argument("book", choices=["test", "paper", "live"])
@@ -192,6 +195,12 @@ def main(argv=None) -> int:
 
     axon = build()
     now = now_ist()
+    if args.cmd == "tape-backfill":
+        from axon.peer_review import save_tape_from_journal
+
+        note, rows = save_tape_from_journal(axon, date.fromisoformat(args.day))
+        print(f"{note}; {len(rows)} stocks' day in the tape")
+        return 0 if rows else 1
     if args.cmd == "run":
         from axon.scheduler import Scheduler
 

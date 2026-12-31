@@ -520,11 +520,34 @@ def _save_tape(axon, now: datetime):
     names = getattr(axon, "feed_names", None) or {}
     stream = getattr(axon, "_stream", None)
     if stream is None or not names:
-        return "market tape: live feed off", {}
+        # Axon restarted after the market: the feed's saved file still has the day
+        return save_tape_from_journal(axon, now.astimezone(IST).date())
     tape = MarketTape(default_tape_path(axon.settings.db_path))
     normals = axon.ledger.latest_adtvs([s for s, _ in names.values() if s])
     note = save_tape(stream, names, normals, tape, now)
     return note, tape.day(now.astimezone(IST).date())
+
+
+def save_tape_from_journal(axon, day: date):
+    """The day's tape from data/feed_bars/<day>.jsonl (the feed saves it every minute, for 7 days):
+    stock names from the market list and the candidate lists, previous closes from the NSE daily
+    files. Returns (note, the day's rows)."""
+    from axon.feed_journal import BarJournal
+    from axon.movers import MarketTape, default_tape_path, prev_closes, tape_from_journal
+
+    folder = getattr(axon.settings, "feed_bars_dir", None)
+    if folder is None or not (Path(folder) / f"{day:%Y-%m-%d}.jsonl").exists():
+        return f"market tape: live feed off and no saved feed file for {day}", {}
+    names = {tok: sym for sym, tok, _ in axon.market_list() if tok}
+    for inst in axon.engine.universe + axon.engine.intraday_universe:
+        if inst.exchange == "NSE" and inst.token:
+            names.setdefault(str(inst.token), inst.symbol)
+    tape = MarketTape(default_tape_path(axon.settings.db_path))
+    normals = axon.ledger.latest_adtvs(sorted(set(names.values())))
+    prevs = prev_closes(axon.settings.market_files_dir, day)
+    journal = BarJournal(folder, clock=lambda: datetime.combine(day, time(15, 30), IST))
+    note = tape_from_journal(journal, names, prevs, normals, tape, day)
+    return note, tape.day(day)
 
 
 def _top_movers_for(axon, book: str, day: date, tape_day: Dict[str, dict]) -> List[dict]:
