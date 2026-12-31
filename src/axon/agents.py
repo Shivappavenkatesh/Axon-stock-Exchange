@@ -94,7 +94,24 @@ def level_of(level) -> int:
 def level_name(level) -> str:
     return {1: "note", 2: "warn", 3: "halt"}[level_of(level)]
 ALL_CLEAR_QUIET = 10        # minutes without an alarm before Risk gives its all-clear
+# How long one job may run before the agent counts as stuck (charter: "agent stuck 2 min" is level
+# 2). Risk and Compliance answer in 2 s, so 2 minutes is stuck. Trading's cycle took up to 136 s on
+# 30-31 Dec 2026, so it gets one cycle length; a slower cycle also shows as missed cycles. The
+# other agents run long jobs (reviews, reports) and keep 15 minutes.
+STUCK_AFTER = {"risk": 120.0, "compliance": 120.0, "trading": 300.0}
+STUCK_DEFAULT = 900.0
+DOWN_FOR_LEVEL3 = 2         # agents down or stuck at the same time that make a level 3 alarm
+
+
+def stuck_after(name: str) -> float:
+    return STUCK_AFTER.get(name, STUCK_DEFAULT)
+
+
+def is_stuck(agent, now) -> bool:
+    return bool(agent.state == "working" and agent.since
+                and (now - agent.since).total_seconds() > stuck_after(agent.name))
 SATELLITES = {Part.SWING, Part.INTRADAY}
+SECTOR_LIMIT_PCT = 30.0     # charter: one sector at most 30% of a part's allocation (swing, intraday)
 
 
 class AgentTimeout(Exception):
@@ -217,7 +234,7 @@ class AgentHub:
 
     # ------------------------------------------------------------------ handing out work
     def ask(self, sender: str, name: str, task: str, payload: Optional[dict] = None, *,
-            timeout: float = 600.0, quiet: bool = False) -> Any:
+            timeout: float = 600.0, quiet: bool = False, alarm_on_timeout: bool = True) -> Any:
         """Run `task` on agent `name` and return its result (re-raising its error). Threaded: on
         that agent's thread, waiting up to `timeout` seconds; inline, or when asked from the
         agent's own thread: at once."""
@@ -233,8 +250,9 @@ class AgentHub:
         else:
             agent.queue.put(job)
             if not job.done.wait(timeout):
-                self.alarm("supervisor", f"{agent.title} did not finish {task} within {timeout:.0f} s", "warn",
-                           key=f"timeout:{name}:{task}")
+                if alarm_on_timeout:
+                        self.alarm("supervisor", f"{agent.title} did not finish {task} within {timeout:.0f} s", "warn",
+                               key=f"timeout:{name}:{task}")
                 raise AgentTimeout(f"{name} did not finish {task} within {timeout:.0f} s")
         if job.error is not None:
             raise job.error
@@ -313,23 +331,32 @@ class AgentHub:
             a.beat(force=True)
 
     def watch(self, now: datetime) -> List[str]:
-        """The Supervisor's health check (every minute): restart a worker that died; raise an
-        alarm for one that has been busy far longer than its job allows."""
+        """The Supervisor's health check (every minute): restart a worker that died; a level 2
+        alarm for one stuck on a job longer than its limit (stuck_after); a level 3 alarm when two
+        or more agents are down or stuck at the same time (charter failure table)."""
         notes = []
         if not self.threaded:
             return notes
+        down = []
         for name, a in self.agents.items():
             if name == "supervisor":
                 continue
             if not a.alive():
                 a.restarts += 1
                 a.start()
+                down.append(f"{a.title} (stopped, restarted)")
                 notes.append(f"{a.title} agent had stopped; restarted (restart {a.restarts} today)")
                 self.alarm("supervisor", notes[-1], "warn", key=f"restart:{name}:{a.restarts}")
-            elif a.state == "working" and a.since and (now - a.since).total_seconds() > 900:
-                self.alarm("supervisor", f"{a.title} agent busy with {a.task} for "
-                                         f"{(now - a.since).total_seconds() / 60:.0f} min", "warn",
+            elif is_stuck(a, now):
+                mins = (now - a.since).total_seconds() / 60
+                down.append(f"{a.title} (stuck on {a.task} {mins:.0f} min)")
+                self.alarm("supervisor", f"{a.title} agent busy with {a.task} for {mins:.0f} min "
+                                         f"(limit {stuck_after(name) / 60:.0f} min)", "warn",
                            key=f"stuck:{name}:{a.task}:{a.since:%H%M}")
+        if len(down) >= DOWN_FOR_LEVEL3:
+            text = f"{len(down)} agents down at once: {'; '.join(down)}"
+            notes.append(text)
+            self.alarm("supervisor", text, "halt", key=f"down2:{now:%Y-%m-%d %H}")
         return notes
 
     def status(self) -> List[dict]:
@@ -416,6 +443,7 @@ def risk_check_order(engine, p: dict):
     if p["side"] == "SELL":
         return "approve", qty, "a sell reduces risk"
     ledger, book, part = engine.ledger, p["book"], Part(p["part"])
+    reduced = ""
     day = datetime.fromisoformat(p["ts"]).astimezone(IST).date()
     if ledger.kill_switch().get("active"):
         return "block", 0, "kill switch is on"
@@ -433,14 +461,46 @@ def risk_check_order(engine, p: dict):
                 new = math.floor(cap / price)
                 if new < 1:
                     return "block", 0, f"one share is more than the {engine.rules_for(part).capital_cap_pct:g}% cap"
-                return "reduce", new, f"cut to the {engine.rules_for(part).capital_cap_pct:g}% size cap"
+                qty, reduced = new, f"cut to the {engine.rules_for(part).capital_cap_pct:g}% size cap"
+        cut = _sector_room(engine, p, book, part, qty, price)
+        if cut is not None:
+            if cut[0] < 1:
+                return "block", 0, cut[1]
+            qty = cut[0]
+            reduced = cut[1]
     cash = ledger.book_state(book)["cash"]
     if price > 0 and qty * price > cash:
         new = math.floor(cash / price)
         if new < 1:
             return "block", 0, f"not enough cash ({cash:,.0f})"
         return "reduce", new, f"cut to the cash available ({cash:,.0f})"
+    if reduced:
+        return "reduce", qty, reduced
     return "approve", qty, "within limits"
+
+
+def sector_of(engine, symbol: str, meta: Optional[dict] = None) -> str:
+    sectors = getattr(engine, "_sectors", None) or {}
+    return (sectors.get(symbol) or (meta or {}).get("sector") or "").strip()
+
+
+def _sector_room(engine, p: dict, book: str, part: Part, qty: int, price: float):
+    """The sector limit: after this buy, one sector holds at most SECTOR_LIMIT_PCT of the part's
+    allocation. Returns None when the buy fits (or the stock has no sector, or is an ETF), else
+    (shares that fit, reason). Unknown sectors are not grouped: the limit cannot judge them."""
+    sector = (p.get("sector") or sector_of(engine, p["symbol"])).strip()
+    if not sector or sector.lower().startswith("etf") or price <= 0:
+        return None
+    sleeve = engine.ledger.nav(book) * engine.s.capital_split[part] / 100.0
+    room = sleeve * SECTOR_LIMIT_PCT / 100.0
+    held = sum(x.market_value for x in engine.ledger.open_positions(book, part)
+               if sector_of(engine, x.symbol, x.meta) == sector)
+    if held + qty * price <= room * 1.001:
+        return None
+    fit = max(0, math.floor((room - held) / price))
+    why = (f"{sector} would pass {SECTOR_LIMIT_PCT:g}% of the {part.value} allocation "
+           f"(held {held:,.0f}, limit {room:,.0f})")
+    return fit, (why if fit < 1 else f"cut to the sector limit: {why}")
 
 
 class Compliance:

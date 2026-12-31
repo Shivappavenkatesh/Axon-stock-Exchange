@@ -384,7 +384,10 @@ Kept up to date as the charter is built (newest first).
   - Feed over 5 minutes behind in market hours: level 1, not 2, while no strategy uses events (a level 2
     would stop price-based trading, which the charter says an Events failure must not do). It becomes
     level 2 for event-driven strategies when the first one is approved.
-  - Not built yet: BSE announcements; block and bulk deals and index-change feeds; reading the filing PDF
+  - Bulk and block deals (built 31 Dec 2026, late evening): NSE's large-deals page every 15 minutes in market
+    hours and at the 08:30 digest (the evening's bulk deals). Deals on followed stocks become EVENTs of type
+    "block deal", with buyer or seller, shares, price and Rs crore from the exchange's own data (checked).
+  - Not built yet: BSE announcements; an index-change feed; reading the filing PDF
     and checking figures with an AI model (needs the owner's model choice); grouping repeat stories; the
     30-minute test announcement (NSE has no test feed).
 
@@ -424,6 +427,22 @@ Kept up to date as the charter is built (newest first).
     Intraday entries 09:20-11:00, at most 3 a day. Risk per trade at most 0.5% of capital. Daily stop -1% of
     capital (swing + intraday). Protect mode at +0.5% (half size; stop at +0.25%). The 20% ceiling replaces
     the 5% profit lock. Half size after two losing days. Leverage stays 1x.
-  - Not built (before LIVE): broker-side stops within 5 s of every fill; contract-note matching; Risk's test
-    proposal every 15 minutes; sector (30%) and correlation limits; the leverage ladder beyond 1x.
+  - Health and limits (built 31 Dec 2026, late evening):
+    - Stuck limits by job. Risk and Compliance get 2 minutes. Trading gets one cycle (5 min), because its
+      cycle took up to 136 s on 30-31 Dec. The other agents get 15 minutes. Stuck is level 2; two or more
+      agents down or stuck at once is level 3.
+    - Two missed cycles in a row is level 2. Missed means Trading was still busy, or the scheduler was
+      held past a slot.
+    - Risk's test proposal every 15 minutes (09:20-15:30). A buy far too big must not be approved, and a
+      zero-share order must be blocked by Compliance, each within 2 s. Two failures in a row is level 3.
+      The test waits while Trading, Risk or Compliance is busy, so it never queues behind real orders.
+    - 14:50 backup sells. Any intraday trade still open in paper or LIVE is sold by Risk, on its latest
+      live price, with a level 2 alarm. The backup waits while Trading is busy (it may still be selling).
+    - Sector limit. After a buy, one sector holds at most 30% of the part's allocation (swing and
+      intraday); Risk cuts the order or blocks it. Stocks with no sector (27% of the intraday list) and
+      ETFs are not grouped. The 72-stock list's sector names ("Financials") differ from NSE's
+      ("Financial Services"), so those two count apart.
+  - Not built (before LIVE): broker-side stops within 5 s of every fill; contract-note matching; a
+    correlation limit (the sector limit covers the main case; a correlation threshold is the owner's call);
+    the leverage ladder beyond 1x.
 - 31 Dec 2026: charter adopted. Build planned in phases; see the session notes and `docs/BACKLOG.md`.

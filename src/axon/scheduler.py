@@ -46,6 +46,10 @@ BRIEF_AT = time(9, 0)
 STREAM_AT = time(9, 5)
 DATA_READY_AT = time(9, 10)  # charter: no "data ready" by now is a level 3 alarm
 POST_CLOSE_AT = time(15, 35)
+BACKUP_SELL_AT = time(14, 50)  # charter: intraday still open 5 min after the 14:45 exit -> Risk sells
+BACKUP_SELL_END = time(15, 10)
+RISK_TEST_EVERY = timedelta(minutes=15)  # charter: Risk's health check, a test proposal every 15 min
+MISSED_CYCLES_ALARM = 2        # charter: two missed cycles in a row is a level 2 alarm
 
 
 class Scheduler:
@@ -61,6 +65,8 @@ class Scheduler:
         self._done: set = set()
         self._last_cycle_slot: Optional[datetime] = None
         self._last_watch: Optional[datetime] = None
+        self._missed_cycles = 0
+        self._risk_tested: Optional[datetime] = None
         from axon.deadman import DeadMan
 
         self.deadman = DeadMan(getattr(axon.settings, "deadman_url", ""))  # the outside still-alive check
@@ -113,6 +119,8 @@ class Scheduler:
 
         self.events = EventWatcher(lambda d: fetch_filings((self.nse_client or NseClient)(), d), self.clock)
         self._events_polled: Optional[datetime] = None
+        self._deals_polled: Optional[datetime] = None
+        self._deals_seen: set = set()
         self._digest_lines: list = []
         self._feed_down_since: Optional[datetime] = None  # in market hours, for the feed-down alert
 
@@ -251,7 +259,27 @@ class Scheduler:
 
     def _events_poll(self, now: datetime) -> str:
         n = self._publish(self.events.poll(now, self._follow(), self._held()), now)
-        return f"{n} new events" if not self.events.last_error else f"event feed failed: {self.events.last_error}"
+        deals = self._events_deals(now)
+        return (f"{n} new events{deals}" if not self.events.last_error
+                else f"event feed failed: {self.events.last_error}{deals}")
+
+    def _events_deals(self, now: datetime, force: bool = False) -> str:
+        """NSE's bulk and block deals, every 15 minutes (DEALS_EVERY), as EVENTs."""
+        from axon.events_agent import DEALS_EVERY, deal_events
+        from axon.nse_feeds import NseClient, fetch_large_deals
+
+        if not getattr(self.axon.settings, "nse_feeds", False):
+            return ""
+        if not force and self._deals_polled is not None and now - self._deals_polled < DEALS_EVERY:
+            return ""
+        self._deals_polled = now
+        try:
+            data = fetch_large_deals((self.nse_client or NseClient)())
+        except Exception as exc:  # noqa: BLE001 - deals are information; a miss waits for the next poll
+            log.warning("bulk/block deals not read: %s", exc)
+            return "; deals feed failed"
+        n = self._publish(deal_events(data, self._follow(), self._held(), self._deals_seen, now), now)
+        return f"; {n} new deals"
 
     def _events_tick(self, now: datetime) -> None:
         """Market hours: Events polls NSE's filings every 2 minutes on its own thread (the cycle never
@@ -269,6 +297,73 @@ class Scheduler:
             raise_alarm(hub, self.events.health_alarm(now, started), key=f"events-feed:{now.date()}",
                         sender="events")
 
+    def _missed(self, now: datetime, n: int, why: str) -> None:
+        """Count cycles that did not run; two in a row is a level 2 alarm (charter failure table)."""
+        if n <= 0:
+            return
+        self._missed_cycles += n
+        if self._missed_cycles >= MISSED_CYCLES_ALARM:
+            self.axon.agents.alarm("supervisor", f"{self._missed_cycles} trading cycles in a row did not run ({why})",
+                                   "warn", key=f"missed-cycles:{now:%Y-%m-%d %H}")
+
+    def _risk_test(self, now: datetime) -> None:
+        """Every 15 minutes a test proposal goes to Risk and Compliance: a buy far too big must
+        not be approved, a zero-share order must be blocked, each answered within 2 s. Two
+        failures in a row (no answer, or the wrong answer) is a level 3 alarm: "Risk or
+        Compliance not answering". Skipped while Trading is busy, so the test never queues
+        behind a cycle's real orders."""
+        from axon.agents import CHECK_TIMEOUT
+
+        hub = self.axon.agents
+        if self._risk_tested is not None and now - self._risk_tested < RISK_TEST_EVERY:
+            return
+        if hub.threaded and (hub.busy("trading") or hub.busy("risk") or hub.busy("compliance")):
+            return
+        self._risk_tested = now
+        base = {"ts": now.isoformat(), "book": "paper", "mode": "paper", "part": Part.INTRADAY.value,
+                "symbol": "AXON-TEST", "side": "BUY", "price": 1_000_000.0, "order_type": "MARKET",
+                "reason": "health check (test proposal, never sent)", "add": False, "sector": ""}
+        tests = [("risk", {**base, "quantity": 10 ** 9}, lambda d: d in ("reduce", "block")),
+                 ("compliance", {**base, "quantity": 0}, lambda d: d == "block")]
+        for agent, payload, good in tests:
+            why = ""
+            for _ in range(2):
+                try:
+                    got = hub.ask("supervisor", agent, "check_order", payload, timeout=CHECK_TIMEOUT, quiet=True,
+                                  alarm_on_timeout=False)
+                    decision = got[0] if isinstance(got, (tuple, list)) else got
+                    if good(decision):
+                        why = ""
+                        break
+                    why = f"answered '{decision}' to a test proposal that must not pass"
+                except Exception as exc:  # noqa: BLE001
+                    why = f"no answer within {CHECK_TIMEOUT:g} s ({type(exc).__name__})"
+            if why:
+                hub.alarm("supervisor", f"{agent.title()} not answering correctly: {why}", "halt",
+                          key=f"risk-test:{agent}:{now:%Y-%m-%d %H}")
+
+    def _backup_sells(self, now: datetime) -> None:
+        """14:50: intraday trades still open after Trading's 14:45 exit are sold by Risk itself,
+        with a level 2 alarm (charter day plan). Waits while Trading is busy (it may be selling)."""
+        a, hub = self.axon, self.axon.agents
+        if hub.threaded and hub.busy("trading"):
+            return
+        mode = a.ledger.modes().get(Part.INTRADAY)
+        left = a.ledger.open_positions(mode.book, Part.INTRADAY)
+        self._done.add(f"backup-sells:{now.date()}")
+        if not left:
+            return
+        hub.alarm("supervisor", f"{len(left)} intraday trade(s) still open at {now:%H:%M}, after the 14:45 exit "
+                                f"({', '.join(sorted(p.symbol for p in left))[:300]}); Risk is selling them",
+                  "warn", key=f"backup-sells:{now.date()}", part=Part.INTRADAY)
+        try:
+            out = hub.ask("supervisor", "risk", "backup_sells", {"now": now}, timeout=120)
+            log.warning("Risk's 14:50 backup sells: %s", out)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Risk's backup sells failed")
+            a.alerter.send(f"Risk's 14:50 backup sells failed: {exc}. Intraday trades may still be open.", now,
+                           key=f"backup-sells-failed:{now.date()}")
+
     def _last_close(self, now: datetime) -> datetime:
         day = now.date() - timedelta(days=1)
         while not self.axon.calendar.is_trading_day(day):
@@ -280,6 +375,7 @@ class Scheduler:
         from axon.events_agent import line
 
         evs = self.events.digest(now, self._last_close(now), self._follow(), self._held())
+        self._events_deals(now, force=True)  # the evening's bulk deals, on the board before the brief
         held = [e for e in evs if e["held"]]
         self._digest_lines = ([f"- overnight filings for our stocks: {len(evs)} ({len(held)} on stocks held)"]
                               + [f"  held: {line(e)[:160]}" for e in held[:8]])
@@ -417,14 +513,16 @@ class Scheduler:
 
     @staticmethod
     def _agents_healthy(hub, now: datetime) -> bool:
-        """Every agent running and none stuck on a job for 15 minutes (the Supervisor's own
-        test): only then does Axon tell the outside check it is alive."""
+        """Every agent running and none stuck past its job limit (the Supervisor's own test):
+        only then does Axon tell the outside check it is alive."""
+        from axon.agents import is_stuck
+
         if not hub.threaded:
             return True
         for a in hub.agents.values():
             if a.name == "supervisor":
                 continue
-            if not a.alive() or (a.state == "working" and a.since and (now - a.since).total_seconds() > 900):
+            if not a.alive() or is_stuck(a, now):
                 return False
         return True
 
@@ -518,15 +616,25 @@ class Scheduler:
                 log.warning("data-ready check failed: %s", exc)
         if MARKET_OPEN <= t < MARKET_CLOSE and active and a.settings.nse_feeds:
             self._events_tick(now)
+        if time(9, 20) <= t < MARKET_CLOSE and active & {Mode.PAPER, Mode.LIVE}:
+            self._risk_test(now)
+        if (BACKUP_SELL_AT <= t < BACKUP_SELL_END and a.ledger.modes().get(Part.INTRADAY) in (Mode.PAPER, Mode.LIVE)
+                and f"backup-sells:{day}" not in self._done):
+            self._backup_sells(now)
         if MARKET_OPEN <= t < MARKET_CLOSE:
             slot = now.replace(minute=now.minute - now.minute % a.settings.cycle_minutes, second=0, microsecond=0)
             if slot != self._last_cycle_slot:
-                self._last_cycle_slot = slot
+                last, self._last_cycle_slot = self._last_cycle_slot, slot
                 hub = a.agents
+                step = timedelta(minutes=a.settings.cycle_minutes)
+                if last is not None and last.date() == slot.date() and slot - last > step:
+                    self._missed(now, int((slot - last) / step) - 1, f"the scheduler was busy until {now:%H:%M}")
                 if hub.threaded and hub.busy("trading"):
                     log.warning("cycle %s skipped: the Trading agent is still on the last one", f"{slot:%H:%M}")
                     hub.post("supervisor", "info", f"cycle {slot:%H:%M} skipped: Trading still busy")
+                    self._missed(now, 1, "Trading still on the last cycle")
                 else:
+                    self._missed_cycles = 0
                     try:
                         self._ask("trading", "cycle", now)
                     except Exception as exc:  # noqa: BLE001 - one bad cycle must not stop the day

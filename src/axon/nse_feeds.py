@@ -158,6 +158,11 @@ def fetch_filings(client: NseClient, day: date) -> List[dict]:
     return client.get("/api/corporate-announcements", index="equities", from_date=d, to_date=d) or []
 
 
+def fetch_large_deals(client: NseClient) -> dict:
+    """NSE's bulk and block deals of the latest trading day (BULK_DEALS_DATA, BLOCK_DEALS_DATA, as_on_date)."""
+    return client.get("/api/snapshot-capital-market-largedeal") or {}
+
+
 def save_filings(rows: List[dict], symbols: Iterable[str], folder: Path, day: date) -> Path:
     """The day's filings for the stocks Axon trades, as facts. `symbols` are NSE trading symbols
     with or without the -EQ suffix."""

@@ -306,7 +306,7 @@ def install_agents(axon: Axon):
         alarm in the last ALL_CLEAR_QUIET minutes, and the kill switch (yours alone) is not touched."""
         from datetime import timedelta
 
-        from axon.agents import ALL_CLEAR_QUIET, DOWN_AFTER
+        from axon.agents import ALL_CLEAR_QUIET, DOWN_AFTER, is_stuck
 
         now = hub.clock()
         problems = []
@@ -316,7 +316,7 @@ def install_agents(axon: Axon):
                     continue  # its job ("schedule") lasts all day; the beat check below covers it
                 if not a.alive():
                     problems.append(f"{a.title} agent is not running")
-                elif a.state == "working" and a.since and (now - a.since).total_seconds() > 900:
+                elif is_stuck(a, now):
                     problems.append(f"{a.title} agent stuck on {a.task}")
             beat = axon.ledger.last_beat("agent:supervisor")
             if beat is not None and (now - beat).total_seconds() > DOWN_AFTER:
@@ -335,8 +335,13 @@ def install_agents(axon: Axon):
         n = axon.ledger.lift_alarm_halts(hub.clock().date(), book=p.get("book") or None)
         return f"{n} alarm halt(s) lifted for today"
 
+    def backup_sells(p: dict) -> str:
+        """Risk's own 14:50 sells when Trading left intraday trades open after 14:45 (charter)."""
+        out = axon.engine.backup_intraday_sells(hub.clock())
+        return "; ".join(out) if out else "no intraday trade open"
+
     hub.register("risk", check_order=lambda p: risk_check_order(axon.engine, p), halt=halt,
-                 all_clear=all_clear, lift=lift, kill=kill)
+                 all_clear=all_clear, lift=lift, kill=kill, backup_sells=backup_sells)
     log_file = Path(os.getenv("AXON_LOG_DIR", "logs")) / "axon-run.log"
     hub.register("compliance", check_order=compliance.check_order, audit=lambda p: compliance.audit(hub.clock()),
                  keep_records=lambda p: compliance.keep_records(p.get("now") or hub.clock(), log_file),
