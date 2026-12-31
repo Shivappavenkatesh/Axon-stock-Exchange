@@ -615,27 +615,31 @@ class Engine:
                                              kill_switch=kill, once_per_day=once_per_day))
                 except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
                     log.warning("lab entry failed for %s: %s", sym, exc)
-        if lab is not None and part is Part.INTRADAY and window and self.movers is not None:
+        if (part is Part.INTRADAY and window and self.movers is not None
+                and (lab is not None or self.s.intraday.movers)):
             try:
-                res.lab.extend(self._lab_movers(strategy, source, candidates, view, now, book, lab, kill,
-                                                once_per_day))
-            except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
-                log.warning("lab moving-today check failed: %s", exc)
+                self._movers_cycle(strategy, source, candidates, view, now, book, mode, lab, kill, once_per_day,
+                                   gate, entered, brakes, quotes, res)
+            except Exception as exc:  # noqa: BLE001 - the movers must never stop the cycle
+                log.warning("moving-today check failed: %s", exc)
         self._capture_decisions(now, book, part, strategy, candidates, scan_info, ok_candidates, captured, view)
         return res
 
-    def _lab_movers(self, strategy, source: MarketData, candidates: Sequence[Instrument], view: MarketView,
-                    now: datetime, book: str, lab, kill: bool, once_per_day: bool) -> List[str]:
-        """Stocks outside the intraday list that are moving today (axon/movers.py), checked by the
-        same strategy and taken by the lab book only, labelled "outside the list, moving today".
-        The paper and live books never see them (owner, 30 Dec 2026)."""
+    def _movers_cycle(self, strategy, source: MarketData, candidates: Sequence[Instrument], view: MarketView,
+                      now: datetime, book: str, mode: Mode, lab, kill: bool, once_per_day: bool, gate,
+                      entered, brakes, quotes: Dict[str, Quote], res) -> None:
+        """Stocks outside the intraday list that are moving today (axon/movers.py: at least Rs 5 crore
+        traded so far and 5x their normal pace, not at the upper limit), checked by the same strategy.
+        Owner, 31 Dec 2026: paper intraday takes them too (`intraday.movers`; every book, paper equals
+        LIVE), through the same entry, Risk, Compliance and playbook checks as listed stocks. The lab
+        takes every one (owner, 30 Dec 2026)."""
         from axon.movers import MAX_MOVERS, at_upper_limit
 
         listed = {i.symbol for i in candidates} | {i.symbol for i in self.intraday_universe} | set(view.quotes)
         blocked = set(self.surveillance) | set(self.s.restricted_symbols)
         found = self.movers(now, listed | blocked)[:MAX_MOVERS]
         if not found:
-            return []
+            return
         by_sym = {m.instrument.symbol: m for m in found}
         insts = [m.instrument for m in found]
         try:  # the feed has no price limits: Angel One's price request has them
@@ -643,26 +647,41 @@ class Engine:
             limits = base.quotes(insts, now)
         except DataUnavailable as exc:
             log.info("moving today: price limits unavailable (%s); none checked", exc)
-            return []
+            return
         ok = [i for i in insts if i.symbol in limits and limits[i.symbol].upper_circuit
               and not at_upper_limit(max(by_sym[i.symbol].price, limits[i.symbol].price), limits[i.symbol].upper_circuit)]
         if not ok:
-            return []
+            return
         m_quotes, m_candles = self._load(source, ok, now, required=False, book=book, intraday=True, count=False)
         mview = MarketView(now=now, quotes={**view.quotes, **m_quotes}, intraday={**view.intraday, **m_candles},
                            daily={}, decision=False, candidates=[i.symbol for i in ok])
-        out = [f"lab: {len(found)} stocks outside the list moving today, {len(ok)} not at their upper limit"]
+        if lab is not None:
+            res.lab.append(f"lab: {len(found)} stocks outside the list moving today, {len(ok)} not at their upper limit")
         for signal in strategy.entries([i for i in ok if i.symbol in m_candles], mview):
-            if self._no_target(Part.INTRADAY, Mode.PAPER):
+            if self._no_target(Part.INTRADAY, mode):
                 signal.target = None
             sym = signal.instrument.symbol
             m = by_sym[sym]
-            out.append(lab.enter(signal, f"skip {sym}: outside the list, moving today ({m.pace:.0f}x normal)",
-                                 strategy=strategy, rules=self.rules_for(Part.INTRADAY),
-                                 sizing_capital=self.ledger.nav(book),
-                                 adtv=max(self.ledger.latest_adtv(sym) or 0.0, m.value), quote=m_quotes.get(sym),
-                                 now=now, kill_switch=kill, once_per_day=once_per_day))
-        return out
+            tag = f"moving today ({m.pace:.0f}x normal)"
+            adtv = max(self.ledger.latest_adtv(sym) or 0.0, m.value)
+            if not self.s.intraday.movers:
+                outcome = f"skip {sym}: outside the list, {tag}"
+            elif gate:
+                outcome = f"skip {sym}: {gate}"
+            elif sym in entered:
+                outcome = f"skip {sym}: already traded today"
+            else:
+                outcome = self._enter(signal, mode, now, brakes, {**quotes, **m_quotes}, adtv=adtv,
+                                      note=f" (outside the list, {tag})")
+                (res.entries if outcome.startswith("BUY") else res.skipped).append(outcome)
+            if lab is not None:
+                try:
+                    res.lab.append(lab.enter(signal, outcome, strategy=strategy, rules=self.rules_for(Part.INTRADAY),
+                                             sizing_capital=self.ledger.nav(book), adtv=adtv,
+                                             quote=m_quotes.get(sym), now=now, kill_switch=kill,
+                                             once_per_day=once_per_day))
+                except Exception as exc:  # noqa: BLE001 - the lab must never stop the paper book
+                    log.warning("lab entry failed for %s: %s", sym, exc)
 
     def signal_factors(self, now: datetime, symbols: Sequence[str]) -> Dict[str, Dict[str, float]]:
         """For each signal: its move today, today's trading against its normal pace, and its
@@ -1432,7 +1451,7 @@ class Engine:
         return value
 
     def _enter(self, signal: Signal, mode: Mode, now: datetime, brakes, quotes: Dict[str, Quote],
-               size_mult: float = 1.0) -> str:
+               size_mult: float = 1.0, adtv: Optional[float] = None, note: str = "") -> str:
         book = mode.book
         sym = signal.instrument.symbol
         capital = self.ledger.nav(book)
@@ -1445,7 +1464,8 @@ class Engine:
         pb = self.s.playbook
         risk_pct = min(rules.risk_pct, pb.max_risk_pct) if pb.on and signal.part is not Part.CORE else rules.risk_pct
         size = size_position(capital=capital, price=signal.price, stop=signal.stop, risk_pct=risk_pct,
-                             capital_cap_pct=rules.capital_cap_pct * size_mult, adtv=self.ledger.latest_adtv(sym),
+                             capital_cap_pct=rules.capital_cap_pct * size_mult,
+                             adtv=adtv if adtv is not None else self.ledger.latest_adtv(sym),
                              adtv_cap_pct=rules.adtv_cap_pct * size_mult,
                              risk_multiplier=approval.risk_multiplier * size_mult)
         qty = size.quantity
@@ -1481,7 +1501,7 @@ class Engine:
         elif signal.target is None and hasattr(strategy, "target_for"):
             signal.target = strategy.target_for(signal, rt_cost / planned_risk)
         quote = quotes.get(sym) or Quote(sym, signal.price, now)
-        reason = signal.reason + (f" (top pick, {size_mult:g}x size)" if size_mult > 1.0 else "")
+        reason = signal.reason + (f" (top pick, {size_mult:g}x size)" if size_mult > 1.0 else "") + note
         return self._place_buy(signal.part, mode, signal.instrument, qty, signal.price, quote, now,
                                stop=signal.stop, target=signal.target, reason=reason)
 

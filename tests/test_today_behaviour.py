@@ -90,7 +90,7 @@ def test_a_stock_at_its_upper_limit_is_not_bought():
     assert at_upper_limit(119.0, 120.0) and not at_upper_limit(110.0, 120.0) and not at_upper_limit(110.0, None)
 
 
-def test_a_stock_moving_today_goes_to_the_lab_only(system):
+def _hot(system):
     hot = Instrument("HOT-EQ", "901", "NSE")
     system.data.set_climb("AAA-EQ")
     system.data.set_climb("HOT-EQ", start=500)
@@ -99,12 +99,29 @@ def test_a_stock_moving_today_goes_to_the_lab_only(system):
                                              for s, q in plain(insts, now).items()}
     system.engine.movers = lambda now, exclude: [m for m in [Mover(hot, "HOT LTD", 510.0, 450.0, 9e7, 1e7, 9.0)]
                                                  if m.instrument.symbol not in exclude]
+
+
+def test_a_stock_moving_today_is_traded_by_paper_intraday_and_the_lab(system):
+    """Owner, 31 Dec 2026: include the moving-today stocks in paper intraday."""
+    _hot(system)
     res = system.engine.run_cycle(at(10, 20))
+    paper = {p.symbol: p for p in system.ledger.open_positions("paper", Part.INTRADAY)}
+    lab = {p.symbol for p in system.engine.lab.ledger.open_positions(BOOK, Part.INTRADAY)}
+    assert "HOT-EQ" in paper and "HOT-EQ" in lab
+    buy = [o for o in system.ledger.orders(book="paper") if o["symbol"] == "HOT-EQ"][0]
+    assert "outside the list, moving today (9x normal)" in buy["reason"]
+    assert any("moving today" in x for p in res.parts for x in p.lab)
+
+
+def test_moving_today_switched_off_goes_to_the_lab_only(system):
+    _hot(system)
+    eng = system.engine
+    eng.s = dataclasses.replace(eng.s, intraday=dataclasses.replace(eng.s.intraday, movers=False))
+    eng.run_cycle(at(10, 20))
     paper = {p.symbol for p in system.ledger.open_positions("paper", Part.INTRADAY)}
-    lab = {p.symbol: p for p in system.engine.lab.ledger.open_positions(BOOK, Part.INTRADAY)}
+    lab = {p.symbol: p for p in eng.lab.ledger.open_positions(BOOK, Part.INTRADAY)}
     assert "HOT-EQ" not in paper and "HOT-EQ" in lab
     assert lab["HOT-EQ"].meta["paper"] == "outside the list, moving today"
-    assert any("moving today" in x for p in res.parts for x in p.lab)
 
 
 def test_a_stock_at_its_upper_limit_is_not_taken_by_the_lab(system):

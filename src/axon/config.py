@@ -66,6 +66,8 @@ class IntradayRules:
     use_target: bool = False        # sell at the 2 ATR target? Owner 31 Dec 2026: no. Intraday holds winners and
                                     # sells on a 5-minute close below VWAP, the stop or 14:45, in every book
                                     # (paper equals LIVE; research/intraday_hold_winners.py: -0.37% vs -0.38% a trade)
+    movers: bool = True             # also trade stocks outside the list that are moving today (owner 31 Dec 2026;
+                                    # axon/movers.py: >= Rs 5 crore traded so far, 5x normal pace); every book
     take_profit_pct: float = 0.0    # per trade: sell all once up this % on entry (0 = off; see the research note)
     daily_profit_lock_pct: float = 5.0  # the day's intraday P&L reaches 5% of the intraday allocation: close
                                         # everything and stop for the day (owner's rule, 15 Dec 2026; 0 = off)
@@ -386,6 +388,7 @@ def load_settings() -> Settings:
         capital_cap_pct=_f("AXON_INTRADAY_POSITION_CAP_PCT", 2.5),
         stop_max_pct=_f("AXON_INTRADAY_STOP_MAX_PCT", 1.0),
         use_target=_b("AXON_INTRADAY_TARGET", False),
+        movers=_b("AXON_INTRADAY_MOVERS", True),
         max_trades_per_day=_i("AXON_INTRADAY_MAX_TRADES", 0),
         take_profit_pct=_f("AXON_TAKE_PROFIT_PCT", 0.0),
         daily_profit_lock_pct=_f("AXON_DAILY_PROFIT_LOCK_PCT", 5.0),
