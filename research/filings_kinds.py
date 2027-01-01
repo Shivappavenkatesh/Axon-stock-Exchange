@@ -1,6 +1,7 @@
 """Filing classes for the market-hours filings test (fixed 1 Jan 2027, before any price test).
 
-order       NSE type 'Bagging/Receiving of orders/contracts', or an update/press release whose
+order       NSE type 'Bagging/Receiving of orders/contracts' or 'Awarding of order(s)/contract(s)'
+            (a newer NSE type, found 1 Jan 2027 on BAJEL), or an update/press release whose
             text says an order, contract or letter of award/intent was received or won
 results     financial results (result updates, integrated filing - financial, board outcome
             that mentions financial results)
@@ -29,7 +30,7 @@ MARKET_FROM, MARKET_TO = "09:15", "14:00"
 
 def kind(ftype: str, subject: str) -> str:
     t = ftype.strip().lower()
-    if "bagging" in t:
+    if "bagging" in t or t.startswith("awarding of order"):
         return "order"
     if t in GENERIC and ORDER_TEXT.search(subject):
         return "order"
