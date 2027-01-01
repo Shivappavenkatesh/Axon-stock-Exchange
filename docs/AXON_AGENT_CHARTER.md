@@ -411,6 +411,10 @@ Kept up to date as the charter is built (newest first).
     tier B, no paper alarm auto-clear, no paper-only 1.5x top picks. The VWAP exit with no target is now the
     rule in every book. A parity check (`parity.py`) runs each morning; any difference is level 2. The lab
     stays broad.
+  - Owner exception (1 Jan 2027, "allow tier B stocks in paper intraday again"): paper intraday also trades
+    tier B stocks (at least Rs 5 crore a day, not under surveillance); LIVE still needs tier A
+    (`paper_tier_b`, AXON_PAPER_TIER_B, default on). The parity check posts it each morning as a note, not
+    a level 2 alarm. Paper intraday's pass verdict therefore covers a wider list than LIVE would trade.
   - Peer review no longer switches the 1.5x size; 1.5x is a pending PROPOSAL.
   - Proposals and decisions on the board (`proposals.py`): `/proposals`, `/approve <id> <PIN>`, `/reject <id>`.
     The PIN hash goes in `.env` as AXON_APPROVAL_PIN_HASH (`python -m axon hash-pin`); approvals are

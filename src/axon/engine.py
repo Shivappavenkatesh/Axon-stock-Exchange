@@ -1054,9 +1054,11 @@ class Engine:
         return self.swing_universe if part is Part.SWING else self.universe
 
     def candidates(self, part: Part) -> List[Instrument]:
-        # paper intraday may also trade tier B (settings.intraday_min_tier); LIVE always needs tier A
-        tier_b = (part is Part.INTRADAY and self.s.intraday_min_tier == "B" and not self.s.paper_equals_live
-                  and self.ledger.modes().get(Part.INTRADAY) is Mode.PAPER)
+        # paper intraday may also trade tier B: the owner's exception to paper equals LIVE
+        # (settings.paper_tier_b, 1 Jan 2027), or intraday_min_tier "B" with paper_equals_live off.
+        # LIVE always needs tier A
+        tier_b = (part is Part.INTRADAY and self.ledger.modes().get(Part.INTRADAY) is Mode.PAPER
+                  and (self.s.paper_tier_b or (self.s.intraday_min_tier == "B" and not self.s.paper_equals_live)))
         adtv = self.ledger.latest_adtvs([i.symbol for i in self.universe_for(part)])
         out = []
         for inst in self.universe_for(part):

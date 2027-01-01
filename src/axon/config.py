@@ -301,6 +301,11 @@ class Settings:
     # above (paper_money_stops off, the intraday cost-test waiver, tier B, the alarm auto-clear,
     # top picks at 1.5x) is ignored and paper runs LIVE's rules. Broad testing is the lab book's job.
     paper_equals_live: bool = True
+    # Owner exception to paper equals LIVE (1 Jan 2027, "allow tier B stocks in paper intraday
+    # again"): the PAPER book's intraday may trade tier B (>= tier_b_min, not under surveillance)
+    # as well as tier A. LIVE intraday still needs tier A. Listed by axon/parity.py as an owner
+    # exception (a note at the morning start), not as a difference (which would be a level 2 alarm).
+    paper_tier_b: bool = True
     playbook: Playbook = field(default_factory=Playbook)
     approval_pin_hash: str = ""       # the owner's /approve PIN, hashed (python -m axon hash-pin); "" = approvals refused
     results_lookahead_days: int = 5  # swing: no new entry this many trading days before results
@@ -478,6 +483,7 @@ def load_settings() -> Settings:
         top_pick_n=_i("AXON_TOP_PICK_N", 5),
         paper_alarm_auto_clear=_b("AXON_PAPER_ALARM_AUTO_CLEAR", True),
         paper_equals_live=_b("AXON_PAPER_EQUALS_LIVE", True),
+        paper_tier_b=_b("AXON_PAPER_TIER_B", True),
         approval_pin_hash=_s("AXON_APPROVAL_PIN_HASH", ""),
         playbook=Playbook(on=_b("AXON_PLAYBOOK", False)),
         results_lookahead_days=_i("AXON_RESULTS_LOOKAHEAD_DAYS", 5),

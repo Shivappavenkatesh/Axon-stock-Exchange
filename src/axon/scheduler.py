@@ -909,9 +909,11 @@ class Scheduler:
 
     def _parity_check(self, now: datetime) -> list:
         """Charter: paper equals LIVE. Any difference (axon/parity.py) is a level 2 alarm."""
-        from axon.parity import differences
+        from axon.parity import differences, exceptions
 
         diffs = differences(self.axon.settings)
+        for note in exceptions(self.axon.settings):
+            self.axon.agents.post("supervisor", "info", f"paper differs from LIVE by the owner's choice: {note}")
         if diffs:
             self.axon.agents.alarm("supervisor", "paper differs from LIVE: " + "; ".join(diffs), 2,
                                    key=f"parity:{now.date()}")
