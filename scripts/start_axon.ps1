@@ -140,6 +140,12 @@ if ($code -eq 0) {
         $env:PYTHONPATH = "$(Join-Path $repo 'src');$repo"
         cmd /c "python -m research.swing_challenger >> `"$(Join-Path $repo 'logs\axon-challenger.log')`" 2>&1"
         Write-Log "swing challenger finished (exit $LASTEXITCODE)"
+        # 8. the market review (src\axon\market_review.py): every NSE and BSE share and what went
+        #    with each big move; waits for the exchanges' daily files until 22:00. Read-only
+        Write-Log "market review starting (log: logs\axon-market-review.log)"
+        $env:PYTHONPATH = Join-Path $repo "src"
+        cmd /c "python -m axon market-review --wait-until 22:00 >> `"$(Join-Path $repo 'logs\axon-market-review.log')`" 2>&1"
+        Write-Log "market review finished (exit $LASTEXITCODE)"
     }
 }
 Write-Log "start_axon: done"

@@ -180,8 +180,8 @@ What an EVENT must carry, so other agents can trust it:
 - **Health check:** weekly review written by Saturday 10:00.
 
 ### Peer review · independent check
-- **Owns:** the after-close comparison of what Axon bought against what it passed over; the pattern check across days; the AI reviewer's notes.
-- **Does:** after 15:35, scores the stocks bought against the best signals skipped; flags patterns over 20 days; sends findings to Learning.
+- **Owns:** the after-close comparison of what Axon bought against what it passed over; the market review (every NSE and BSE share and what went with each big move, owner 1 Jan 2027); the pattern checks across days; the AI reviewer's notes.
+- **Does:** after 15:35, scores the stocks bought against the best signals skipped; in the evening, once the exchanges' files are out, tags every share's move with what went with it (news, deal, results, sector, market, heavy trading, timing and the rise left after 09:55) and counts which drivers were followed by more rise after 09:55; flags patterns over 20 days; sends findings to Learning.
 - **Inputs:** trades and skipped signals (Trading), books (Analytics).
 - **Outputs:** FINDINGS only.
 - **Can stop:** nothing.
@@ -225,6 +225,7 @@ Exits run the same path in reverse with one exception: Risk can't block a sale t
 | 15:30 | Market closes | | | |
 | 15:35 | Daily report | Analytics | 15:45 | Alarm; report sent when ready |
 | 15:35 | Bought-vs-passed review starts | Peer review | 18:00 | Findings wait a day |
+| After the evening jobs (about 19:00) | Market review: every NSE and BSE share | Peer review | 22:00 | Skipped that day; noted in the log |
 | 16:00 | Pass-test verdicts for each part | Research | 17:00 | Previous verdict stands |
 | 19:00 | Match books with contract notes | Analytics | 21:00 | Alarm; next morning's buys held until matched |
 | 20:00 | Audit of the day's message log | Compliance | 21:00 | Alarm to the owner |
