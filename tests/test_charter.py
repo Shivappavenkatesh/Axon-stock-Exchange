@@ -104,7 +104,24 @@ def test_paper_runs_lives_money_stops_cost_test_tiers_and_no_auto_clear(system):
 
     assert eng.top_pick_multiplier(Mode.PAPER, Part.INTRADAY, at(10, 20)) == 1.0
     system.ledger.save_adtv("AAA-EQ", MONDAY.date(), 8e7)  # tier B
+    assert "AAA-EQ" in {i.symbol for i in eng.candidates(Part.INTRADAY)}, "owner's tier B exception (1 Jan 2027)"
+    eng.s = dataclasses.replace(eng.s, paper_tier_b=False)
     assert "AAA-EQ" not in {i.symbol for i in eng.candidates(Part.INTRADAY)}
+
+
+def test_tier_b_exception_is_a_note_not_a_level_2_alarm(system):
+    from axon.parity import differences, exceptions
+
+    assert differences(system.settings) == []
+    assert any("tier B" in x for x in exceptions(system.settings))
+    assert exceptions(dataclasses.replace(system.settings, paper_tier_b=False)) == []
+    posts = []
+    system.agents.post = lambda sender, kind, subject="", *a, **k: posts.append(subject)
+    sched = _sched(system, at(8, 30))
+    assert sched._parity_check(at(8, 30)) == []
+    assert any("owner's choice" in p and "tier B" in p for p in posts)
+    for part in (Part.INTRADAY, Part.SWING, Part.CORE):
+        assert not system.ledger.is_halted("paper", part, MONDAY.date())
 
 
 def test_parity_lists_no_difference_by_default_and_names_each_one_when_switched_off(system):

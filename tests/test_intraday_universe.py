@@ -144,6 +144,7 @@ def test_intraday_scans_its_own_list_and_paper_may_take_tier_b(system):
     eng = system.engine
     wide = [Instrument("AAA-EQ", "1", "NSE"), Instrument("WIDE1-EQ", "901", "NSE"), Instrument("WIDE2-EQ", "902", "NSE")]
     eng.intraday_universe = wide
+    eng.s = dataclasses.replace(eng.s, paper_tier_b=False)  # without the owner's tier B exception
     system.ledger.save_adtv("WIDE1-EQ", MONDAY.date(), 60e7)   # tier A
     system.ledger.save_adtv("WIDE2-EQ", MONDAY.date(), 8e7)    # tier B
     assert [i.symbol for i in eng.candidates(Part.INTRADAY)] == ["AAA-EQ", "WIDE1-EQ"]
@@ -152,3 +153,7 @@ def test_intraday_scans_its_own_list_and_paper_may_take_tier_b(system):
     assert [i.symbol for i in eng.candidates(Part.INTRADAY)] == ["AAA-EQ", "WIDE1-EQ", "WIDE2-EQ"]
     eng.ledger.modes = lambda: {Part.INTRADAY: Mode.LIVE, Part.SWING: Mode.PAPER, Part.CORE: Mode.PAPER}
     assert "WIDE2-EQ" not in {i.symbol for i in eng.candidates(Part.INTRADAY)}, "LIVE needs tier A"
+    eng.s = dataclasses.replace(eng.s, paper_tier_b=True, intraday_min_tier="A", paper_equals_live=True)
+    assert "WIDE2-EQ" not in {i.symbol for i in eng.candidates(Part.INTRADAY)}, "LIVE needs tier A, exception or not"
+    eng.ledger.modes = lambda: {Part.INTRADAY: Mode.PAPER, Part.SWING: Mode.PAPER, Part.CORE: Mode.PAPER}
+    assert "WIDE2-EQ" in {i.symbol for i in eng.candidates(Part.INTRADAY)}, "paper takes tier B by the exception"
