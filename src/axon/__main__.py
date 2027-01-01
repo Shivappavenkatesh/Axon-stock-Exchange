@@ -13,6 +13,7 @@
   python -m axon lab [--since D]         the lab book: every signal, no limits, by what paper did
   python -m axon peer-review [--day D]   what each book bought vs what it passed over, and why
   python -m axon peer-review --across-days   the pattern check over every daily review so far
+  python -m axon market-review [--day D]   every NSE and BSE share and what went with each big move (evening)
   python -m axon release-gate            run the tests on the code now on disk (LIVE needs a pass)
   python -m axon strategy [NAME STAGE [--part P] [--note T]]   the strategy register; a stage only you set
   python -m axon outside-data [--day D]  NSE FII/DII figures and the day's filings for our stocks
@@ -107,6 +108,9 @@ def main(argv=None) -> int:
     sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
     sp.add_argument("--across-days", action="store_true",
                     help="the pattern check over every daily review so far (advisory only)")
+    sp = sub.add_parser("market-review", help="every NSE and BSE share and what went with each big move (evening)")
+    sp.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
+    sp.add_argument("--wait-until", default="", help="HH:MM: wait for the exchanges' files until then")
     sub.add_parser("release-gate", help="run the test suite on the code now on disk; LIVE orders need a pass")
     sp = sub.add_parser("strategy", help="the strategy register; NAME STAGE records your decision")
     sp.add_argument("name", nargs="?", default="")
@@ -303,6 +307,27 @@ def main(argv=None) -> int:
             print(f"saved {agg['path']}")
         if not aggs:
             print("No daily peer reviews yet (reports/peer_review_<day>_<book>.json).")
+        return 0
+    if args.cmd == "market-review":
+        from datetime import date as _date
+        from datetime import datetime as _dt
+        from datetime import time as _time
+
+        from axon import market_review as mr
+
+        day = _date.fromisoformat(args.day) if args.day else now.date()
+        until = None
+        if args.wait_until:
+            h, m = (int(x) for x in args.wait_until.split(":"))
+            until = _dt.combine(now.date(), _time(h, m))
+        out = mr.run(axon.settings, axon.ledger, day, wait_until=until)
+        if "skipped" in out:
+            print(f"market review: {out['skipped']}")
+            return 0
+        print(out["summary"].encode("ascii", "replace").decode())
+        axon.alerter.send(out["summary"], now, key=f"market-review:{day}")
+        if getattr(axon, "agents", None) is not None:
+            axon.agents.post("peer_review", "review", Path(out["path"]).name, {"file": out["path"]})
         return 0
     if args.cmd == "peer-review":
         from datetime import date as _date
