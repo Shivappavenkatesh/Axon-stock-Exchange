@@ -171,6 +171,22 @@ def test_top_movers_get_the_first_reason_they_were_not_bought(tmp_path):
     assert tally["days"] == 1 and tally["reasons"]["bought"] == 1
 
 
+def test_top_movers_show_how_much_rise_was_left_after_the_first_buy_cycle():
+    from axon.peer_review import render_movers
+
+    day = {"GAP-EQ": {"prev_close": 100, "close": 120, "day_volume": 1e6, "vwap": 118, "normal_value": 9e7},
+           "RUN-EQ": {"prev_close": 100, "close": 115, "day_volume": 1e6, "vwap": 108, "normal_value": 9e7},
+           "NOBAR-EQ": {"prev_close": 100, "close": 111, "day_volume": 1e6, "vwap": 105, "normal_value": 9e7}}
+    at_0955 = {"GAP-EQ": 120.0, "RUN-EQ": 100.0}
+    rows = top_movers(day, n=3, on_list=set(day), price_at_first_buy=lambda s: at_0955.get(s))
+    by = {r["symbol"]: r for r in rows}
+    assert by["GAP-EQ"]["left_after_first_buy"] == 0.0, "all of it came before a buy was possible"
+    assert round(by["RUN-EQ"]["left_after_first_buy"], 6) == 15.0
+    assert by["NOBAR-EQ"]["left_after_first_buy"] is None
+    text = "\n".join(render_movers({"top_movers": rows}))
+    assert "| left after 09:55 |" in text and "| GAP-EQ | +20.00% | +0.00% |" in text and "| NOBAR-EQ | +11.00% | - |" in text
+
+
 # ---------------------------------------------------------------- how late prices arrive
 def test_the_lag_meter_measures_arrival_delay_in_market_hours():
     from axon.stream import LagMeter, lag_line

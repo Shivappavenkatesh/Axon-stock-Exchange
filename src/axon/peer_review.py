@@ -318,6 +318,9 @@ def build(ledger, day: date, book: str, bars_for: Callable[[str], List[Candle]],
 # ---------------------------------------------------------------- top movers we did not buy (30 Dec 2026)
 TOP_MOVERS = 20
 AFTER_1PM = 13 * 60  # minutes since midnight
+# the first cycle that can buy: the intraday rule needs 7 closed 5-minute candles from 09:15
+# (owner, 1 Jan 2027: show how much of each top mover's rise was still there to be bought)
+FIRST_BUY = 9 * 60 + 55
 
 
 def mover_reason(sym: str, *, bought: set, lab_movers: set, on_list: set, surveillance: set, normal: Optional[float],
@@ -344,7 +347,7 @@ def mover_reason(sym: str, *, bought: set, lab_movers: set, on_list: set, survei
 def top_movers(tape_day: Dict[str, dict], *, n: int = TOP_MOVERS, **why) -> List[dict]:
     """The day's biggest gainers among shares, each with the reason the paper book did not buy it.
     `why`: bought, lab_movers, on_list, surveillance, tier_b_min, decisions (symbol -> best row),
-    limits (symbol -> upper limit or None), price_at_1pm (symbol -> price or None)."""
+    limits (symbol -> upper limit or None), price_at_1pm and price_at_first_buy (symbol -> price or None)."""
     rows = []
     for sym, d in tape_day.items():
         if not sym.endswith("-EQ") or not d.get("prev_close") or not d.get("close"):
@@ -352,6 +355,7 @@ def top_movers(tape_day: Dict[str, dict], *, n: int = TOP_MOVERS, **why) -> List
         rows.append((d["close"] / d["prev_close"] - 1, sym, d))
     out = []
     limits, at_1pm, decisions = why.get("limits", {}), why.get("price_at_1pm", lambda s: None), why.get("decisions", {})
+    at_first = why.get("price_at_first_buy", lambda s: None)
     for change, sym, d in sorted(rows, reverse=True)[:n]:
         upper = limits.get(sym)
         at_upper = bool(upper) and d["close"] >= upper * 0.995
@@ -364,7 +368,10 @@ def top_movers(tape_day: Dict[str, dict], *, n: int = TOP_MOVERS, **why) -> List
                               decision=decisions.get(sym), upper=at_upper)
         notes = [x for x, on in (("closed at its upper price limit", at_upper and reason != "at its upper price limit"),
                                  ("most of the rise came after 13:00", late)) if on]
-        out.append({"symbol": sym, "change": change * 100, "close": d["close"], "value": value,
+        p_first = at_first(sym)
+        left = (d["close"] / p_first - 1) * 100 if p_first else None
+        out.append({"symbol": sym, "change": change * 100, "left_after_first_buy": left,
+                    "close": d["close"], "value": value,
                     "normal": d.get("normal_value"), "reason": reason, "notes": notes})
     return out
 
@@ -393,11 +400,16 @@ def render_movers(report: dict) -> List[str]:
     L = ["## Top movers of the day", "",
          "The day's 20 biggest gainers among the shares on the live feed, and why the paper book did not buy "
          "each one. Reasons in a fixed order: bought, surveillance list, outside the intraday list (normally "
-         "too little trading, or not on it), at the upper price limit, then the furthest rule reached today.", "",
-         "| stock | change | traded today | normally a day | reason | notes |", "|---|---|---|---|---|---|"]
+         "too little trading, or not on it), at the upper price limit, then the furthest rule reached today.",
+         "'Left after 09:55' is the close against the price at 09:55, the first cycle that can buy: the part "
+         "of the day's rise a buyer could still have had. The change is from yesterday's close.", "",
+         "| stock | change | left after 09:55 | traded today | normally a day | reason | notes |",
+         "|---|---|---|---|---|---|---|"]
     for r in rows:
         normal = f"₹{r['normal'] / 1e7:.2f} cr" if r.get("normal") else "-"
-        L.append(f"| {r['symbol']} | {r['change']:+.2f}% | ₹{r['value'] / 1e7:.2f} cr | {normal} | {r['reason']} | "
+        left = r.get("left_after_first_buy")
+        left = f"{left:+.2f}%" if left is not None else "-"
+        L.append(f"| {r['symbol']} | {r['change']:+.2f}% | {left} | ₹{r['value'] / 1e7:.2f} cr | {normal} | {r['reason']} | "
                  f"{'; '.join(r['notes'])} |")
     t = report.get("top_movers_tally")
     if t:
@@ -578,4 +590,5 @@ def _top_movers_for(axon, book: str, day: date, tape_day: Dict[str, dict]) -> Li
     return top_movers(tape_day, bought=bought, lab_movers=lab_movers, on_list=on_list,
                       surveillance=set(engine.surveillance), tier_b_min=axon.settings.tiers.tier_b_min,
                       decisions=decisions, limits=limits,
-                      price_at_1pm=lambda s: tape.price_at(s, day, AFTER_1PM))
+                      price_at_1pm=lambda s: tape.price_at(s, day, AFTER_1PM),
+                      price_at_first_buy=lambda s: tape.price_at(s, day, FIRST_BUY))
